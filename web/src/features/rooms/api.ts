@@ -7,6 +7,11 @@ import {
 import { http } from '@/shared/lib/http'
 
 export type Mode = 'standard' | 'cohost'
+export const MODE_LABELS: Record<Mode, string> = {
+  standard: '单人直播',
+  cohost: '连麦直播',
+}
+
 export type Status = 'ready' | 'live' | 'interrupted' | 'ended'
 
 export interface Room {
@@ -26,7 +31,7 @@ export interface Room {
 
 export interface RoomDetail {
   room: Room
-  playback: { expires: number; flv: string; hls: string; whep: string }
+  playback: { flv: string; hls: string }
 }
 
 export const isActive = (room: Room) =>
@@ -43,10 +48,13 @@ const roomOptions = (id: string) =>
     refetchInterval: POLL_MS,
   })
 
-export const useRoomsQuery = () =>
+/** Rooms to watch, the user's own ones, or every room for admins. */
+export type Scope = 'watch' | 'own' | 'all'
+
+export const useRoomsQuery = (scope: Scope) =>
   useQuery({
-    queryKey: ['rooms'],
-    queryFn: () => http<Room[]>('GET', '/rooms'),
+    queryKey: ['rooms', 'list', scope],
+    queryFn: () => http<Room[]>('GET', `/rooms?scope=${scope}`),
     refetchInterval: POLL_MS,
   })
 export const useRoomQuery = (id: string) => useQuery(roomOptions(id))
@@ -74,12 +82,11 @@ export const useUpdateRoomMutation = () =>
 export const useDeleteRoomMutation = () =>
   useRoomMutation((id: string) => http('DELETE', `/rooms/${id}`))
 export const useStartBroadcastMutation = () =>
-  useRoomMutation((id: string) =>
-    http<{ id: string }>('POST', `/rooms/${id}/broadcast`),
-  )
+  useRoomMutation((id: string) => http('POST', `/rooms/${id}/broadcast`))
 export const useEndBroadcastMutation = () =>
   useRoomMutation((id: string) => http('DELETE', `/rooms/${id}/broadcast`))
+/** Gives the address for OBS, without the host. */
 export const useResetStreamKeyMutation = () =>
   useRoomMutation((id: string) =>
-    http<{ stream_key: string }>('POST', `/rooms/${id}/stream-key`),
+    http<{ url: string }>('POST', `/rooms/${id}/stream-key`),
   )

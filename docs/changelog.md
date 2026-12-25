@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-25 14:10 [progress]
+
+Hardened the platform. The session is in a cookie that scripts cannot read, and changes from other sites are refused. There is no default admin password any more, and new passwords need 10 characters. Every HLS file needs a signature. A Caddy front replaces the replay server and sets the security headers. The service, SRS and the front run without root. CI runs the tests, the core and recording checks, and the dependency and secret scans.
+
+## 2026-12-25 14:05 [progress]
+
+Applied the repository audit. Rooms, replays and sessions are read from memory, and the reconciler needs a fixed number of queries. Guests are identified by their account instead of a nickname and secret. Admins manage all rooms on the page 房间管理, which replaces 直播管理. The migrations are one file; `deploy/dev/reset.sh` resets and seeds the development site. WHEP playback, Ingress, the test page and the early media checks are gone.
+
+## 2026-12-25 14:00 [decision]
+
+Finished and rejected tasks and plans no longer describe the code, so their detail files were deleted and marked `[d]`; the history has them. The measurements moved to `architecture.md`. The open tasks 20261225-0222 and 20261225-0607 list only what remains. 20261225-0638-cohost-core is done except for tests with real devices, which 20261225-0222 covers.
+
 ## 2026-12-25 12:07 [progress]
 
 Admins can ban users and lift bans, and stop any broadcast on the page 直播管理. A ban or deletion ends the user's sessions, broadcasts and place on a stage. The streamer sees when an admin stopped the broadcast.

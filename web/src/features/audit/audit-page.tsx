@@ -2,10 +2,11 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import type { Role } from '@/features/auth/me'
 import { ROLE_LABELS } from '@/features/auth/me'
-import { MODE_LABELS } from '@/features/rooms/room-table'
+import type { Mode } from '@/features/rooms/api'
+import { MODE_LABELS } from '@/features/rooms/api'
+import { LoadError } from '@/shared/components/load-error'
 import { Notice } from '@/shared/components/notice'
-import { Button } from '@/shared/components/ui/button'
-import { explain } from '@/shared/lib/explain'
+import { formatDate } from '@/shared/lib/format'
 import { http } from '@/shared/lib/http'
 import { CollectionPager } from '@/shell/collection/collection-pager'
 import { CollectionTable } from '@/shell/collection/collection-table'
@@ -21,7 +22,7 @@ interface Entry {
   room: string | null
   detail: {
     name?: string | null
-    mode?: keyof typeof MODE_LABELS | null
+    mode?: Mode | null
     guest?: string
     status?: string
     user?: string
@@ -31,8 +32,12 @@ interface Entry {
   } | null
 }
 
-/** Entries on one page; fixed by the service. */
-const PAGE_SIZE = 20
+interface Page {
+  items: Entry[]
+  /** Number of all entries. */
+  total: number
+  page_size: number
+}
 
 const ACTIONS: Record<string, string> = {
   'session.create': '登录',
@@ -42,7 +47,6 @@ const ACTIONS: Record<string, string> = {
   'key.reset': '重置推流码',
   'broadcast.start': '开始直播',
   'broadcast.end': '结束直播',
-  'whip.issue': '用浏览器推流',
   'stage.join': '主播上台',
   'guest.accept': '同意上台',
   'guest.mute': '静音嘉宾',
@@ -79,8 +83,7 @@ const COLUMNS: ShellColumn<Entry>[] = [
     key: 'time',
     header: '时间',
     width: '11rem',
-    cell: ({ at_ms }) =>
-      new Date(at_ms).toLocaleString('zh-CN', { hour12: false }),
+    cell: (e) => formatDate(e.at_ms),
   },
   { key: 'actor', header: '操作人', width: '6rem', cell: (e) => e.actor },
   {
@@ -108,8 +111,7 @@ export function AuditPage() {
   const [page, setPage] = useState(1)
   const { data, error, refetch } = useQuery({
     queryKey: ['audit', page],
-    queryFn: () =>
-      http<{ items: Entry[]; total: number }>('GET', `/audit?page=${page}`),
+    queryFn: () => http<Page>('GET', `/audit?page=${page}`),
     placeholderData: keepPreviousData,
   })
   return (
@@ -117,11 +119,7 @@ export function AuditPage() {
       <PageHeader title="操作记录" />
       <PageBody fill>
         {!data && error ? (
-          <Notice title="操作记录加载失败" description={explain(error)}>
-            <Button variant="outline" onClick={() => refetch()}>
-              重试
-            </Button>
-          </Notice>
+          <LoadError title="操作记录加载失败" error={error} onRetry={refetch} />
         ) : (
           <>
             <CollectionTable
@@ -137,12 +135,14 @@ export function AuditPage() {
                 />
               }
             />
-            <CollectionPager
-              page={page}
-              pageSize={PAGE_SIZE}
-              total={data?.total ?? 0}
-              onPageChange={setPage}
-            />
+            {data && (
+              <CollectionPager
+                page={page}
+                pageSize={data.page_size}
+                total={data.total}
+                onPageChange={setPage}
+              />
+            )}
           </>
         )}
       </PageBody>

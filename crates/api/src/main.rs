@@ -3,9 +3,8 @@ use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 use anyhow::Context;
 use clap::Parser;
 use livec_api::{
-    chat::Chat,
-    credential::{PlaybackSigner, hash},
-    http::{App, internal_router, message_limit, public_router, sign_in_limit},
+    accounts::{Role, check_password},
+    http::{self, App, internal_router, public_router},
     media::Srs,
     reconciler::Reconciler,
     recorder::Recorder,
@@ -14,7 +13,7 @@ use livec_api::{
 };
 use livekit_api::access_token::TokenVerifier;
 use sqlx::postgres::PgPoolOptions;
-use tokio::{net::TcpListener, sync::Notify};
+use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
@@ -44,8 +43,8 @@ struct Config {
     /// The first admin, created when there are no users yet
     #[arg(long, env = "LIVEC_ADMIN_USERNAME", default_value = "admin")]
     admin_username: String,
-    #[arg(long, env = "LIVEC_ADMIN_PASSWORD", hide_env_values = true, default_value = "admin")]
-    admin_password: String,
+    #[arg(long, env = "LIVEC_ADMIN_PASSWORD", hide_env_values = true)]
+    admin_password: Option<String>,
     #[arg(long, env = "LIVEC_HOOK_SECRET", hide_env_values = true, value_parser = secret)]
     hook_secret: String,
     #[arg(long, env = "LIVEC_PLAYBACK_SECRET", hide_env_values = true, value_parser = secret)]
@@ -74,6 +73,18 @@ async fn stop_signal() {
     }
 }
 
+/// Does nothing once there is a user. There is no default password, because the site may be public.
+async fn create_first_admin(store: &Store, username: &str, password: Option<&str>) -> anyhow::Result<()> {
+    if store.has_users().await? {
+        return Ok(());
+    }
+    let password = password.filter(|p| !p.is_empty()).context("there are no users: set LIVEC_ADMIN_PASSWORD")?;
+    check_password(password).context("LIVEC_ADMIN_PASSWORD")?;
+    store.create_user(username, password, Role::Admin).await.context("create the first admin")?;
+    tracing::info!(username, "first admin created");
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let config = Config::parse();
@@ -82,24 +93,18 @@ async fn main() -> anyhow::Result<()> {
 
     let pool = PgPoolOptions::new().connect(&config.database_url).await.context("connect to the database")?;
     sqlx::migrate!().run(&pool).await.context("migrate the database")?;
-    let store = Store(pool);
-    if store.create_first_admin(&config.admin_username, &config.admin_password).await.context("create the first admin")? {
-        tracing::warn!(username = config.admin_username, "first admin created; change the password after signing in");
-    }
-    let wake = Arc::new(Notify::new());
+    let store = Store::open(pool).await.context("read the rooms")?;
+    create_first_admin(&store, &config.admin_username, config.admin_password.as_deref()).await?;
+
     let stage = LiveKit::new(config.livekit_url, config.livekit_key.clone(), config.livekit_secret.clone());
-    let app = Arc::new(App {
-        store: store.clone(),
-        signer: PlaybackSigner::new(&config.playback_secret),
-        stage: stage.clone(),
+    let settings = http::Config {
+        playback_secret: config.playback_secret,
+        hook_secret: config.hook_secret,
         stage_url: config.livekit_public_url,
         stage_verifier: TokenVerifier::with_api_key(&config.livekit_key, &config.livekit_secret),
-        hook_secret_hash: hash(&config.hook_secret),
-        wake: wake.clone(),
-        chat: Chat::default(),
-        message_limit: message_limit(),
-        sign_in_limit: sign_in_limit(),
-    });
+    };
+    let app = Arc::new(App::new(store.clone(), stage.clone(), settings));
+    let wake = app.wake.clone();
 
     let public = TcpListener::bind(config.listen).await.context("bind the public address")?;
     let internal = TcpListener::bind(config.internal_listen).await.context("bind the internal address")?;

@@ -2,35 +2,39 @@
 
 A web live streaming platform with co-hosting. See [requirements](docs/requirements.md) and [architecture](docs/architecture.md).
 
-The core flow works for `standard` and `cohost` rooms: publishing, co-hosting, playback and recovery. The web app covers rooms, broadcasting, co-hosting, watching and replays. Everything needs a sign-in as viewer, streamer or admin. Admins create the users; there is no registration.
+Streamers go live from OBS or the browser, alone or with up to three guests. Viewers watch, chat and open replays. Everything needs a sign-in as viewer, streamer or admin; admins create the users.
+
+## Checks
 
 ```bash
 (cd web && bun install && bun run lint && bun run typecheck && bun run test && bun run build)
-bash deploy/check/web.sh    # web app in a browser, against the development site
-bash deploy/check/web.sh users  # the same for users and roles
-bash deploy/check/rust.sh  # format, lint, test and build the Rust service
-bash deploy/check/m2.sh    # core flow against a real SRS; run rust.sh first
-bash deploy/check/m3-cohost.sh  # co-host show in a browser; run rust.sh first
-bash deploy/check/m4-recording.sh  # recording and replay; run rust.sh first
-bash deploy/check/m1a.sh   # OBS and browser to audience
-bash deploy/check/m1b.sh   # co-host stage, composite and Ingress
+bash deploy/check/rust.sh          # format, lint, test and build the service
+bash deploy/check/m2.sh            # core flow against a real SRS
+bash deploy/check/m3-cohost.sh     # co-host show in a browser
+bash deploy/check/m4-recording.sh  # recording and replay
+bash deploy/check/web.sh           # web app in a browser, against the development site
+bash deploy/check/web.sh users     # the same for users and roles
 ```
 
-The scripts need Docker, npm and access to the image and npm registries. They publish no host ports.
+The scripts need Docker, npm and access to the image and npm registries. They publish no host ports. `m2`, `m3` and `m4` use the results of `rust.sh` and `bun run build`.
 
-For development, run the environment inside the `station` container. Build with `rust.sh`, copy `deploy/.env.example` to `deploy/.env` and fill it in first.
+## Development
+
+Run the environment inside the `station` container. Build with `rust.sh` and `bun run build`, copy `deploy/.env.example` to `deploy/.env` and fill it in first.
 
 ```bash
-(cd deploy && docker compose -p livec -f compose.yml -f compose.core.yml -f compose.dev.yml up -d)
-nsl run -n livec-test -p 19851 -- bun deploy/dev/server.js   # forwarding, and the built web app; keep running, in tmux
+bash deploy/dev/reset.sh              # deletes all data, then starts the services with sample users and rooms
+PORT=19851 bun deploy/dev/server.js   # gives the front a local port; keep running, in tmux
+nsl route livec-test 19851
 for p in api live rtc livekit replay; do nsl route livec:/$p 19851; done
-(cd web && bun install && bun run dev)                      # web app; keep running, in tmux
+(cd web && bun run dev)               # web app; keep running, in tmux
 ```
 
-- Web app: `nsl get livec`. Last build of it (`bun run build` in `web/`): `nsl get livec-test`. The whole site needs a sign-in. When there are no users yet, the service creates the admin `admin` / `admin`, or the one in `LIVEC_ADMIN_USERNAME` and `LIVEC_ADMIN_PASSWORD` of `deploy/.env`; other users are created on the page 用户.
+- Web app: `nsl get livec`. Last build of it, with the security headers: `nsl get livec-test`.
+- Users: `admin`, `streamer` and `viewer`. Their passwords are `LIVEC_ADMIN_PASSWORD` and `LIVEC_SEED_PASSWORD` in `deploy/.env`.
 - OBS 30 or later: service WHIP, with the address the page shows. Turn B-frames off.
 - Co-hosting is not available here yet: LiveKit needs its own public UDP port.
 - WebRTC uses UDP 443 on the host. RTMP and the SRS management API are not published.
 - Logs: `docker logs -f livec-api-1`, one JSON object per line. Successful reads show only with `LIVEC_LOG=livec_api=debug`. What users did is on the page 操作记录.
-- After a rebuild: `docker restart livec-api-1`. Stop everything with `docker compose -p livec down`.
-- Recordings are in the Docker volume `livec_recordings`; `down -v` deletes them.
+- After a rebuild: `docker restart livec-api-1`. After a schema change: `reset.sh`.
+- Start or stop without deleting data: `docker compose -f compose.yml -f compose.dev.yml up -d` or `down` in `deploy/`.

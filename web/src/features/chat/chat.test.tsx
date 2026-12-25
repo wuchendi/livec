@@ -90,7 +90,7 @@ test('sends a message and keeps a refused one', async () => {
   await user.type(field, ' hello {Enter}')
   await waitFor(() => expect(field).toHaveProperty('value', ''))
   expect(changes).toEqual([['POST /api/rooms/r1/messages', { text: 'hello' }]])
-  refusal = 'you are muted in this room'
+  refusal = 'muted'
   await user.type(field, 'more{Enter}')
   await screen.findByText('你在这个房间被禁言了')
   expect(field).toHaveProperty('value', 'more')

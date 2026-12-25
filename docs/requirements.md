@@ -91,7 +91,7 @@ The RTMP key is reusable because OBS reconnects to the same address.
 | PLAY-1 | Desktop and Android browsers play HTTP-FLV by default and fall back to HLS | Must |
 | PLAY-2 | iPhone Safari plays HLS with H.264 video and AAC audio | Must |
 | PLAY-3 | Playback URLs are signed and expire | Must |
-| PLAY-4 | Low-latency WHEP playback can be selected in `standard` mode | Should |
+| PLAY-4 | Low-latency WHEP playback can be selected in `standard` mode; not offered now | Should |
 | PLAY-5 | The page shows waiting, interrupted and ended states | Must |
 | PLAY-6 | The player renews its signed URL before expiry, so long sessions continue without user action | Must |
 

@@ -1,7 +1,6 @@
 import { screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, test } from 'vitest'
-import { useSession } from '@/shared/lib/session'
 import { open, ROOM, read, serve } from '@/test/app'
 
 const entry = (id: number, action: string, detail: object | null = null) => ({
@@ -25,10 +24,14 @@ test('lists what operators did, page by page', async () => {
             entry(22, 'room.update', { name: null, mode: 'cohost' }),
           ],
           total: 21,
+          page_size: 20,
         },
       ]
     if (request === 'GET /api/audit?page=2')
-      return [200, { items: [entry(1, 'session.create')], total: 21 }]
+      return [
+        200,
+        { items: [entry(1, 'session.create')], total: 21, page_size: 20 },
+      ]
     return read(request, ROOM)
   })
   open('/audit')
@@ -42,13 +45,12 @@ test('lists what operators did, page by page', async () => {
 })
 
 test('an expired session leads back to the sign-in', async () => {
-  useSession.setState({ token: 'old' })
   serve((request) =>
     request.startsWith('GET /api/audit')
-      ? [401, { error: 'sign in first' }]
+      ? [401, { error: 'signed_out' }]
       : read(request, ROOM),
   )
   open('/audit')
   await screen.findByLabelText('用户名')
-  expect(useSession.getState().token).toBe('')
+  expect(screen.queryByRole('navigation')).toBeNull()
 })

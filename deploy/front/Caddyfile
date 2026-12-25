@@ -1,0 +1,99 @@
+{
+	admin off
+	auto_https off
+	log {
+		# Addresses hold keys and signatures
+		format filter {
+			wrap json
+			fields {
+				request>uri delete
+				request>headers delete
+			}
+		}
+	}
+}
+
+(srs) {
+	reverse_proxy srs:19850 {
+		flush_interval -1
+		header_down -Access-Control-*
+		header_down -Server
+	}
+}
+
+:8080 {
+	header {
+		# Blobs: hls.js runs its worker from one, and players feed video through one. Styles: menus and messages set them inline
+		Content-Security-Policy "default-src 'self'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+		Permissions-Policy "camera=(self), microphone=(self), display-capture=(self), geolocation=(), payment=(), usb=()"
+		Referrer-Policy same-origin
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		-Server
+	}
+
+	handle /api/* {
+		reverse_proxy api:8080
+	}
+
+	# Live HLS and replays: /<kind>/<id>/<expiry>/<signature>/<file>. The service checks every file
+	@files {
+		method GET HEAD
+		path_regexp file ^/(live|replay)/([0-9a-f-]{36})/\d+/[0-9a-f]+/([\w.-]+)$
+	}
+	handle @files {
+		route {
+			forward_auth api:8081 {
+				uri /authorize/files
+			}
+			header Cache-Control private
+			rewrite /{re.file.1}/{re.file.2}/{re.file.3}
+			handle /live/* {
+				import srs
+			}
+			handle_path /replay/* {
+				root /recordings/ready
+				file_server
+			}
+		}
+	}
+
+	# SRS asks the service about each of these connections
+	@flv {
+		method GET
+		path_regexp ^/live/[0-9a-f-]{36}\.flv$
+	}
+	handle @flv {
+		import srs
+	}
+	@publish {
+		method POST DELETE
+		path /rtc/v1/whip/
+	}
+	handle @publish {
+		import srs
+	}
+
+	# Signalling only; the management API of LiveKit stays private
+	@stage path /livekit/rtc /livekit/rtc/*
+	handle @stage {
+		uri strip_prefix /livekit
+		reverse_proxy livekit:7880
+	}
+
+	@media path /live/* /replay/* /rtc/* /livekit/*
+	handle @media {
+		respond 404
+	}
+
+	# The web app; it routes unknown paths itself
+	handle {
+		root /app
+		encode zstd gzip
+		header Cache-Control no-cache
+		@built path /assets/*
+		header @built Cache-Control "public, max-age=31536000, immutable"
+		try_files {path} /index.html
+		file_server
+	}
+}

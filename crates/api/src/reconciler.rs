@@ -1,6 +1,10 @@
 //! Compares stored state with the media servers and repairs differences.
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use tokio::{sync::Notify, time::timeout};
 use uuid::Uuid;
@@ -56,6 +60,8 @@ impl<D: Delivery, S: Stage> Reconciler<D, S> {
 
     /// Returns whether a broadcast is about to go live.
     pub async fn round(&mut self) -> Result<bool, ReconcileError> {
+        // Repairs what a failed refresh missed
+        self.store.refresh().await?;
         // Read stored state first: a publisher stored here is missing below only if it has gone or just connected
         let active = self.store.active().await?;
         let stages = self.check_stages(&active).await?;
@@ -81,18 +87,18 @@ impl<D: Delivery, S: Stage> Reconciler<D, S> {
         }
 
         let empty = StageState::default();
-        for broadcast in active.iter().filter(|b| b.is_cohost) {
+        let cohost: Vec<_> = active.iter().filter(|b| b.is_cohost).collect();
+        let seated = self.update_seats(&cohost, &stages).await?;
+        for broadcast in cohost {
             let name = broadcast.id.to_string();
             let state = stages.get(&name).unwrap_or(&empty);
-            let present: Vec<Uuid> = state.people.iter().filter_map(|p| Uuid::parse_str(&p.identity).ok()).collect();
-            let seated = self.store.update_seats(broadcast.id, &present, self.stage_recovering).await?;
             for person in &state.people {
-                let allowed = person.identity == HOST || seated.iter().any(|id| id.to_string() == person.identity);
+                let allowed = person.identity == HOST || seated.contains(&person.identity);
                 if !allowed && let Err(error) = self.stage.remove(&name, &person.identity).await {
                     tracing::warn!(%error, "removing a person without a seat failed, will retry");
                 }
             }
-            if !has_host(state) && self.store.host_lost(broadcast.id).await? {
+            if broadcast.status == "live" && !has_host(state) && self.store.host_lost(broadcast.id).await? {
                 tracing::info!(room = %broadcast.room_id, "streamer left the stage");
             }
             let needs_composite = state.composites.is_empty() || broadcast.composite_silent;
@@ -100,16 +106,66 @@ impl<D: Delivery, S: Stage> Reconciler<D, S> {
                 self.start_composite(broadcast, &state.composites).await?;
             }
         }
+        self.close_unknown_stages(active, &stages).await?;
+        self.stage_recovering = false;
+        Ok(Some(stages))
+    }
 
-        for name in stages.keys() {
-            if !self.store.is_active_stage(name).await?
-                && let Err(error) = self.stage.close(name).await
-            {
+    /// Gives the identities of everyone who holds a seat.
+    async fn update_seats(
+        &self,
+        cohost: &[&ActiveBroadcast],
+        stages: &HashMap<String, StageState>,
+    ) -> Result<HashSet<String>, ReconcileError> {
+        if cohost.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let broadcasts: Vec<Uuid> = cohost.iter().map(|b| b.id).collect();
+        let people = broadcasts.iter().filter_map(|id| stages.get(&id.to_string())).flat_map(|s| &s.people);
+        let present: Vec<Uuid> = people.filter_map(|p| Uuid::parse_str(&p.identity).ok()).collect();
+        let seated = self.store.update_seats(&broadcasts, &present, self.stage_recovering).await?;
+        Ok(seated.iter().map(Uuid::to_string).collect())
+    }
+
+    /// Closes stages without a broadcast. A stage opened after `active` was read is found by reading again.
+    async fn close_unknown_stages(
+        &self,
+        active: &[ActiveBroadcast],
+        stages: &HashMap<String, StageState>,
+    ) -> Result<(), ReconcileError> {
+        let is_known = |name: &str, active: &[ActiveBroadcast]| active.iter().any(|b| b.id.to_string() == name);
+        if stages.keys().all(|name| is_known(name, active)) {
+            return Ok(());
+        }
+        let active = self.store.active().await?;
+        for name in stages.keys().filter(|name| !is_known(name, &active)) {
+            if let Err(error) = self.stage.close(name).await {
                 tracing::warn!(%error, "closing a stage failed, will retry");
             }
         }
-        self.stage_recovering = false;
-        Ok(Some(stages))
+        Ok(())
+    }
+
+    /// Disconnects publishers without a broadcast. One accepted after `active` was read is found by reading again.
+    async fn disconnect_unknown_streams(
+        &self,
+        active: &[ActiveBroadcast],
+        streams: &HashMap<String, LiveStream>,
+    ) -> Result<(), ReconcileError> {
+        let is_known = |name: &str, client: &str, active: &[ActiveBroadcast]| {
+            active.iter().any(|b| b.publisher_id.as_deref() == Some(client) && b.room_id.to_string() == name)
+        };
+        if streams.iter().all(|(name, stream)| is_known(name, &stream.client_id, active)) {
+            return Ok(());
+        }
+        let active = self.store.active().await?;
+        for (name, stream) in streams.iter().filter(|(name, stream)| !is_known(name, &stream.client_id, &active)) {
+            tracing::info!(stream = name, client = stream.client_id, "disconnecting publisher without a broadcast");
+            if let Err(error) = self.media.disconnect(&stream.client_id).await {
+                tracing::warn!(%error, stream = name, "disconnect failed, will retry");
+            }
+        }
+        Ok(())
     }
 
     async fn start_composite(&self, broadcast: &ActiveBroadcast, silent: &[String]) -> Result<(), ReconcileError> {
@@ -138,7 +194,6 @@ impl<D: Delivery, S: Stage> Reconciler<D, S> {
         let streams = self.media.live_streams().await?;
         if self.media_recovering {
             self.store.restart_grace(false).await?;
-            self.store.restart_grace(true).await?;
         }
 
         let mut connecting = false;
@@ -147,19 +202,8 @@ impl<D: Delivery, S: Stage> Reconciler<D, S> {
             connecting |= self.check_stream(broadcast, &streams, on_air).await?;
         }
 
-        for (name, stream) in &streams {
-            if !self.store.is_publisher(name, &stream.client_id).await? {
-                tracing::info!(stream = name, client = stream.client_id, "disconnecting publisher without a broadcast");
-                if let Err(error) = self.media.disconnect(&stream.client_id).await {
-                    tracing::warn!(%error, stream = name, "disconnect failed, will retry");
-                }
-            }
-        }
-
-        let mut ended = self.store.end_expired(false).await?;
-        if stages.is_some() {
-            ended.extend(self.store.end_expired(true).await?);
-        }
+        self.disconnect_unknown_streams(active, &streams).await?;
+        let ended = self.store.end_expired(stages.is_some()).await?;
         for room in ended {
             tracing::info!(%room, "broadcast ended after waiting for its publisher");
         }

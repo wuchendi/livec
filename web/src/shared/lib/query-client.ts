@@ -2,15 +2,17 @@ import { MutationCache, QueryCache, QueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { explain } from './explain'
 import { HttpError } from './http'
-import { useSession } from './session'
+
+/** The signed-in user; null while signed out. */
+export const ME_KEY = ['me']
 
 /** Leads back to the sign-in once the service refuses the session. */
 function forgetSession(error: Error) {
-  if (error instanceof HttpError && error.status === 401)
-    useSession.getState().setToken('')
+  if (error instanceof HttpError && error.code === 'signed_out')
+    queryClient.setQueryData(ME_KEY, null)
 }
 
-export const queryClient = new QueryClient({
+export const queryClient: QueryClient = new QueryClient({
   defaultOptions: {
     queries: {
       staleTime: 2000,

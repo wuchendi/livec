@@ -8,6 +8,8 @@ use uuid::Uuid;
 
 use crate::{credential::hash, store::Store};
 
+pub const SESSION_DAYS: i32 = 7;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
 #[serde(rename_all = "lowercase")]
 #[sqlx(type_name = "text", rename_all = "lowercase")]
@@ -55,6 +57,26 @@ pub enum AccountError {
 }
 
 type Result<T> = std::result::Result<T, AccountError>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum WeakPassword {
+    #[error("the password must have 10 to 100 characters")]
+    Length,
+    #[error("the password is on a list of common passwords")]
+    Common,
+}
+
+/// Those with 10 or more characters among the 100,000 most used passwords of the UK's National Cyber Security Centre, in
+/// lower case.
+const COMMON_PASSWORDS: &str = include_str!("common-passwords.txt");
+
+pub fn check_password(password: &str) -> std::result::Result<(), WeakPassword> {
+    if !(10..=100).contains(&password.chars().count()) {
+        return Err(WeakPassword::Length);
+    }
+    let password = password.to_lowercase();
+    if COMMON_PASSWORDS.lines().any(|common| common == password) { Err(WeakPassword::Common) } else { Ok(()) }
+}
 
 /// Every password check needs 19 MB of memory, so a flood of sign-ins has to wait.
 static PASSWORD_WORK: Semaphore = Semaphore::const_new(4);
@@ -107,14 +129,8 @@ async fn expel(tx: &mut PgConnection, user: Uuid) -> Result<()> {
 }
 
 impl Store {
-    /// Creates the first admin, who gets the rooms without an owner. Does nothing once there is a user.
-    pub async fn create_first_admin(&self, username: &str, password: &str) -> Result<bool> {
-        if sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users)").fetch_one(&self.0).await? {
-            return Ok(false);
-        }
-        let Some(id) = self.create_user(username, password, Role::Admin).await? else { return Ok(false) };
-        sqlx::query("UPDATE rooms SET owner_id = $1 WHERE owner_id IS NULL").bind(id).execute(&self.0).await?;
-        Ok(true)
+    pub async fn has_users(&self) -> Result<bool> {
+        Ok(sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users)").fetch_one(&self.pool).await?)
     }
 
     /// Gives nothing when the username is taken.
@@ -127,7 +143,7 @@ impl Store {
         .bind(username)
         .bind(hash_password(password).await?)
         .bind(role)
-        .fetch_optional(&self.0)
+        .fetch_optional(&self.pool)
         .await?;
         Ok(created)
     }
@@ -137,7 +153,7 @@ impl Store {
             "SELECT id, username, role, (extract(epoch FROM created_at) * 1000)::bigint AS created_ms, banned_at IS NOT NULL AS is_banned
              FROM users ORDER BY created_at, id",
         );
-        Ok(users.fetch_all(&self.0).await?)
+        Ok(users.fetch_all(&self.pool).await?)
     }
 
     /// Changes what is given and tells the username. A new password ends the user's sessions.
@@ -146,7 +162,7 @@ impl Store {
             Some(password) => Some(hash_password(password).await?),
             None => None,
         };
-        let mut tx = self.0.begin().await?;
+        let mut tx = self.pool.begin().await?;
         let username = sqlx::query_scalar(
             "UPDATE users SET role = COALESCE($2, role), password_hash = COALESCE($3, password_hash)
              WHERE id = $1 RETURNING username",
@@ -160,35 +176,40 @@ impl Store {
             sqlx::query("DELETE FROM sessions WHERE user_id = $1").bind(id).execute(&mut *tx).await?;
         }
         tx.commit().await?;
+        self.forget_users();
         Ok(username)
     }
 
     /// Deletes a user with all sessions, ends what the user is doing, and tells the username.
     pub async fn delete_user(&self, id: Uuid) -> Result<Option<String>> {
-        let mut tx = self.0.begin().await?;
+        let mut tx = self.pool.begin().await?;
         expel(&mut tx, id).await?;
         let username = sqlx::query_scalar("DELETE FROM users WHERE id = $1 RETURNING username");
         let username = username.bind(id).fetch_optional(&mut *tx).await?;
         tx.commit().await?;
+        self.forget_users();
+        self.after_change().await;
         Ok(username)
     }
 
     /// Keeps a user out, ends what the user is doing, and tells the username.
     pub async fn ban_user(&self, id: Uuid) -> Result<Option<String>> {
-        let mut tx = self.0.begin().await?;
+        let mut tx = self.pool.begin().await?;
         let username =
             sqlx::query_scalar("UPDATE users SET banned_at = COALESCE(banned_at, now()) WHERE id = $1 RETURNING username");
         let username = username.bind(id).fetch_optional(&mut *tx).await?;
         sqlx::query("DELETE FROM sessions WHERE user_id = $1").bind(id).execute(&mut *tx).await?;
         expel(&mut tx, id).await?;
         tx.commit().await?;
+        self.forget_users();
+        self.after_change().await;
         Ok(username)
     }
 
     /// Lets a banned user in again and tells the username.
     pub async fn unban_user(&self, id: Uuid) -> Result<Option<String>> {
         let username = sqlx::query_scalar("UPDATE users SET banned_at = NULL WHERE id = $1 RETURNING username");
-        Ok(username.bind(id).fetch_optional(&self.0).await?)
+        Ok(username.bind(id).fetch_optional(&self.pool).await?)
     }
 
     pub async fn authenticate(&self, username: &str, password: &str) -> Result<SignIn> {
@@ -196,7 +217,7 @@ impl Store {
             "SELECT id, username, role, password_hash, banned_at IS NOT NULL AS is_banned FROM users WHERE username = lower($1)",
         )
         .bind(username)
-        .fetch_optional(&self.0)
+        .fetch_optional(&self.pool)
         .await?;
         let Some(found) = found else {
             // Takes as long as a real check, so the time does not tell which usernames exist
@@ -211,28 +232,39 @@ impl Store {
         })
     }
 
-    /// Starts a session of 7 days and forgets expired ones.
+    /// Starts a session and forgets expired ones.
     pub async fn create_session(&self, user: Uuid, token: &str) -> Result<()> {
-        sqlx::query("DELETE FROM sessions WHERE expires_at < now()").execute(&self.0).await?;
-        sqlx::query("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, now() + interval '7 days')")
+        sqlx::query("DELETE FROM sessions WHERE expires_at < now()").execute(&self.pool).await?;
+        sqlx::query("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, now() + make_interval(days => $3))")
             .bind(hash(token))
             .bind(user)
-            .execute(&self.0)
+            .bind(SESSION_DAYS)
+            .execute(&self.pool)
             .await?;
         Ok(())
     }
 
     /// The user of a valid session.
     pub async fn session_user(&self, token: &str) -> Result<Option<User>> {
+        let token = hash(token);
+        let generation = match self.remembered_user(&token) {
+            Ok(user) => return Ok(Some(user)),
+            Err(generation) => generation,
+        };
         let user = sqlx::query_as(
             "SELECT u.id, u.username, u.role FROM sessions s JOIN users u ON u.id = s.user_id
              WHERE s.token_hash = $1 AND s.expires_at > now() AND u.banned_at IS NULL",
         );
-        Ok(user.bind(hash(token)).fetch_optional(&self.0).await?)
+        let user = user.bind(&token).fetch_optional(&self.pool).await?;
+        if let Some(user) = &user {
+            self.remember_user(token, user, generation);
+        }
+        Ok(user)
     }
 
     pub async fn delete_session(&self, token: &str) -> Result<()> {
-        sqlx::query("DELETE FROM sessions WHERE token_hash = $1").bind(hash(token)).execute(&self.0).await?;
+        sqlx::query("DELETE FROM sessions WHERE token_hash = $1").bind(hash(token)).execute(&self.pool).await?;
+        self.forget_users();
         Ok(())
     }
 }

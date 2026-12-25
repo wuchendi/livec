@@ -8,7 +8,11 @@ function Home() {
   return (
     <>
       <PageHeader title="直播间" />
-      <RoomTable base="/rooms" empty="主播创建房间后会显示在这里" />
+      <RoomTable
+        scope="watch"
+        base="/rooms"
+        empty="主播创建房间后会显示在这里"
+      />
     </>
   )
 }

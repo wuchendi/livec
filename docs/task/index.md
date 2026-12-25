@@ -35,12 +35,14 @@ Each task is a single line linking to its detail file. All detailed information 
 
 - [-] [**20261225-0222-media-link-validation Validate standard and co-host media links**](20261225-0222-media-link-validation.md) `P1`
 - [-] [**20261225-0607-backend-core Build the backend core**](20261225-0607-backend-core.md) `P1`
-- [-] [**20261225-0638-cohost-core Add co-hosting to the core flow**](20261225-0638-cohost-core.md) `P1`
-- [x] [**20261225-0703-web-rooms-playback Add the web app with room management and resilient playback**](20261225-0703-web-rooms-playback.md) `P1`
-- [x] [**20261225-0735-recording-replay Record broadcasts and offer replays**](20261225-0735-recording-replay.md) `P1`
-- [x] [**20261225-0757-cohost-web Add co-hosting to the web app**](20261225-0757-cohost-web.md) `P1`
-- [~] [**20261225-0821-user-operator-sites Split the web app into a user site and an operator site**](20261225-0821-user-operator-sites.md) `P1`
-- [x] [**20261225-0841-operator-login-audit Add operator sign-in, audit log and request logs**](20261225-0841-operator-login-audit.md) `P1`
-- [x] [**20261225-0940-user-management Add users, roles and room owners**](20261225-0940-user-management.md) `P1`
-- [x] [**20261225-1122-room-chat Add room chat and a sign-in limit**](20261225-1122-room-chat.md) `P1`
-- [x] [**20261225-1202-admin-controls Let admins ban users and stop broadcasts**](20261225-1202-admin-controls.md) `P1`
+- [d] [**20261225-0638-cohost-core Add co-hosting to the core flow**](20261225-0638-cohost-core.md) `P1`
+- [d] [**20261225-0703-web-rooms-playback Add the web app with room management and resilient playback**](20261225-0703-web-rooms-playback.md) `P1`
+- [d] [**20261225-0735-recording-replay Record broadcasts and offer replays**](20261225-0735-recording-replay.md) `P1`
+- [d] [**20261225-0757-cohost-web Add co-hosting to the web app**](20261225-0757-cohost-web.md) `P1`
+- [d] [**20261225-0821-user-operator-sites Split the web app into a user site and an operator site**](20261225-0821-user-operator-sites.md) `P1`
+- [d] [**20261225-0841-operator-login-audit Add operator sign-in, audit log and request logs**](20261225-0841-operator-login-audit.md) `P1`
+- [d] [**20261225-0940-user-management Add users, roles and room owners**](20261225-0940-user-management.md) `P1`
+- [d] [**20261225-1122-room-chat Add room chat and a sign-in limit**](20261225-1122-room-chat.md) `P1`
+- [d] [**20261225-1202-admin-controls Let admins ban users and stop broadcasts**](20261225-1202-admin-controls.md) `P1`
+- [x] [**20261225-1320-security-hardening Harden sign-in, playback and deployment**](20261225-1320-security-hardening.md) `P1`
+- [x] [**20261225-1326-cleanup-and-scaling Remove duplication and leftovers, and serve 500 viewers**](20261225-1326-cleanup-and-scaling.md) `P1`

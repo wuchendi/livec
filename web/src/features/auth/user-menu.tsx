@@ -1,4 +1,4 @@
-import { useMutation } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { KeyRoundIcon, LogOutIcon } from 'lucide-react'
 import { useState } from 'react'
 import {
@@ -11,17 +11,17 @@ import {
   DropdownMenuTrigger,
 } from '@/shared/components/ui/dropdown-menu'
 import { http } from '@/shared/lib/http'
-import { useSession } from '@/shared/lib/session'
+import { ME_KEY } from '@/shared/lib/query-client'
 import { ROLE_LABELS, useMe } from './me'
 import { PasswordDialog } from './password-dialog'
 
 export function UserMenu() {
   const me = useMe()
-  const setToken = useSession((session) => session.setToken)
+  const client = useQueryClient()
   const [isChangingPassword, setIsChangingPassword] = useState(false)
   const signOut = useMutation({
     mutationFn: () => http('DELETE', '/session'),
-    onSuccess: () => setToken(''),
+    onSuccess: () => client.setQueryData(ME_KEY, null),
   })
   return (
     <>

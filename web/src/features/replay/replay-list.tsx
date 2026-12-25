@@ -1,7 +1,7 @@
 import { Link } from '@tanstack/react-router'
 import { PlayIcon } from 'lucide-react'
+import { formatDate, formatDuration } from '@/shared/lib/format'
 import { useRecordingsQuery } from './api'
-import { formatDate, formatDuration } from './format'
 
 /** Replays of a room, latest first; nothing when there are none. */
 export function ReplayList({ roomId }: { roomId: string }) {

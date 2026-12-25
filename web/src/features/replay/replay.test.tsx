@@ -1,9 +1,9 @@
 import { screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, it } from 'vitest'
+import { formatDuration } from '@/shared/lib/format'
 import { open, ROOM, read, serve } from '@/test/app'
 import type { Recording } from './api'
-import { formatDuration } from './format'
 
 const READY: Recording = {
   id: 'a',

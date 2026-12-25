@@ -1,16 +1,13 @@
 import type { ReactNode } from 'react'
-import { useMe } from '@/features/auth/me'
+import { LoadError } from '@/shared/components/load-error'
 import { Notice } from '@/shared/components/notice'
-import { Button } from '@/shared/components/ui/button'
-import { explain } from '@/shared/lib/explain'
+import { formatDate } from '@/shared/lib/format'
 import { CollectionTable } from '@/shell/collection/collection-table'
 import type { ShellColumn } from '@/shell/collection/columns'
 import { useShellNavigate } from '@/shell/router'
-import type { Room } from './api'
-import { useRoomsQuery } from './api'
+import type { Room, Scope } from './api'
+import { MODE_LABELS, useRoomsQuery } from './api'
 import { StatusBadge } from './status-badge'
-
-export const MODE_LABELS = { standard: '单人直播', cohost: '连麦直播' }
 
 const COLUMNS: ShellColumn<Room>[] = [
   {
@@ -34,40 +31,43 @@ const COLUMNS: ShellColumn<Room>[] = [
   },
 ]
 
-const OWNER: ShellColumn<Room> = {
-  key: 'owner',
-  header: '主播',
-  width: '7rem',
-  cell: (room) => room.owner ?? '—',
-}
+const ADMIN_COLUMNS: ShellColumn<Room>[] = [
+  ...COLUMNS,
+  {
+    key: 'owner',
+    header: '主播',
+    width: '7rem',
+    cell: (room) => room.owner ?? '—',
+  },
+  {
+    key: 'live',
+    header: '最近开播',
+    width: '11rem',
+    cell: (room) => (room.live_ms === null ? '—' : formatDate(room.live_ms)),
+  },
+]
 
 interface Props {
+  scope: Scope
   /** Path of the area that opens a room, such as `/studio`. */
   base: string
   empty: string
-  /** Shows only the rooms that the user manages, with these actions. */
   actions?: (room: Room) => ReactNode
 }
 
 /** Lists rooms; the service puts live ones first. */
-export function RoomTable({ base, empty, actions }: Props) {
-  const { data, error, refetch } = useRoomsQuery()
-  const { role } = useMe()
-  const rooms = actions ? data?.filter((room) => room.can_manage) : data
+export function RoomTable({ scope, base, empty, actions }: Props) {
+  const { data: rooms, error, refetch } = useRoomsQuery(scope)
   const navigate = useShellNavigate()
   if (!rooms && error) {
     return (
-      <Notice title="房间列表加载失败" description={explain(error)}>
-        <Button variant="outline" onClick={() => refetch()}>
-          重试
-        </Button>
-      </Notice>
+      <LoadError title="房间列表加载失败" error={error} onRetry={refetch} />
     )
   }
   return (
     <CollectionTable
       label="房间"
-      columns={actions && role === 'admin' ? [...COLUMNS, OWNER] : COLUMNS}
+      columns={scope === 'all' ? ADMIN_COLUMNS : COLUMNS}
       rows={rooms ?? []}
       loading={!rooms}
       getRowId={(room) => room.id}

@@ -7,6 +7,7 @@ use std::{
 };
 
 use livec_api::{
+    accounts::Role,
     recorder::Recorder,
     store::{Changed, PublishCredential, Store},
 };
@@ -28,14 +29,16 @@ impl Setup {
     /// A broadcast that was live for 100 s and ended just now.
     async fn new(pool: PgPool) -> Self {
         let dir = TempDir::new().unwrap();
-        let store = Store(pool);
-        let room = store.create_room(None, "room", "standard", "key").await.unwrap();
+        let store = Store::open(pool).await.unwrap();
+        let owner = store.create_user("owner", "password", Role::Streamer).await.unwrap().unwrap();
+        let room = store.create_room(owner, "room", "standard").await.unwrap();
+        store.set_stream_key(room, "key").await.unwrap();
         let broadcast = store.create_broadcast(room).await.unwrap().unwrap();
         store.accept_publisher(room, "c", PublishCredential::StreamKey("key")).await.unwrap();
         store.picture_seen(broadcast, "c").await.unwrap();
-        store.end_broadcast(room, None).await.unwrap();
+        store.end_broadcast(room, owner).await.unwrap();
         sqlx::query("UPDATE broadcasts SET created_at = created_at - interval '100 s', live_at = live_at - interval '99 s'")
-            .execute(&store.0)
+            .execute(&store.pool)
             .await
             .unwrap();
         Self {
@@ -62,8 +65,8 @@ impl Setup {
         path
     }
 
-    async fn durations(&self) -> Vec<Option<i64>> {
-        self.recorder.store.recordings(self.room).await.unwrap().iter().map(|r| r.duration_ms).collect()
+    fn durations(&self) -> Vec<Option<i64>> {
+        self.recorder.store.recordings(self.room).iter().map(|r| r.duration_ms).collect()
     }
 
     fn ready(&self, file: &str) -> PathBuf {
@@ -73,7 +76,7 @@ impl Setup {
     async fn age_everything(&self, days: i32) {
         sqlx::query("UPDATE broadcasts SET ended_at = ended_at - make_interval(days => $1)")
             .bind(days)
-            .execute(&self.recorder.store.0)
+            .execute(&self.recorder.store.pool)
             .await
             .unwrap();
     }
@@ -87,7 +90,7 @@ async fn joins_all_parts_in_order(pool: PgPool) {
     let earlier = s.record(500, 400, "", "earlier broadcast");
     s.recorder.round().await.unwrap();
 
-    assert_eq!(s.durations().await, [Some(5000)]);
+    assert_eq!(s.durations(), [Some(5000)]);
     let playlist = fs::read_to_string(s.ready("index.m3u8")).unwrap();
     assert!(playlist.contains("0-00000.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:2.500000,\n1-00000.ts\n#EXT-X-ENDLIST"), "{playlist}");
     assert!(playlist.contains("#EXT-X-TARGETDURATION:3\n"));
@@ -101,11 +104,11 @@ async fn waits_for_open_files_and_uses_abandoned_ones(pool: PgPool) {
     let s = Setup::new(pool).await;
     let open = s.record(90, 1, ".tmp", "open");
     s.recorder.round().await.unwrap();
-    assert_eq!(s.durations().await, [None], "still being prepared");
+    assert_eq!(s.durations(), [None], "still being prepared");
 
     fs::File::options().write(true).open(&open).unwrap().set_modified(SystemTime::now() - Duration::from_secs(61)).unwrap();
     s.recorder.round().await.unwrap();
-    assert_eq!(s.durations().await, [Some(2500)]);
+    assert_eq!(s.durations(), [Some(2500)]);
 }
 
 #[sqlx::test]
@@ -114,7 +117,7 @@ async fn skips_and_keeps_a_broken_part(pool: PgPool) {
     let broken = s.record(90, 50, "", "broken");
     s.record(40, 1, "", "good");
     s.recorder.round().await.unwrap();
-    assert_eq!(s.durations().await, [Some(2500)]);
+    assert_eq!(s.durations(), [Some(2500)]);
     assert!(broken.exists());
 }
 
@@ -122,10 +125,10 @@ async fn skips_and_keeps_a_broken_part(pool: PgPool) {
 async fn gives_up_after_an_hour_without_files(pool: PgPool) {
     let s = Setup::new(pool).await;
     s.recorder.round().await.unwrap();
-    assert_eq!(s.durations().await, [None]);
+    assert_eq!(s.durations(), [None]);
     s.age_everything(1).await;
     s.recorder.round().await.unwrap();
-    assert!(s.durations().await.is_empty());
+    assert!(s.durations().is_empty());
 }
 
 #[sqlx::test]
@@ -142,7 +145,7 @@ async fn deletes_after_the_retention_period(pool: PgPool) {
     s.age_everything(2).await;
     s.recorder.round().await.unwrap();
     assert!(!s.ready("").exists());
-    assert!(s.durations().await.is_empty());
+    assert!(s.durations().is_empty());
 }
 
 #[sqlx::test]

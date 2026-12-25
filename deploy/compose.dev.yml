@@ -1,19 +1,16 @@
-# Publishes WebRTC on UDP 443, which the public firewall allows, and connects the services to deploy/dev/server.js.
+# Publishes WebRTC on UDP 443, which the public firewall allows, and connects the front to deploy/dev/server.js.
 services:
   srs:
     environment:
       SRS_RTC_SERVER_LISTEN: "443"
     ports:
       - "443:443/udp"
-    networks: [default, traefik]
+    restart: unless-stopped
   api:
+    restart: unless-stopped
+  front:
     networks: [default, traefik]
     restart: unless-stopped
-  replay:
-    networks: [default, traefik]
-    restart: unless-stopped
-  source:
-    profiles: [source]
 
 networks:
   traefik:

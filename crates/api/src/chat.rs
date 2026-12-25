@@ -89,13 +89,13 @@ impl Store {
         .bind(user.id)
         .bind(&user.username)
         .bind(text)
-        .fetch_optional(&self.0)
+        .fetch_optional(&self.pool)
         .await?;
         if let Some(message) = message {
             return Ok(Posted::Yes(message));
         }
         let is_muted = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM mutes WHERE room_id = $1 AND user_id = $2)");
-        Ok(if is_muted.bind(room).bind(user.id).fetch_one(&self.0).await? { Posted::Muted } else { Posted::NoBroadcast })
+        Ok(if is_muted.bind(room).bind(user.id).fetch_one(&self.pool).await? { Posted::Muted } else { Posted::NoBroadcast })
     }
 
     /// The last messages of the latest broadcast, oldest first.
@@ -107,7 +107,7 @@ impl Store {
         )
         .bind(room)
         .bind(HISTORY)
-        .fetch_all(&self.0)
+        .fetch_all(&self.pool)
         .await?;
         messages.reverse();
         Ok(messages)
@@ -121,14 +121,14 @@ impl Store {
         )
         .bind(room)
         .bind(id)
-        .fetch_optional(&self.0)
+        .fetch_optional(&self.pool)
         .await
     }
 
     pub async fn delete_old_messages(&self, keep_days: u16) -> Result<()> {
         sqlx::query("DELETE FROM messages WHERE created_at < now() - make_interval(days => $1)")
             .bind(i32::from(keep_days))
-            .execute(&self.0)
+            .execute(&self.pool)
             .await?;
         Ok(())
     }
@@ -142,7 +142,7 @@ impl Store {
         )
         .bind(room)
         .bind(user)
-        .fetch_optional(&self.0)
+        .fetch_optional(&self.pool)
         .await
     }
 
@@ -154,7 +154,7 @@ impl Store {
         )
         .bind(room)
         .bind(user)
-        .fetch_optional(&self.0)
+        .fetch_optional(&self.pool)
         .await
     }
 
@@ -163,7 +163,7 @@ impl Store {
             "SELECT u.id, u.username FROM mutes m JOIN users u ON u.id = m.user_id WHERE m.room_id = $1 ORDER BY m.created_at",
         )
         .bind(room)
-        .fetch_all(&self.0)
+        .fetch_all(&self.pool)
         .await
     }
 }

@@ -7,9 +7,9 @@ import {
 } from 'lucide-react'
 import { ROLE_LABELS, useMe } from '@/features/auth/me'
 import { ConfirmDialog } from '@/shared/components/confirm-dialog'
-import { Notice } from '@/shared/components/notice'
+import { LoadError } from '@/shared/components/load-error'
 import { Button } from '@/shared/components/ui/button'
-import { explain } from '@/shared/lib/explain'
+import { formatDate } from '@/shared/lib/format'
 import { CollectionTable } from '@/shell/collection/collection-table'
 import type { ShellColumn } from '@/shell/collection/columns'
 import { IconButton } from '@/shell/layout/icon-button'
@@ -47,8 +47,7 @@ const COLUMNS: ShellColumn<User>[] = [
     key: 'created',
     header: '创建时间',
     width: '11rem',
-    cell: (user) =>
-      new Date(user.created_ms).toLocaleString('zh-CN', { hour12: false }),
+    cell: (user) => formatDate(user.created_ms),
   },
 ]
 
@@ -72,11 +71,7 @@ export function UsersPage() {
         }
       />
       {!users && error ? (
-        <Notice title="用户列表加载失败" description={explain(error)}>
-          <Button variant="outline" onClick={() => refetch()}>
-            重试
-          </Button>
-        </Notice>
+        <LoadError title="用户列表加载失败" error={error} onRetry={refetch} />
       ) : (
         <CollectionTable
           label="用户"

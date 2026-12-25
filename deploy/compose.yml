@@ -1,33 +1,91 @@
-name: livec-media-test
+# The livec service, SRS and the front. Build the service with check/rust.sh and the web app with `bun run build` first.
+name: livec
+
+x-hardened: &hardened
+  # Owns the recordings; also set in api/Dockerfile
+  user: "10001:10001"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 512
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "5"
+  labels: &labels
+    ai-agent: "true"
 
 services:
+  api:
+    <<: *hardened
+    build: ./api
+    image: ai-agent/livec-api
+    command: ["/livec-api"]
+    init: true
+    environment:
+      LIVEC_DATABASE_URL: ${LIVEC_DATABASE_URL:?}
+      LIVEC_SRS_URL: http://srs:19850
+      LIVEC_SRS_RTMP_URL: rtmp://srs/live
+      LIVEC_LIVEKIT_URL: http://livekit:7880
+      LIVEC_LIVEKIT_PUBLIC_URL: ${LIVEKIT_PUBLIC_URL:?}
+      LIVEC_LIVEKIT_KEY: ${LIVEKIT_API_KEY:?}
+      LIVEC_LIVEKIT_SECRET: ${LIVEKIT_API_SECRET:?}
+      LIVEC_ADMIN_USERNAME: ${LIVEC_ADMIN_USERNAME:-admin}
+      LIVEC_ADMIN_PASSWORD: ${LIVEC_ADMIN_PASSWORD:-}
+      RUST_LOG: ${LIVEC_LOG:-info}
+      LIVEC_HOOK_SECRET: ${LIVEC_HOOK_SECRET:?}
+      LIVEC_PLAYBACK_SECRET: ${LIVEC_PLAYBACK_SECRET:?}
+      LIVEC_RECORDINGS_DIR: /recordings
+    volumes:
+      - ../target/debug/livec-api:/livec-api:ro
+      - recordings:/recordings
+    mem_limit: 1g
+    cpus: 4
+
   srs:
+    <<: *hardened
     image: ossrs/srs:v7.0-r0
-    command: ["./objs/srs", "-c", "/etc/srs/srs.conf"]
+    # SRS writes the whole callback, with the secrets in it, whenever the service refuses someone
+    command: ["bash", "-c", "exec ./objs/srs -c /etc/srs/srs.conf > >(sed -uE 's/(secret|key|token|sig)=[^ &\"]*/\\1=***/g') 2>&1"]
     environment:
       CANDIDATE: ${SRS_CANDIDATE:-*}
+      SRS_VHOST_HTTP_HOOKS_ON_PUBLISH: http://api:8081/hooks/srs?secret=${LIVEC_HOOK_SECRET:?}
+      SRS_VHOST_HTTP_HOOKS_ON_UNPUBLISH: http://api:8081/hooks/srs?secret=${LIVEC_HOOK_SECRET:?}
+      SRS_VHOST_HTTP_HOOKS_ON_PLAY: http://api:8081/hooks/srs?secret=${LIVEC_HOOK_SECRET:?}
     volumes:
       - ./srs/srs.conf:/etc/srs/srs.conf:ro
-      - ./test-page:/usr/local/srs/objs/nginx/html/test:ro
+      - recordings:/recordings
+    # Holds the segments of live streams
+    tmpfs: ["/hls:uid=10001,gid=10001,mode=700,size=1g"]
     ulimits:
       nofile: 10000
-    labels:
-      ai-agent: "true"
+    mem_limit: 2g
+    cpus: 4
+    depends_on: [api]
 
-  source:
-    image: ossrs/srs:v7.0-r0
-    entrypoint: ["bash", "/clock-source.sh"]
+  # The only service that browsers reach, apart from WebRTC
+  front:
+    <<: *hardened
+    image: caddy:2.11.9-alpine
+    # The Caddy binary asks for this capability and does not start without it
+    cap_add: [NET_BIND_SERVICE]
     environment:
-      RTMP_URL: rtmp://srs/live/rtmp
+      XDG_CONFIG_HOME: /tmp
+      XDG_DATA_HOME: /tmp
     volumes:
-      - ./srs/clock-source.sh:/clock-source.sh:ro
-    restart: on-failure
-    init: true
-    depends_on: [srs]
-    labels:
-      ai-agent: "true"
+      - ./front/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ../web/dist:/app:ro
+      - recordings:/recordings:ro
+    tmpfs: ["/tmp:uid=10001,gid=10001,mode=700,size=16m"]
+    mem_limit: 512m
+    cpus: 2
+    depends_on: [api]
 
 networks:
   default:
-    labels:
-      ai-agent: "true"
+    labels: *labels
+
+volumes:
+  recordings:
+    labels: *labels

@@ -1,0 +1,119 @@
+CREATE TABLE users (
+    id uuid PRIMARY KEY,
+    -- Stored in lower case
+    username text NOT NULL UNIQUE,
+    password_hash text NOT NULL,
+    role text NOT NULL CHECK (role IN ('viewer', 'streamer', 'admin')),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    banned_at timestamptz
+);
+
+CREATE TABLE sessions (
+    token_hash bytea PRIMARY KEY,
+    user_id uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    expires_at timestamptz NOT NULL
+);
+CREATE INDEX sessions_user ON sessions (user_id);
+
+CREATE TABLE rooms (
+    id uuid PRIMARY KEY,
+    -- Rooms of a deleted user stay, and only admins can manage them
+    owner_id uuid REFERENCES users (id) ON DELETE SET NULL,
+    name text NOT NULL,
+    mode text NOT NULL CHECK (mode IN ('standard', 'cohost')),
+    -- Missing until the streamer asks for a key
+    stream_key_hash bytea,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    -- Deleted rooms keep their row because broadcasts refer to them
+    deleted_at timestamptz
+);
+CREATE INDEX rooms_owner ON rooms (owner_id);
+
+CREATE TABLE broadcasts (
+    id uuid PRIMARY KEY,
+    room_id uuid NOT NULL REFERENCES rooms (id),
+    status text NOT NULL DEFAULT 'ready' CHECK (status IN ('ready', 'live', 'interrupted', 'ended')),
+    publisher_id text,
+    publisher_at timestamptz,
+    composite_key_hash bytea,
+    composite_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    live_at timestamptz,
+    interrupted_at timestamptz,
+    ended_at timestamptz,
+    end_reason text CHECK (end_reason IN ('stopped', 'forced', 'never_started', 'publisher_lost'))
+);
+CREATE UNIQUE INDEX broadcasts_one_active ON broadcasts (room_id) WHERE status <> 'ended';
+CREATE INDEX broadcasts_latest ON broadcasts (room_id, created_at DESC);
+
+-- Single-use credentials for publishing from a browser
+CREATE TABLE whip_credentials (
+    hash bytea PRIMARY KEY,
+    broadcast_id uuid NOT NULL REFERENCES broadcasts (id),
+    expires_at timestamptz NOT NULL
+);
+
+CREATE TABLE stage_members (
+    id uuid PRIMARY KEY,
+    broadcast_id uuid NOT NULL REFERENCES broadcasts (id),
+    user_id uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    status text NOT NULL DEFAULT 'requested' CHECK (status IN ('requested', 'accepted', 'rejected', 'removed', 'left')),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    -- Last time the guest was seen on stage; starts when the request is accepted
+    seen_at timestamptz
+);
+CREATE INDEX stage_members_broadcast ON stage_members (broadcast_id);
+CREATE INDEX stage_members_user ON stage_members (user_id);
+CREATE UNIQUE INDEX stage_members_one_active ON stage_members (broadcast_id, user_id) WHERE status IN ('requested', 'accepted');
+
+-- The result of recording a broadcast; a row appears when its files were processed
+CREATE TABLE recordings (
+    broadcast_id uuid PRIMARY KEY REFERENCES broadcasts (id),
+    -- Missing when no usable file was found
+    duration_ms bigint,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    deleted_at timestamptz
+);
+
+CREATE TABLE messages (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    broadcast_id uuid NOT NULL REFERENCES broadcasts (id),
+    user_id uuid REFERENCES users (id) ON DELETE SET NULL,
+    -- A copy, so messages of deleted users still read well
+    username text NOT NULL,
+    text text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX messages_broadcast ON messages (broadcast_id, id);
+CREATE INDEX messages_user ON messages (user_id);
+CREATE INDEX messages_created ON messages (created_at);
+
+CREATE TABLE mutes (
+    room_id uuid NOT NULL REFERENCES rooms (id),
+    user_id uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (room_id, user_id)
+);
+CREATE INDEX mutes_user ON mutes (user_id);
+
+-- Texts are copies, so entries still read well after a room or guest changes
+CREATE TABLE audit_log (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    actor text NOT NULL,
+    action text NOT NULL,
+    room text,
+    detail jsonb
+);
+
+-- Hosted PostgreSQL may expose tables through a data API; without policies only the owner has access
+ALTER TABLE users ENABLE ROW LEVEL SECURITY;
+ALTER TABLE sessions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE rooms ENABLE ROW LEVEL SECURITY;
+ALTER TABLE broadcasts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE whip_credentials ENABLE ROW LEVEL SECURITY;
+ALTER TABLE stage_members ENABLE ROW LEVEL SECURITY;
+ALTER TABLE recordings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE messages ENABLE ROW LEVEL SECURITY;
+ALTER TABLE mutes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE audit_log ENABLE ROW LEVEL SECURITY;

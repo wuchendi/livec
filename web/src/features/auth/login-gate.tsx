@@ -1,13 +1,12 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
-import { Notice } from '@/shared/components/notice'
+import { Field } from '@/shared/components/field'
+import { LoadError } from '@/shared/components/load-error'
 import { Button } from '@/shared/components/ui/button'
-import { Input } from '@/shared/components/ui/input'
-import { Label } from '@/shared/components/ui/label'
-import { explain } from '@/shared/lib/explain'
 import { http } from '@/shared/lib/http'
-import { useSession } from '@/shared/lib/session'
-import { useMeQuery } from './me'
+import { ME_KEY } from '@/shared/lib/query-client'
+import type { Me } from './me'
+import { MeContext, useMeQuery } from './me'
 
 interface Login {
   username: string
@@ -16,27 +15,21 @@ interface Login {
 
 /** Shows the app only after signing in. */
 export function LoginGate({ children }: { children: ReactNode }) {
-  const { token, setToken } = useSession()
   const me = useMeQuery()
   const client = useQueryClient()
   const signIn = useMutation({
-    mutationFn: (login: Login) =>
-      http<{ token: string }>('POST', '/session', login),
-    onSuccess: (session) => {
+    mutationFn: (login: Login) => http<Me>('POST', '/session', login),
+    onSuccess: (user) => {
       // Nothing that another user saw may stay
-      client.clear()
-      setToken(session.token)
+      client.removeQueries({ predicate: (q) => q.queryKey[0] !== ME_KEY[0] })
+      client.setQueryData(ME_KEY, user)
     },
   })
-  if (token) {
-    if (me.data) return children
+  if (me.data) return <MeContext value={me.data}>{children}</MeContext>
+  if (me.data === undefined) {
     return (
       me.error && (
-        <Notice title="打不开网站" description={explain(me.error)}>
-          <Button variant="outline" onClick={() => me.refetch()}>
-            重试
-          </Button>
-        </Notice>
+        <LoadError title="打不开网站" error={me.error} onRetry={me.refetch} />
       )
     )
   }
@@ -54,25 +47,21 @@ export function LoginGate({ children }: { children: ReactNode }) {
         }}
       >
         <h1 className="text-center text-xl font-semibold">登录 livec</h1>
-        <div className="space-y-2">
-          <Label htmlFor="username">用户名</Label>
-          <Input
-            id="username"
-            name="username"
-            autoComplete="username"
-            required
-          />
-        </div>
-        <div className="space-y-2">
-          <Label htmlFor="password">密码</Label>
-          <Input
-            id="password"
-            name="password"
-            type="password"
-            autoComplete="current-password"
-            required
-          />
-        </div>
+        <Field
+          id="username"
+          label="用户名"
+          name="username"
+          autoComplete="username"
+          required
+        />
+        <Field
+          id="password"
+          label="密码"
+          name="password"
+          type="password"
+          autoComplete="current-password"
+          required
+        />
         <Button type="submit" className="w-full" disabled={signIn.isPending}>
           {signIn.isPending ? '登录中…' : '登录'}
         </Button>

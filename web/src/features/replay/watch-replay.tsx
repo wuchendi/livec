@@ -5,10 +5,10 @@ import { useRoomQuery } from '@/features/rooms/api'
 import { Notice } from '@/shared/components/notice'
 import { Button, buttonVariants } from '@/shared/components/ui/button'
 import { explain } from '@/shared/lib/explain'
+import { formatDate } from '@/shared/lib/format'
 import { cn } from '@/shared/lib/utils'
 import { PageHeader } from '@/shell/layout/page-header'
 import { useRecordingsQuery } from './api'
-import { formatDate } from './format'
 
 interface Props {
   roomId: string

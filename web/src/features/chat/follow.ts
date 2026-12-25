@@ -1,5 +1,4 @@
 import { HttpError } from '@/shared/lib/http'
-import { useSession } from '@/shared/lib/session'
 
 export interface Message {
   id: number
@@ -29,14 +28,11 @@ async function readOnce(
   signal.addEventListener('abort', stop)
   let timer = setTimeout(stop, SILENCE_MS)
   try {
-    const { token } = useSession.getState()
-    // `EventSource` cannot send the token in a header
+    // `EventSource` would hide why the service refuses
     const response = await fetch(`/api/rooms/${roomId}/messages`, {
-      headers: { Authorization: `Bearer ${token}` },
       signal: connection.signal,
     })
-    if (!response.ok || !response.body)
-      throw new HttpError(response.status, 'chat refused')
+    if (!response.ok || !response.body) throw new HttpError(response.status, '')
     const reader = response.body
       .pipeThrough(new TextDecoderStream())
       .getReader()

@@ -1,5 +1,5 @@
 import { createFileRoute } from '@tanstack/react-router'
-import { WatchRoom } from '@/features/player/watch-room'
+import { WatchRoom } from '@/features/watch/watch-room'
 
 export const Route = createFileRoute('/rooms/$roomId/')({ component: Watch })
 

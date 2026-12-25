@@ -1,18 +1,17 @@
 # livec Architecture
 
-Status: in progress. The core of the Rust API exists for `standard` mode. Requirements are in [requirements.md](requirements.md).
+Requirements are in [requirements.md](requirements.md).
 
 ## Overview
 
 ```text
-standard:  OBS --RTMP--+
-           Browser WHIP+--------------------> SRS --> FLV / HLS / WHEP --> audience
+standard:  OBS (RTMP, WHIP) --+
+           Browser (WHIP) ----+-------------> SRS --> FLV / HLS --> front --> audience
                                                ^
-cohost:    Browser ----+                       | RTMP
-           Guests -----+--> LiveKit --> Egress-+
-           OBS -> Ingress -+
+cohost:    Browser of streamer +               | RTMP
+           Browsers of guests -+--> LiveKit --> Egress
 
-           Rust API <-- callbacks / control --> SRS, LiveKit
+           Rust service <-- callbacks / control --> SRS, LiveKit
               |
            PostgreSQL
 ```
@@ -21,33 +20,61 @@ cohost:    Browser ----+                       | RTMP
 
 | Component | Responsibility |
 |---|---|
-| Rust API (axum) | Accounts, rooms, credentials, state, stage control, chat, recordings |
+| Rust service (axum) | Accounts, rooms, credentials, state, stage control, chat, recordings |
 | PostgreSQL | Source of truth for all business state |
-| SRS | Ingest for `standard` mode, protocol conversion, recording, delivery to viewers or the CDN origin |
+| SRS | Ingest for `standard` mode, protocol conversion, recording, delivery |
 | LiveKit | Real-time audio and video between people on stage |
-| LiveKit Ingress | Brings an OBS stream into a LiveKit room |
 | LiveKit Egress | Composites a stage and pushes it to SRS |
-| FFmpeg | Cuts recorded files into HLS replays without re-encoding; started by the Rust API |
-| Caddy | Serves replays; asks the Rust API to check each signature |
+| FFmpeg | Cuts recorded files into HLS replays without re-encoding; started by the service |
+| Caddy (`front`) | The only public entry besides WebRTC: serves the web app and replays, forwards to the service, SRS and LiveKit, sets the security headers, and hides the management APIs |
 | Redis | Coordination between LiveKit services; not used for business data |
 | React web app | Watching, publishing, stage and administration |
-| Reverse proxy | HTTPS and routing; exposes only the required media endpoints |
+
+HTTPS ends before the front. The front needs the original `Host`, because the service compares it with `Origin`.
 
 ## Code layout
 
 ```text
-crates/api     state rules, PostgreSQL and SRS access, HTTP and media callbacks
-web            React application
-deploy         Compose and service configuration
+crates/api/src         state rules and background work
+  http/                requests and media callbacks, by subject
+  store/               PostgreSQL access and the memory copy, by subject
+crates/api/migrations  schema
+web/src/features       web app, by subject
+web/src/shell          page frame
+deploy                 Compose and service configuration
+deploy/check           checks against real servers
 ```
 
 The service is one crate, `livec-api`. Split it when a second consumer needs the core.
 
 ## Key rules
 
-- **State**: callbacks are hints. Conditional database updates decide every transition, and the reconciler repairs missed ones.
-- **Delivery boundary**: a small trait covers publish endpoints, playback URLs, live stream listing and disconnecting. It must not assume one protocol, so SRS can later be replaced by a cloud live service.
-- **Stage boundary**: LiveKit has its own trait for tokens, permissions and compositing, because its room model differs from stream delivery.
+- **State**: callbacks are hints. Conditional database updates decide every transition, and the reconciler repairs missed ones. A round takes a fixed number of queries.
+- **Memory copy**: the service keeps all rooms with their latest broadcast and all replays in memory, and reads them again after each of its changes and each round. Sessions are cached for 5 minutes and dropped at once when the user changes. Polling therefore needs no query. This allows **one instance** of the service only.
 - **Live signal**: the stream in SRS shows that the audience has a picture. In `cohost` mode the streamer must also be present in the LiveKit room.
-- **Chat**: posts use HTTP and delivery uses SSE with a resumable cursor.
+- **Stage**: LiveKit is behind a trait, so rules are tested without it. A guest is a user account with at most one request at a time.
+- **Chat**: posts use HTTP and delivery uses SSE. A new connection gets the messages of the current broadcast, which takes one query.
+- **Sign-in**: the session is in the cookie `__Host-livec`, which scripts cannot read. Requests that change something need an `Origin` equal to the host.
+- **Playback addresses**: FLV addresses are checked by SRS asking the service when a player connects. HLS and replay addresses hold an expiry and a signature in the path, and the front asks the service about every file.
+- **Errors**: the service answers `{"error": "<code>"}`; the web app holds the texts.
+- **Containers**: the service, SRS and the front run as user 10001 with a read-only root and limits. Logs hold no keys or signatures: the front drops addresses, and the SRS output is filtered.
 - **CDN**: once viewers no longer connect to SRS directly, URL signing moves to the CDN and audience counts come from player heartbeats.
+
+## Measured media behaviour
+
+Measured on 2026-12-25 with SRS 7.0-r0, LiveKit 1.14.1, Egress 1.16.0 and Chrome 158 on one 8-core host. Inputs were 1080p30 at 4 Mbps over RTMP and 720p30 from the browser.
+
+| Path | Delay |
+|---|---|
+| RTMP to HTTP-FLV / HLS | 1.5 s / 8.8 s |
+| Browser to HTTP-FLV / HLS | 0.5 s / 9.6 s |
+| Between browsers on a stage | 50 to 70 ms |
+| Composite to HTTP-FLV / HLS | 1.6 s / 9.1 s |
+
+One composite of four simple test pictures takes 1.6 to 2.1 cores and about 860 MB. Real cameras cost more.
+
+Settings that these results depend on:
+
+- `guess_has_av off`: otherwise some FLV headers miss the audio flag and mpegts.js plays no sound.
+- `init_rate_from_sdp on`: otherwise the first HLS segments of a browser stream have no audio and hls.js stops.
+- `pli_for_rtmp 2.0`, an Egress keyframe interval of 2 s, and `hls_fragment` below it: otherwise segments and the HLS delay double.

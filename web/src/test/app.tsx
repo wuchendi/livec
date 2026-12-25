@@ -23,8 +23,9 @@ export const ROOM: Room = {
 
 type Answer = [status: number, body?: unknown]
 
-/** Who is signed in; tests may change the role. */
+/** The user behind the session cookie; tests may change the role. */
 export const ME: Me = { id: 'u1', username: 'admin', role: 'admin' }
+export const SESSION = { isOpen: true }
 
 /** Answers requests by `METHOD /path`; returns the list of requests that arrived. */
 export function serve(answer: (request: string, body: unknown) => Answer) {
@@ -35,7 +36,9 @@ export function serve(answer: (request: string, body: unknown) => Answer) {
     const isJson = typeof init.body === 'string' && init.body.startsWith('{')
     const [status, body] =
       request === 'GET /api/me'
-        ? [200, ME]
+        ? SESSION.isOpen
+          ? [200, ME]
+          : [401, { error: 'signed_out' }]
         : answer(request, isJson ? JSON.parse(init.body as string) : init.body)
     return new Response(
       body === undefined
@@ -52,17 +55,15 @@ export function serve(answer: (request: string, body: unknown) => Answer) {
 export const detail = (room: Room) => ({
   room,
   playback: {
-    expires: 0,
     flv: '/live/r1.flv?sig=1',
-    hls: '/live/r1.m3u8?sig=1',
-    whep: '',
+    hls: '/live/r1/1/s/index.m3u8',
   },
 })
 
-/** Answers the list and the detail of one room. */
+/** Answers the lists and the detail of one room. */
 export const read = (request: string, room: Room): Answer => [
   200,
-  request === 'GET /api/rooms'
+  request.startsWith('GET /api/rooms?')
     ? [room]
     : request.endsWith('/recordings') || request.endsWith('/mutes')
       ? []

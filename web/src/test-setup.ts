@@ -1,17 +1,12 @@
 import { cleanup } from '@testing-library/react'
-import { afterEach, beforeEach, vi } from 'vitest'
-import { useSeats } from '@/features/stage/seat'
+import { afterEach, vi } from 'vitest'
 import { queryClient } from '@/shared/lib/query-client'
-import { useSession } from '@/shared/lib/session'
-import { ME } from '@/test/app'
-
-// Every page needs a session
-beforeEach(() => useSession.setState({ token: 't' }))
+import { ME, SESSION } from '@/test/app'
 
 afterEach(() => {
   cleanup()
   queryClient.clear()
-  useSeats.setState({ seats: {} })
+  SESSION.isOpen = true
   ME.role = 'admin'
   vi.unstubAllGlobals()
   vi.useRealTimers()

@@ -11,7 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AuditRouteImport } from './routes/audit'
-import { Route as LiveRouteImport } from './routes/live'
+import { Route as ManageRouteImport } from './routes/manage'
 import { Route as StudioRouteImport } from './routes/studio'
 import { Route as UsersRouteImport } from './routes/users'
 import { Route as StudioIndexRouteImport } from './routes/studio.index'
@@ -29,9 +29,9 @@ const AuditRoute = AuditRouteImport.update({
   path: '/audit',
   getParentRoute: () => rootRouteImport,
 } as any)
-const LiveRoute = LiveRouteImport.update({
-  id: '/live',
-  path: '/live',
+const ManageRoute = ManageRouteImport.update({
+  id: '/manage',
+  path: '/manage',
   getParentRoute: () => rootRouteImport,
 } as any)
 const StudioRoute = StudioRouteImport.update({
@@ -69,7 +69,7 @@ const RoomsRoomIdReplaysRecordingIdRoute =
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/audit': typeof AuditRoute
-  '/live': typeof LiveRoute
+  '/manage': typeof ManageRoute
   '/studio': typeof StudioRouteWithChildren
   '/users': typeof UsersRoute
   '/studio/$roomId': typeof StudioRoomIdRoute
@@ -80,7 +80,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/audit': typeof AuditRoute
-  '/live': typeof LiveRoute
+  '/manage': typeof ManageRoute
   '/users': typeof UsersRoute
   '/studio/$roomId': typeof StudioRoomIdRoute
   '/studio': typeof StudioIndexRoute
@@ -91,7 +91,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/audit': typeof AuditRoute
-  '/live': typeof LiveRoute
+  '/manage': typeof ManageRoute
   '/studio': typeof StudioRouteWithChildren
   '/users': typeof UsersRoute
   '/studio/$roomId': typeof StudioRoomIdRoute
@@ -104,7 +104,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/audit'
-    | '/live'
+    | '/manage'
     | '/studio'
     | '/users'
     | '/studio/$roomId'
@@ -115,7 +115,7 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/audit'
-    | '/live'
+    | '/manage'
     | '/users'
     | '/studio/$roomId'
     | '/studio'
@@ -125,7 +125,7 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/audit'
-    | '/live'
+    | '/manage'
     | '/studio'
     | '/users'
     | '/studio/$roomId'
@@ -137,7 +137,7 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AuditRoute: typeof AuditRoute
-  LiveRoute: typeof LiveRoute
+  ManageRoute: typeof ManageRoute
   StudioRoute: typeof StudioRouteWithChildren
   UsersRoute: typeof UsersRoute
   RoomsRoomIdIndexRoute: typeof RoomsRoomIdIndexRoute
@@ -160,11 +160,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuditRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/live': {
-      id: '/live'
-      path: '/live'
-      fullPath: '/live'
-      preLoaderRoute: typeof LiveRouteImport
+    '/manage': {
+      id: '/manage'
+      path: '/manage'
+      fullPath: '/manage'
+      preLoaderRoute: typeof ManageRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/studio': {
@@ -228,7 +228,7 @@ const StudioRouteWithChildren =
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AuditRoute: AuditRoute,
-  LiveRoute: LiveRoute,
+  ManageRoute: ManageRoute,
   StudioRoute: StudioRouteWithChildren,
   UsersRoute: UsersRoute,
   RoomsRoomIdIndexRoute: RoomsRoomIdIndexRoute,

@@ -101,17 +101,16 @@ impl Recorder {
             remove_directory(&work).await?;
             if broadcast.seconds_since_end > GIVE_UP_AFTER_SECONDS {
                 tracing::warn!(broadcast = %broadcast.id, "broadcast has no recording");
-                self.store.save_recording(broadcast.id, "failed", 0, 0).await?;
+                self.store.save_recording(broadcast.id, None).await?;
             }
             return Ok(());
         }
         fs::write(work.join("index.m3u8"), join(&playlists)).await?;
-        let size = directory_size(&work).await?;
         remove_directory(&target).await?;
         fs::rename(&work, &target).await?;
 
         let seconds: f64 = playlists.iter().flatten().map(|s| s.seconds).sum();
-        self.store.save_recording(broadcast.id, "ready", milliseconds(seconds), size).await?;
+        self.store.save_recording(broadcast.id, Some(milliseconds(seconds))).await?;
         for path in converted {
             fs::remove_file(path).await?;
         }
@@ -224,14 +223,6 @@ async fn file_names(directory: &Path) -> io::Result<Vec<String>> {
         names.extend(entry.file_name().into_string());
     }
     Ok(names)
-}
-
-async fn directory_size(directory: &Path) -> io::Result<i64> {
-    let mut size = 0;
-    for name in file_names(directory).await? {
-        size += fs::metadata(directory.join(name)).await?.len();
-    }
-    Ok(i64::try_from(size).unwrap_or(i64::MAX))
 }
 
 async fn remove_directory(directory: &Path) -> io::Result<()> {

@@ -1,16 +1,18 @@
-# Adds the co-host stage: LiveKit with Ingress and Egress.
-x-livekit-client: &livekit-client
-  LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?}
-  LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?}
-  LIVEKIT_WS_URL: ws://livekit:7880
+# Adds the co-host stage: LiveKit with Egress.
+x-limited: &limited
+  security_opt: ["no-new-privileges:true"]
+  labels:
+    ai-agent: "true"
 
 services:
   redis:
+    <<: *limited
     image: redis:8.12.2-alpine
-    labels:
-      ai-agent: "true"
+    mem_limit: 256m
+    pids_limit: 64
 
   livekit:
+    <<: *limited
     image: livekit/livekit-server:v1.14.1
     environment:
       LIVEKIT_KEYS: "${LIVEKIT_API_KEY:?}: ${LIVEKIT_API_SECRET:?}"
@@ -25,31 +27,24 @@ services:
         webhook:
           api_key: ${LIVEKIT_API_KEY:?}
           urls: ["http://api:8081/hooks/livekit"]
-        ingress:
-          rtmp_base_url: rtmp://ingress:1935/live
+    mem_limit: 1g
+    cpus: 4
+    pids_limit: 256
     depends_on: [redis]
-    labels:
-      ai-agent: "true"
 
-  ingress:
-    image: livekit/ingress:v1.7.0
-    environment:
-      <<: *livekit-client
-      INGRESS_CONFIG_BODY: |
-        redis:
-          address: redis:6379
-    depends_on: [livekit]
-    labels:
-      ai-agent: "true"
-
+  # Runs one Chrome per stage
   egress:
+    <<: *limited
     image: livekit/egress:v1.16.0
     environment:
-      <<: *livekit-client
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?}
+      LIVEKIT_WS_URL: ws://livekit:7880
       EGRESS_CONFIG_BODY: |
         redis:
           address: redis:6379
     shm_size: 1gb
+    mem_limit: 6g
+    cpus: 6
+    pids_limit: 2048
     depends_on: [livekit]
-    labels:
-      ai-agent: "true"

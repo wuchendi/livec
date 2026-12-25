@@ -36,14 +36,14 @@ test('admins create, edit and delete users', async () => {
   open('/users')
   await user.click(await screen.findByRole('button', { name: '新建用户' }))
   await user.type(await screen.findByLabelText('用户名'), 'bob')
-  await user.type(screen.getByLabelText('密码'), 'password')
+  await user.type(screen.getByLabelText('密码'), 'long password')
   await user.click(screen.getByRole('combobox'))
   await user.click(await screen.findByRole('option', { name: '主播' }))
   await user.click(screen.getByRole('button', { name: '创建' }))
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 
   await user.click(screen.getByRole('button', { name: '编辑 ann' }))
-  await user.type(await screen.findByLabelText('新密码'), 'password2')
+  await user.type(await screen.findByLabelText('新密码'), 'long password 2')
   await user.click(screen.getByRole('button', { name: '保存' }))
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 
@@ -54,9 +54,9 @@ test('admins create, edit and delete users', async () => {
     expect(changes).toEqual([
       [
         'POST /api/users',
-        { username: 'bob', password: 'password', role: 'streamer' },
+        { username: 'bob', password: 'long password', role: 'streamer' },
       ],
-      ['PATCH /api/users/u2', { password: 'password2' }],
+      ['PATCH /api/users/u2', { password: 'long password 2' }],
       ['DELETE /api/users/u2', undefined],
     ]),
   )
@@ -72,15 +72,15 @@ test('users change the own password', async () => {
   await user.click(await screen.findByRole('button', { name: '我的账号' }))
   await user.click(await screen.findByRole('menuitem', { name: '修改密码' }))
   await user.type(await screen.findByLabelText('当前密码'), 'admin')
-  await user.type(screen.getByLabelText('新密码'), 'password')
+  await user.type(screen.getByLabelText('新密码'), 'long password')
   await user.click(screen.getByRole('button', { name: '保存' }))
   await screen.findByText('密码已修改，其他设备需要重新登录')
   expect(changes).toEqual([
-    ['PUT /api/me/password', { current: 'admin', new: 'password' }],
+    ['PUT /api/me/password', { current: 'admin', new: 'long password' }],
   ])
 })
 
-it.each(['/studio', '/studio/r1', '/live', '/users', '/audit'])(
+it.each(['/studio', '/studio/r1', '/manage', '/users', '/audit'])(
   'keeps viewers out of %s',
   async (path) => {
     ME.role = 'viewer'
@@ -92,11 +92,13 @@ it.each(['/studio', '/studio/r1', '/live', '/users', '/audit'])(
   },
 )
 
-test('streamers see only their own rooms in the studio', async () => {
+test('streamers manage only their own rooms', async () => {
   ME.role = 'streamer'
-  const rooms = [ROOM, { ...ROOM, id: 'r2', name: '别人的', can_manage: false }]
+  const other = { ...ROOM, id: 'r2', name: '别人的', can_manage: false }
   serve((request) =>
-    request === 'GET /api/rooms' ? [200, rooms] : read(request, rooms[1]!),
+    request === 'GET /api/rooms?scope=own'
+      ? [200, [ROOM]]
+      : read(request, other),
   )
   const router = open('/studio')
   await screen.findByRole('row', { name: /晚间节目/ })
@@ -124,7 +126,7 @@ test('admins ban and unban users', async () => {
   )
 })
 
-test('admins stop an active broadcast', async () => {
+test('admins manage every room', async () => {
   const rooms = [
     { ...ROOM, status: 'live', live_ms: 0, owner: 'ann' },
     { ...ROOM, id: 'r2', name: '没有开播' },
@@ -132,9 +134,13 @@ test('admins stop an active broadcast', async () => {
   const requests = serve((request) =>
     request.startsWith('GET') ? [200, rooms] : [204],
   )
-  open('/live')
+  open('/manage')
   await screen.findByRole('row', { name: /晚间节目.*ann/ })
-  expect(screen.queryByText('没有开播')).toBeNull()
+  expect(requests).toContain('GET /api/rooms?scope=all')
+  expect(screen.getByRole('button', { name: '停播 没有开播' })).toHaveProperty(
+    'disabled',
+    true,
+  )
   await user.click(screen.getByRole('button', { name: '停播 晚间节目' }))
   const question = await screen.findByRole('alertdialog')
   await user.click(within(question).getByRole('button', { name: '停播' }))

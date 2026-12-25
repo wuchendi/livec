@@ -3,9 +3,11 @@
 use std::{
     collections::{HashMap, VecDeque},
     hash::Hash,
-    sync::{Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
+
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// Allows `limit` events per key within any `window`.
 pub struct RateLimiter<K> {
@@ -45,6 +47,26 @@ impl<K: Eq + Hash> RateLimiter<K> {
     }
 }
 
+/// Allows `limit` open connections per key.
+pub struct ConnectionLimiter<K> {
+    limit: usize,
+    places: Mutex<HashMap<K, Arc<Semaphore>>>,
+}
+
+impl<K: Eq + Hash> ConnectionLimiter<K> {
+    pub fn new(limit: usize) -> Self {
+        Self { limit, places: Mutex::default() }
+    }
+
+    /// Takes a place until the result is dropped. Gives nothing when all are taken.
+    pub fn take(&self, key: K) -> Option<OwnedSemaphorePermit> {
+        let mut places = self.places.lock().unwrap_or_else(PoisonError::into_inner);
+        places.retain(|_, free| free.available_permits() < self.limit);
+        let free = places.entry(key).or_insert_with(|| Arc::new(Semaphore::new(self.limit)));
+        free.clone().try_acquire_owned().ok()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -63,5 +85,17 @@ mod tests {
         assert!(!limiter.allow_at("a", at(14)));
         limiter.forget(&"a");
         assert!(limiter.allow_at("a", at(14)));
+    }
+
+    #[test]
+    fn frees_the_place_of_a_closed_connection() {
+        let limiter = ConnectionLimiter::new(2);
+        let first = limiter.take("a");
+        let second = limiter.take("a");
+        assert!(first.is_some() && second.is_some());
+        assert!(limiter.take("a").is_none());
+        assert!(limiter.take("b").is_some());
+        drop(first);
+        assert!(limiter.take("a").is_some());
     }
 }

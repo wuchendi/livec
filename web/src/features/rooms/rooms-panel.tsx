@@ -2,7 +2,7 @@ import { isActivePath } from '@/shell/core/spaces'
 import type { ShellDotTone } from '@/shell/layout/panel'
 import { PanelFrame, PanelRow, PanelSection } from '@/shell/layout/panel'
 import { useShellPathname } from '@/shell/router'
-import type { Status } from './api'
+import type { Scope, Status } from './api'
 import { isActive, useRoomsQuery } from './api'
 
 const TONES: Record<Status, ShellDotTone> = {
@@ -14,16 +14,14 @@ const TONES: Record<Status, ShellDotTone> = {
 
 interface Props {
   title: string
+  scope: Scope
   /** Path of the area that opens a room, such as `/studio`. */
   base: string
-  /** Shows only the rooms that the user manages. */
-  isManaging?: boolean
 }
 
 /** Rooms beside the page, those with a broadcast first. */
-export function RoomsPanel({ title, base, isManaging }: Props) {
-  const { data = [] } = useRoomsQuery()
-  const rooms = isManaging ? data.filter((room) => room.can_manage) : data
+export function RoomsPanel({ title, scope, base }: Props) {
+  const { data: rooms = [] } = useRoomsQuery(scope)
   const pathname = useShellPathname()
   const groups = [
     { label: '进行中', rooms: rooms.filter(isActive) },

@@ -1,6 +1,6 @@
 import { Outlet } from '@tanstack/react-router'
 import {
-  MonitorPlayIcon,
+  LayoutListIcon,
   PlayIcon,
   RadioIcon,
   ScrollTextIcon,
@@ -36,15 +36,15 @@ const SPACES: Record<Role, ShellSpace[]> = {
   admin: [
     WATCH,
     STUDIO,
-    { key: 'live', href: '/live', label: '直播管理', icon: MonitorPlayIcon },
+    { key: 'manage', href: '/manage', label: '房间管理', icon: LayoutListIcon },
     { key: 'users', href: '/users', label: '用户', icon: UsersIcon },
     { key: 'audit', href: '/audit', label: '操作记录', icon: ScrollTextIcon },
   ],
 }
 
 const PANELS = {
-  watch: () => <RoomsPanel title="直播间" base="/rooms" />,
-  studio: () => <RoomsPanel title="我的房间" base="/studio" isManaging />,
+  watch: () => <RoomsPanel title="直播间" scope="watch" base="/rooms" />,
+  studio: () => <RoomsPanel title="我的房间" scope="own" base="/studio" />,
 }
 
 export function Shell() {

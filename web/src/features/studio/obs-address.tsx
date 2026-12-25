@@ -5,15 +5,9 @@ import { ConfirmDialog } from '@/shared/components/confirm-dialog'
 import { Button } from '@/shared/components/ui/button'
 import { Input } from '@/shared/components/ui/input'
 
-/** Address for the WHIP service of OBS. The key has the form `<room>?key=<secret>`. */
-export function obsAddress(streamKey: string): string {
-  const [stream, query] = streamKey.split('?')
-  return `${location.origin}/rtc/v1/whip/?app=live&stream=${stream}&${query}`
-}
-
 export function ObsAddress({ roomId }: { roomId: string }) {
   const reset = useResetStreamKeyMutation()
-  const address = reset.data && obsAddress(reset.data.stream_key)
+  const address = reset.data && location.origin + reset.data.url
   if (address) {
     return (
       <div className="space-y-2">

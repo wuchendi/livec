@@ -2,8 +2,7 @@ import { screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, it } from 'vitest'
 import type { Room } from '@/features/rooms/api'
-import { useSession } from '@/shared/lib/session'
-import { open, ROOM, read, serve } from '@/test/app'
+import { ME, open, ROOM, read, SESSION, serve } from '@/test/app'
 
 let rooms: Room[]
 let changes: [string, unknown][]
@@ -12,7 +11,7 @@ const user = userEvent.setup()
 /** Behaves like the service for one room list. */
 function service() {
   return serve((request, body) => {
-    if (request === 'GET /api/rooms') return [200, rooms]
+    if (request.startsWith('GET /api/rooms?')) return [200, rooms]
     if (request.startsWith('GET')) return read(request, rooms[0]!)
     changes.push([request, body])
     if (request === 'POST /api/rooms') {
@@ -20,7 +19,7 @@ function service() {
       return [201, { id: 'r2' }]
     }
     if (request.endsWith('/stream-key'))
-      return [200, { stream_key: 'r1?key=k' }]
+      return [200, { url: '/rtc/v1/whip/?app=live&stream=r1&key=k' }]
     if (request === 'POST /api/rooms/r1/broadcast')
       rooms = [{ ...ROOM, status: 'ready' }]
     if (request === 'DELETE /api/rooms/r1/broadcast')
@@ -36,13 +35,15 @@ beforeEach(() => {
 })
 
 it('signs in and out', async () => {
-  useSession.setState({ token: '' })
+  SESSION.isOpen = false
   const requests = serve((request, body) => {
-    if (request === 'POST /api/session')
-      return (body as { password: string }).password === 'pass'
-        ? [201, { token: 't' }]
-        : [401, { error: 'wrong username or password' }]
-    return request === 'DELETE /api/session' ? [204] : read(request, ROOM)
+    if (request === 'POST /api/session') {
+      SESSION.isOpen = (body as { password: string }).password === 'pass'
+      return SESSION.isOpen ? [201, ME] : [401, { error: 'wrong_login' }]
+    }
+    if (request !== 'DELETE /api/session') return read(request, ROOM)
+    SESSION.isOpen = false
+    return [204]
   })
   open('/')
   await user.type(await screen.findByLabelText('用户名'), 'admin')
@@ -50,7 +51,7 @@ it('signs in and out', async () => {
   await user.click(screen.getByRole('button', { name: '登录' }))
   await screen.findByText('用户名或密码不正确')
   expect(screen.queryByRole('navigation')).toBeNull()
-  expect(requests).not.toContain('GET /api/rooms')
+  expect(requests).not.toContain('GET /api/rooms?scope=watch')
   await user.clear(screen.getByLabelText('密码'))
   await user.type(screen.getByLabelText('密码'), 'pass')
   await user.click(screen.getByRole('button', { name: '登录' }))
@@ -64,7 +65,7 @@ it('asks again when the service refuses the session', async () => {
   serve((request) =>
     request.startsWith('GET')
       ? read(request, ROOM)
-      : [401, { error: 'sign in first' }],
+      : [401, { error: 'signed_out' }],
   )
   open('/studio/r1')
   await user.click(await screen.findByRole('button', { name: '开始直播' }))

@@ -39,19 +39,20 @@ impl PlaybackSigner {
         format!("exp={expires}&sig={}", self.sign(room, expires))
     }
 
-    /// Path of a replay. The signature is a directory, so it also covers the segments next to the playlist.
-    pub fn replay_path(&self, recording: Uuid, expires: u64) -> String {
-        format!("/replay/{recording}/{expires}/{}/index.m3u8", self.sign(recording, expires))
+    /// Path of a playlist. The signature is a directory, so it also covers the segments next to the playlist.
+    pub fn playlist(&self, kind: &str, id: Uuid, expires: u64) -> String {
+        format!("/{kind}/{id}/{expires}/{}/index.m3u8", self.sign(id, expires))
     }
 
-    pub fn verify_replay(&self, path: &str, now: u64) -> bool {
-        let mut parts = path.strip_prefix("/replay/").unwrap_or_default().split('/');
-        let (Some(Ok(recording)), Some(Ok(expires)), Some(signature)) =
-            (parts.next().map(str::parse), parts.next().map(str::parse), parts.next())
-        else {
-            return false;
-        };
-        self.verify(recording, expires, signature, now)
+    /// Checks the path of a playlist or segment.
+    pub fn verify_file(&self, path: &str, now: u64) -> bool {
+        let parts: Vec<&str> = path.split('/').collect();
+        let ["", _, id, expires, signature, file] = parts[..] else { return false };
+        // Anything else, such as an encoded slash, could lead out of the directory
+        let is_plain = file.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && file.chars().all(|c| c.is_ascii_alphanumeric() || "-.".contains(c));
+        let (Ok(id), Ok(expires)) = (id.parse(), expires.parse()) else { return false };
+        is_plain && self.verify(id, expires, signature, now)
     }
 
     pub fn verify(&self, room: Uuid, expires: u64, signature: &str, now: u64) -> bool {
@@ -68,17 +69,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn replay_signature_covers_the_directory() {
+    fn file_signature_covers_the_directory() {
         let signer = PlaybackSigner::new("secret");
-        let path = signer.replay_path(Uuid::new_v4(), 100);
+        let path = signer.playlist("live", Uuid::new_v4(), 100);
         let other = path.replacen(path.split('/').nth(2).unwrap(), &Uuid::new_v4().to_string(), 1);
 
-        assert!(signer.verify_replay(&path, 99));
-        assert!(signer.verify_replay(&path.replace("index.m3u8", "0-00001.ts"), 99));
-        assert!(!signer.verify_replay(&path, 100), "expired");
-        assert!(!signer.verify_replay(&path.replace("/100/", "/200/"), 99), "changed expiry");
-        assert!(!signer.verify_replay(&other, 99), "other recording");
-        assert!(!signer.verify_replay("/replay/x", 99) && !signer.verify_replay("/", 99), "malformed");
+        assert!(signer.verify_file(&path, 99));
+        assert!(signer.verify_file(&path.replace("index.m3u8", "0-00001.ts"), 99));
+        assert!(!signer.verify_file(&path, 100), "expired");
+        assert!(!signer.verify_file(&path.replace("/100/", "/200/"), 99), "changed expiry");
+        assert!(!signer.verify_file(&other, 99), "other room");
+        for file in ["..", "../index.m3u8", "..%2findex.m3u8", "", "a?b"] {
+            assert!(!signer.verify_file(&path.replace("index.m3u8", file), 99), "{file}");
+        }
+        assert!(!signer.verify_file("/live/x", 99) && !signer.verify_file("/", 99), "malformed");
     }
 
     #[test]

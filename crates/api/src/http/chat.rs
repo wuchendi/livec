@@ -2,34 +2,47 @@
 
 use std::{convert::Infallible, time::Duration};
 
-use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::{
+    Json,
+    extract::{Path, State},
+    http::StatusCode,
+    response::sse::{Event, KeepAlive, Sse},
+};
 use futures_util::{Stream, StreamExt, stream};
+use serde::Deserialize;
+use serde_json::json;
 use tokio::time::{Instant, timeout_at};
+use uuid::Uuid;
 
-use super::*;
-use crate::chat::{ChatEvent, MutedUser, Posted};
+use super::{AppState, auth::Host, error::ApiError};
+use crate::{
+    accounts::User,
+    chat::{ChatEvent, MutedUser, Posted},
+    store::Subject,
+};
 
 /// Clients reconnect afterwards, which checks their session again.
 const CONNECTION: Duration = Duration::from_secs(300);
 const KEEP_ALIVE: Duration = Duration::from_secs(15);
 
 /// Sends the last messages, then every change.
-pub(super) async fn follow(
-    _: User,
+pub async fn follow(
+    user: User,
     State(app): AppState,
     Path(room): Path<Uuid>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
-    app.store.room(room).await?.ok_or(ApiError::NotFound)?;
+    app.store.room(room).ok_or(ApiError::NO_ROOM)?;
+    let place = app.chat_limit.take(user.id).ok_or(ApiError::too_many("too_many_connections"))?;
     // Listening before reading leaves no gap; clients ignore what they get twice
     let events = app.chat.subscribe();
     let history = ChatEvent::History { messages: app.store.messages(room).await? }.to_json();
     let end = Instant::now() + CONNECTION;
     // Ends as well for a client that is too slow, which then starts over
-    let changes = stream::unfold(events, move |mut events| async move {
+    let changes = stream::unfold((events, place), move |(mut events, place)| async move {
         loop {
             let (of, event) = timeout_at(end, events.recv()).await.ok()?.ok()?;
             if of == room {
-                return Some((event, events));
+                return Some((event, (events, place)));
             }
         }
     });
@@ -38,11 +51,11 @@ pub(super) async fn follow(
 }
 
 #[derive(Deserialize)]
-pub(super) struct NewMessage {
+pub struct NewMessage {
     text: String,
 }
 
-pub(super) async fn post_message(
+pub async fn post_message(
     user: User,
     State(app): AppState,
     Path(room): Path<Uuid>,
@@ -50,54 +63,51 @@ pub(super) async fn post_message(
 ) -> Result<StatusCode, ApiError> {
     let text = message.text.trim();
     if text.is_empty() || text.chars().count() > 200 {
-        return Err(ApiError::Invalid("the message must have 1 to 200 characters"));
+        return Err(ApiError::invalid("invalid_message"));
     }
     if !app.message_limit.allow(user.id) {
-        return Err(ApiError::TooMany("you are writing too fast"));
+        return Err(ApiError::too_many("too_many_messages"));
     }
     match app.store.post_message(room, &user, text).await? {
         Posted::Yes(message) => app.chat.send(room, &ChatEvent::Message { message }),
-        Posted::Muted => return Err(ApiError::Conflict("you are muted in this room")),
-        Posted::NoBroadcast => return Err(ApiError::Conflict("the room has no active broadcast")),
+        Posted::Muted => return Err(ApiError::conflict("muted")),
+        Posted::NoBroadcast => return Err(ApiError::NO_BROADCAST),
     }
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub(super) async fn delete_message(
+pub async fn delete_message(
     Host(host): Host,
     State(app): AppState,
     Path((room, id)): Path<(Uuid, i64)>,
 ) -> Result<StatusCode, ApiError> {
     let deleted = app.store.delete_message(room, id).await?;
-    let (username, text) = deleted.ok_or(ApiError::Conflict("the message is already deleted"))?;
+    let (username, text) = deleted.ok_or(ApiError::conflict("message_gone"))?;
     app.chat.send(room, &ChatEvent::Delete { id });
-    let detail = json!({ "user": username, "text": text });
-    app.audit(&host, "message.delete", Subject { room: Some(room), detail: Some(detail), ..Subject::default() }).await;
+    app.audit(&host, "message.delete", Subject::room(room).with(json!({ "user": username, "text": text }))).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub(super) async fn list_muted(_: Host, State(app): AppState, Path(room): Path<Uuid>) -> Result<Json<Vec<MutedUser>>, ApiError> {
+pub async fn list_muted(_: Host, State(app): AppState, Path(room): Path<Uuid>) -> Result<Json<Vec<MutedUser>>, ApiError> {
     Ok(Json(app.store.muted_users(room).await?))
 }
 
-pub(super) async fn mute(
+pub async fn mute(
     Host(host): Host,
     State(app): AppState,
     Path((room, user)): Path<(Uuid, Uuid)>,
 ) -> Result<StatusCode, ApiError> {
-    let username = app.store.mute_user(room, user).await?.ok_or(ApiError::NoUser)?;
-    let detail = Some(json!({ "user": username }));
-    app.audit(&host, "chat.mute", Subject { room: Some(room), detail, ..Subject::default() }).await;
+    let username = app.store.mute_user(room, user).await?.ok_or(ApiError::NO_USER)?;
+    app.audit(&host, "chat.mute", Subject::room(room).with(json!({ "user": username }))).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub(super) async fn unmute(
+pub async fn unmute(
     Host(host): Host,
     State(app): AppState,
     Path((room, user)): Path<(Uuid, Uuid)>,
 ) -> Result<StatusCode, ApiError> {
-    let username = app.store.unmute_user(room, user).await?.ok_or(ApiError::NoUser)?;
-    let detail = Some(json!({ "user": username }));
-    app.audit(&host, "chat.unmute", Subject { room: Some(room), detail, ..Subject::default() }).await;
+    let username = app.store.unmute_user(room, user).await?.ok_or(ApiError::NO_USER)?;
+    app.audit(&host, "chat.unmute", Subject::room(room).with(json!({ "user": username }))).await;
     Ok(StatusCode::NO_CONTENT)
 }
