@@ -1,0 +1,33 @@
+name: livec-media-test
+
+services:
+  srs:
+    image: ossrs/srs:v7.0-r0
+    command: ["./objs/srs", "-c", "/etc/srs/srs.conf"]
+    environment:
+      CANDIDATE: ${SRS_CANDIDATE:-*}
+    volumes:
+      - ./srs/srs.conf:/etc/srs/srs.conf:ro
+      - ./test-page:/usr/local/srs/objs/nginx/html/test:ro
+    ulimits:
+      nofile: 10000
+    labels:
+      ai-agent: "true"
+
+  source:
+    image: ossrs/srs:v7.0-r0
+    entrypoint: ["bash", "/clock-source.sh"]
+    environment:
+      RTMP_URL: rtmp://srs/live/rtmp
+    volumes:
+      - ./srs/clock-source.sh:/clock-source.sh:ro
+    restart: on-failure
+    init: true
+    depends_on: [srs]
+    labels:
+      ai-agent: "true"
+
+networks:
+  default:
+    labels:
+      ai-agent: "true"

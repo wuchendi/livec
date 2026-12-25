@@ -1,0 +1,55 @@
+# Adds the co-host stage: LiveKit with Ingress and Egress.
+x-livekit-client: &livekit-client
+  LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?}
+  LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?}
+  LIVEKIT_WS_URL: ws://livekit:7880
+
+services:
+  redis:
+    image: redis:8.12.2-alpine
+    labels:
+      ai-agent: "true"
+
+  livekit:
+    image: livekit/livekit-server:v1.14.1
+    environment:
+      LIVEKIT_KEYS: "${LIVEKIT_API_KEY:?}: ${LIVEKIT_API_SECRET:?}"
+      LIVEKIT_CONFIG: |
+        port: 7880
+        redis:
+          address: redis:6379
+        rtc:
+          udp_port: 7882
+          tcp_port: 7881
+          use_external_ip: false
+        webhook:
+          api_key: ${LIVEKIT_API_KEY:?}
+          urls: ["http://api:8081/hooks/livekit"]
+        ingress:
+          rtmp_base_url: rtmp://ingress:1935/live
+    depends_on: [redis]
+    labels:
+      ai-agent: "true"
+
+  ingress:
+    image: livekit/ingress:v1.7.0
+    environment:
+      <<: *livekit-client
+      INGRESS_CONFIG_BODY: |
+        redis:
+          address: redis:6379
+    depends_on: [livekit]
+    labels:
+      ai-agent: "true"
+
+  egress:
+    image: livekit/egress:v1.16.0
+    environment:
+      <<: *livekit-client
+      EGRESS_CONFIG_BODY: |
+        redis:
+          address: redis:6379
+    shm_size: 1gb
+    depends_on: [livekit]
+    labels:
+      ai-agent: "true"

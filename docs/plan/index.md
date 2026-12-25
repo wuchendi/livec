@@ -1,0 +1,43 @@
+# livec - Plan Index
+
+> Updated: 2026-12-25
+
+## Usage
+
+Each plan is a single line linking to its detail file. All detailed information lives in `docs/plan/<timestamp>-<feature-slug>.md`.
+
+### Format
+
+- [ ] [**20260907-1440-add-endpoint Add endpoint**](20260907-1440-add-endpoint.md) `YYYY-MM-DD`
+
+### Status Markers
+
+| Marker | Meaning |
+|--------|---------|
+| `[ ]`  | Draft / Pending review |
+| `[-]`  | Approved / Implementing |
+| `[x]`  | Completed |
+| `[~]`  | Rejected / Abandoned |
+| `[d]`  | Deleted detail file; index entry retained |
+
+### Rules
+
+- Only update the checkbox marker; never delete the line or change its other content. If the detail file is deleted, mark the entry `[d]`.
+- Record change history and deletion reasons in `docs/changelog.md`; update affected task and plan references.
+- New plans append to the end.
+- See each `<timestamp>-<feature-slug>.md` for full details, except `[d]` entries whose files have been deleted; consult `docs/changelog.md` for their history.
+
+---
+
+## Plans
+
+- [-] [**20261225-0222-media-link-validation Validate standard and co-host media links**](20261225-0222-media-link-validation.md) `2026-12-25`
+- [-] [**20261225-0607-backend-core Build the backend core**](20261225-0607-backend-core.md) `2026-12-25`
+- [-] [**20261225-0638-cohost-core Add co-hosting to the core flow**](20261225-0638-cohost-core.md) `2026-12-25`
+- [x] [**20261225-0703-web-rooms-playback Add the web app with room management and resilient playback**](20261225-0703-web-rooms-playback.md) `2026-12-25`
+- [x] [**20261225-0735-recording-replay Record broadcasts and offer replays**](20261225-0735-recording-replay.md) `2026-12-25`
+- [x] [**20261225-0757-cohost-web Add co-hosting to the web app**](20261225-0757-cohost-web.md) `2026-12-25`
+- [~] [**20261225-0821-user-operator-sites Split the web app into a user site and an operator site**](20261225-0821-user-operator-sites.md) `2026-12-25`
+- [x] [**20261225-0940-user-management Add users, roles and room owners**](20261225-0940-user-management.md) `2026-12-25`
+- [x] [**20261225-1122-room-chat Add room chat and a sign-in limit**](20261225-1122-room-chat.md) `2026-12-25`
+- [x] [**20261225-1202-admin-controls Let admins ban users and stop broadcasts**](20261225-1202-admin-controls.md) `2026-12-25`

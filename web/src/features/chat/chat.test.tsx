@@ -1,0 +1,118 @@
+import { act, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { ME, open, ROOM, read, serve } from '@/test/app'
+import type { ChatEvent } from './follow'
+
+const user = userEvent.setup()
+const HI = { id: 1, user_id: 'u2', username: 'ann', text: 'hi', at_ms: 0 }
+let connections: {
+  send: (event: ChatEvent) => Promise<void>
+  close: () => void
+}[]
+let changes: [string, unknown][]
+let muted: { id: string; username: string }[]
+let refusal: string | undefined
+
+/** Serves the page of a live room, with streams that the test controls. */
+function visit(path = '/rooms/r1') {
+  serve((request, body) => {
+    const [method] = request.split(' ')
+    if (request.endsWith('/mutes')) return [200, muted]
+    if (method === 'GET') return read(request, { ...ROOM, status: 'live' })
+    changes.push([request, body])
+    return refusal ? [409, { error: refusal }] : [204]
+  })
+  const answer = fetch
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
+    if (init.method || !url.endsWith('/messages')) return answer(url, init)
+    const { readable, writable } = new TransformStream<Uint8Array>()
+    const writer = writable.getWriter()
+    connections.push({
+      send: (event) =>
+        act(async () => {
+          const bytes = new TextEncoder().encode(
+            `:\n\ndata: ${JSON.stringify(event)}\n\n`,
+          )
+          // Events can arrive in pieces
+          await writer.write(bytes.slice(0, 20))
+          await writer.write(bytes.slice(20))
+        }),
+      close: () => void writer.close(),
+    })
+    return new Response(readable)
+  })
+  open(path)
+}
+
+const connected = (count = 1) =>
+  waitFor(() => expect(connections).toHaveLength(count), { timeout: 4000 })
+
+beforeEach(() => {
+  connections = []
+  changes = []
+  muted = []
+  refusal = undefined
+})
+afterEach(() => vi.restoreAllMocks())
+
+test('shows messages as they come and go', async () => {
+  ME.role = 'viewer'
+  visit()
+  await connected()
+  await connections[0]!.send({ type: 'history', messages: [HI] })
+  await screen.findByText('hi')
+  const next = { ...HI, id: 2, text: 'again' }
+  await connections[0]!.send({ type: 'message', message: next })
+  await connections[0]!.send({ type: 'message', message: next })
+  expect(await screen.findAllByText('again')).toHaveLength(1)
+  await connections[0]!.send({ type: 'delete', id: 1 })
+  await waitFor(() => expect(screen.queryByText('hi')).toBeNull())
+})
+
+test('a lost connection is replaced and catches up', async () => {
+  vi.spyOn(Math, 'random').mockReturnValue(0)
+  visit()
+  await connected()
+  await connections[0]!.send({ type: 'history', messages: [HI] })
+  connections[0]!.close()
+  await connected(2)
+  expect(screen.getByText('hi')).toBeTruthy()
+  const missed = { ...HI, id: 5, text: 'missed' }
+  await connections[1]!.send({ type: 'history', messages: [missed] })
+  await screen.findByText('missed')
+  expect(screen.queryByText('hi')).toBeNull()
+})
+
+test('sends a message and keeps a refused one', async () => {
+  visit()
+  const field = await screen.findByLabelText('消息')
+  await user.type(field, ' hello {Enter}')
+  await waitFor(() => expect(field).toHaveProperty('value', ''))
+  expect(changes).toEqual([['POST /api/rooms/r1/messages', { text: 'hello' }]])
+  refusal = 'you are muted in this room'
+  await user.type(field, 'more{Enter}')
+  await screen.findByText('你在这个房间被禁言了')
+  expect(field).toHaveProperty('value', 'more')
+})
+
+test('streamers delete messages and mute people', async () => {
+  muted = [{ id: 'u3', username: 'bob' }]
+  visit('/studio/r1')
+  await connected()
+  await connections[0]!.send({ type: 'history', messages: [HI] })
+  const choose = async (item: string) => {
+    await user.click(await screen.findByLabelText('管理 ann 的消息'))
+    await user.click(await screen.findByRole('menuitem', { name: item }))
+  }
+  await choose('删除消息')
+  await choose('禁言 ann')
+  await user.click(await screen.findByLabelText('解除禁言 bob'))
+  await waitFor(() =>
+    expect(changes.map(([request]) => request)).toEqual([
+      'DELETE /api/rooms/r1/messages/1',
+      'PUT /api/rooms/r1/mutes/u2',
+      'DELETE /api/rooms/r1/mutes/u3',
+    ]),
+  )
+})

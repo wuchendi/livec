@@ -1,0 +1,123 @@
+use std::{net::SocketAddr, path::PathBuf, sync::Arc};
+
+use anyhow::Context;
+use clap::Parser;
+use livec_api::{
+    chat::Chat,
+    credential::{PlaybackSigner, hash},
+    http::{App, internal_router, message_limit, public_router, sign_in_limit},
+    media::Srs,
+    reconciler::Reconciler,
+    recorder::Recorder,
+    stage::LiveKit,
+    store::Store,
+};
+use livekit_api::access_token::TokenVerifier;
+use sqlx::postgres::PgPoolOptions;
+use tokio::{net::TcpListener, sync::Notify};
+use tracing_subscriber::EnvFilter;
+
+#[derive(Parser)]
+#[command(version, about = "livec API server")]
+struct Config {
+    #[arg(long, env = "LIVEC_LISTEN", default_value = "0.0.0.0:8080")]
+    listen: SocketAddr,
+    /// Address for media callbacks; must not be public
+    #[arg(long, env = "LIVEC_INTERNAL_LISTEN", default_value = "0.0.0.0:8081")]
+    internal_listen: SocketAddr,
+    #[arg(long, env = "LIVEC_SRS_URL")]
+    srs_url: String,
+    /// Where the composite of a stage publishes
+    #[arg(long, env = "LIVEC_SRS_RTMP_URL")]
+    srs_rtmp_url: String,
+    #[arg(long, env = "LIVEC_LIVEKIT_URL")]
+    livekit_url: String,
+    /// LiveKit address for browsers
+    #[arg(long, env = "LIVEC_LIVEKIT_PUBLIC_URL")]
+    livekit_public_url: String,
+    #[arg(long, env = "LIVEC_LIVEKIT_KEY")]
+    livekit_key: String,
+    #[arg(long, env = "LIVEC_LIVEKIT_SECRET", hide_env_values = true, value_parser = secret)]
+    livekit_secret: String,
+    #[arg(long, env = "LIVEC_DATABASE_URL", hide_env_values = true)]
+    database_url: String,
+    /// The first admin, created when there are no users yet
+    #[arg(long, env = "LIVEC_ADMIN_USERNAME", default_value = "admin")]
+    admin_username: String,
+    #[arg(long, env = "LIVEC_ADMIN_PASSWORD", hide_env_values = true, default_value = "admin")]
+    admin_password: String,
+    #[arg(long, env = "LIVEC_HOOK_SECRET", hide_env_values = true, value_parser = secret)]
+    hook_secret: String,
+    #[arg(long, env = "LIVEC_PLAYBACK_SECRET", hide_env_values = true, value_parser = secret)]
+    playback_secret: String,
+    /// Directory shared with SRS and the file server
+    #[arg(long, env = "LIVEC_RECORDINGS_DIR")]
+    recordings_dir: PathBuf,
+    /// Days until recordings and chat messages are deleted
+    #[arg(long, env = "LIVEC_RECORDING_DAYS", default_value_t = 30, value_parser = clap::value_parser!(u16).range(1..))]
+    recording_days: u16,
+}
+
+fn secret(value: &str) -> Result<String, String> {
+    if value.len() < 32 { Err("must have at least 32 characters".into()) } else { Ok(value.into()) }
+}
+
+async fn stop_signal() {
+    let interrupt = tokio::signal::ctrl_c();
+    match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        Ok(mut terminate) => {
+            tokio::select! { _ = interrupt => {}, _ = terminate.recv() => {} }
+        }
+        Err(_) => {
+            let _ = interrupt.await;
+        }
+    }
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let config = Config::parse();
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    tracing_subscriber::fmt().json().flatten_event(true).with_span_list(false).with_env_filter(filter).init();
+
+    let pool = PgPoolOptions::new().connect(&config.database_url).await.context("connect to the database")?;
+    sqlx::migrate!().run(&pool).await.context("migrate the database")?;
+    let store = Store(pool);
+    if store.create_first_admin(&config.admin_username, &config.admin_password).await.context("create the first admin")? {
+        tracing::warn!(username = config.admin_username, "first admin created; change the password after signing in");
+    }
+    let wake = Arc::new(Notify::new());
+    let stage = LiveKit::new(config.livekit_url, config.livekit_key.clone(), config.livekit_secret.clone());
+    let app = Arc::new(App {
+        store: store.clone(),
+        signer: PlaybackSigner::new(&config.playback_secret),
+        stage: stage.clone(),
+        stage_url: config.livekit_public_url,
+        stage_verifier: TokenVerifier::with_api_key(&config.livekit_key, &config.livekit_secret),
+        hook_secret_hash: hash(&config.hook_secret),
+        wake: wake.clone(),
+        chat: Chat::default(),
+        message_limit: message_limit(),
+        sign_in_limit: sign_in_limit(),
+    });
+
+    let public = TcpListener::bind(config.listen).await.context("bind the public address")?;
+    let internal = TcpListener::bind(config.internal_listen).await.context("bind the internal address")?;
+    tracing::info!(listen = %config.listen, internal = %config.internal_listen, "started");
+
+    let recorder = Recorder {
+        store: store.clone(),
+        directory: config.recordings_dir,
+        ffmpeg: "ffmpeg".into(),
+        keep_days: config.recording_days,
+    };
+    let reconciler = Reconciler::new(store, Srs::new(config.srs_url)?, stage, config.srs_rtmp_url);
+    tokio::select! {
+        result = axum::serve(public, public_router(app.clone())) => result.context("public server")?,
+        result = axum::serve(internal, internal_router(app)) => result.context("internal server")?,
+        () = reconciler.run(wake) => {}
+        () = recorder.run() => {}
+        () = stop_signal() => tracing::info!("stopping"),
+    }
+    Ok(())
+}

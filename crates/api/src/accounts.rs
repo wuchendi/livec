@@ -1,0 +1,238 @@
+//! Users, their passwords and sessions.
+
+use argon2::{Argon2, PasswordHasher, PasswordVerifier};
+use serde::{Deserialize, Serialize};
+use sqlx::PgConnection;
+use tokio::sync::Semaphore;
+use uuid::Uuid;
+
+use crate::{credential::hash, store::Store};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[serde(rename_all = "lowercase")]
+#[sqlx(type_name = "text", rename_all = "lowercase")]
+pub enum Role {
+    /// Watches and asks to join a stage.
+    Viewer,
+    /// Also creates rooms and manages the own ones.
+    Streamer,
+    /// Manages every room and user.
+    Admin,
+}
+
+#[derive(Clone, Debug, Serialize, sqlx::FromRow)]
+pub struct User {
+    pub id: Uuid,
+    pub username: String,
+    pub role: Role,
+}
+
+impl User {
+    pub fn can_manage(&self, room_owner: Option<Uuid>) -> bool {
+        match self.role {
+            Role::Viewer => false,
+            Role::Streamer => room_owner == Some(self.id),
+            Role::Admin => true,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct UserEntry {
+    #[sqlx(flatten)]
+    #[serde(flatten)]
+    pub user: User,
+    pub created_ms: i64,
+    pub is_banned: bool,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum AccountError {
+    #[error("database: {0}")]
+    Database(#[from] sqlx::Error),
+    #[error("password hashing: {0}")]
+    Hash(String),
+}
+
+type Result<T> = std::result::Result<T, AccountError>;
+
+/// Every password check needs 19 MB of memory, so a flood of sign-ins has to wait.
+static PASSWORD_WORK: Semaphore = Semaphore::const_new(4);
+
+async fn password_work<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T> {
+    let _permit = PASSWORD_WORK.acquire().await.map_err(|e| AccountError::Hash(e.to_string()))?;
+    tokio::task::spawn_blocking(work).await.map_err(|e| AccountError::Hash(e.to_string()))
+}
+
+async fn hash_password(password: &str) -> Result<String> {
+    let password = password.to_owned();
+    let hashed = password_work(move || Argon2::default().hash_password(password.as_bytes()).map(|h| h.to_string()));
+    hashed.await?.map_err(|e| AccountError::Hash(e.to_string()))
+}
+
+async fn is_password(password: &str, stored: String) -> Result<bool> {
+    let password = password.to_owned();
+    password_work(move || Argon2::default().verify_password(password.as_bytes(), stored.as_str()).is_ok()).await
+}
+
+#[derive(sqlx::FromRow)]
+struct Credentials {
+    #[sqlx(flatten)]
+    user: User,
+    password_hash: String,
+    is_banned: bool,
+}
+
+#[derive(Debug)]
+pub enum SignIn {
+    Accepted(User),
+    Banned,
+    Wrong,
+}
+
+/// Ends the broadcasts in the user's rooms and takes the user off every stage.
+async fn expel(tx: &mut PgConnection, user: Uuid) -> Result<()> {
+    sqlx::query(
+        "UPDATE broadcasts b SET status = 'ended', ended_at = now(), end_reason = 'forced', publisher_id = NULL
+         FROM rooms r WHERE r.id = b.room_id AND r.owner_id = $1 AND b.status <> 'ended'",
+    )
+    .bind(user)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("UPDATE stage_members SET status = 'removed' WHERE user_id = $1 AND status IN ('requested', 'accepted')")
+        .bind(user)
+        .execute(tx)
+        .await?;
+    Ok(())
+}
+
+impl Store {
+    /// Creates the first admin, who gets the rooms without an owner. Does nothing once there is a user.
+    pub async fn create_first_admin(&self, username: &str, password: &str) -> Result<bool> {
+        if sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users)").fetch_one(&self.0).await? {
+            return Ok(false);
+        }
+        let Some(id) = self.create_user(username, password, Role::Admin).await? else { return Ok(false) };
+        sqlx::query("UPDATE rooms SET owner_id = $1 WHERE owner_id IS NULL").bind(id).execute(&self.0).await?;
+        Ok(true)
+    }
+
+    /// Gives nothing when the username is taken.
+    pub async fn create_user(&self, username: &str, password: &str, role: Role) -> Result<Option<Uuid>> {
+        let created = sqlx::query_scalar(
+            "INSERT INTO users (id, username, password_hash, role) VALUES ($1, lower($2), $3, $4)
+             ON CONFLICT (username) DO NOTHING RETURNING id",
+        )
+        .bind(Uuid::new_v4())
+        .bind(username)
+        .bind(hash_password(password).await?)
+        .bind(role)
+        .fetch_optional(&self.0)
+        .await?;
+        Ok(created)
+    }
+
+    pub async fn users(&self) -> Result<Vec<UserEntry>> {
+        let users = sqlx::query_as(
+            "SELECT id, username, role, (extract(epoch FROM created_at) * 1000)::bigint AS created_ms, banned_at IS NOT NULL AS is_banned
+             FROM users ORDER BY created_at, id",
+        );
+        Ok(users.fetch_all(&self.0).await?)
+    }
+
+    /// Changes what is given and tells the username. A new password ends the user's sessions.
+    pub async fn update_user(&self, id: Uuid, role: Option<Role>, password: Option<&str>) -> Result<Option<String>> {
+        let password_hash = match password {
+            Some(password) => Some(hash_password(password).await?),
+            None => None,
+        };
+        let mut tx = self.0.begin().await?;
+        let username = sqlx::query_scalar(
+            "UPDATE users SET role = COALESCE($2, role), password_hash = COALESCE($3, password_hash)
+             WHERE id = $1 RETURNING username",
+        )
+        .bind(id)
+        .bind(role)
+        .bind(&password_hash)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if password_hash.is_some() {
+            sqlx::query("DELETE FROM sessions WHERE user_id = $1").bind(id).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        Ok(username)
+    }
+
+    /// Deletes a user with all sessions, ends what the user is doing, and tells the username.
+    pub async fn delete_user(&self, id: Uuid) -> Result<Option<String>> {
+        let mut tx = self.0.begin().await?;
+        expel(&mut tx, id).await?;
+        let username = sqlx::query_scalar("DELETE FROM users WHERE id = $1 RETURNING username");
+        let username = username.bind(id).fetch_optional(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(username)
+    }
+
+    /// Keeps a user out, ends what the user is doing, and tells the username.
+    pub async fn ban_user(&self, id: Uuid) -> Result<Option<String>> {
+        let mut tx = self.0.begin().await?;
+        let username =
+            sqlx::query_scalar("UPDATE users SET banned_at = COALESCE(banned_at, now()) WHERE id = $1 RETURNING username");
+        let username = username.bind(id).fetch_optional(&mut *tx).await?;
+        sqlx::query("DELETE FROM sessions WHERE user_id = $1").bind(id).execute(&mut *tx).await?;
+        expel(&mut tx, id).await?;
+        tx.commit().await?;
+        Ok(username)
+    }
+
+    /// Lets a banned user in again and tells the username.
+    pub async fn unban_user(&self, id: Uuid) -> Result<Option<String>> {
+        let username = sqlx::query_scalar("UPDATE users SET banned_at = NULL WHERE id = $1 RETURNING username");
+        Ok(username.bind(id).fetch_optional(&self.0).await?)
+    }
+
+    pub async fn authenticate(&self, username: &str, password: &str) -> Result<SignIn> {
+        let found: Option<Credentials> = sqlx::query_as(
+            "SELECT id, username, role, password_hash, banned_at IS NOT NULL AS is_banned FROM users WHERE username = lower($1)",
+        )
+        .bind(username)
+        .fetch_optional(&self.0)
+        .await?;
+        let Some(found) = found else {
+            // Takes as long as a real check, so the time does not tell which usernames exist
+            hash_password(password).await?;
+            return Ok(SignIn::Wrong);
+        };
+        Ok(match is_password(password, found.password_hash).await? {
+            false => SignIn::Wrong,
+            // Only whoever knows the password learns about the ban
+            true if found.is_banned => SignIn::Banned,
+            true => SignIn::Accepted(found.user),
+        })
+    }
+
+    /// Starts a session of 7 days and forgets expired ones.
+    pub async fn create_session(&self, user: Uuid, token: &str) -> Result<()> {
+        sqlx::query("DELETE FROM sessions WHERE expires_at < now()").execute(&self.0).await?;
+        sqlx::query("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, now() + interval '7 days')")
+            .bind(hash(token))
+            .bind(user)
+            .execute(&self.0)
+            .await?;
+        Ok(())
+    }
+
+    /// The user of a valid session.
+    pub async fn session_user(&self, token: &str) -> Result<Option<User>> {
+        let user = sqlx::query_as(
+            "SELECT u.id, u.username, u.role FROM sessions s JOIN users u ON u.id = s.user_id
+             WHERE s.token_hash = $1 AND s.expires_at > now() AND u.banned_at IS NULL",
+        );
+        Ok(user.bind(hash(token)).fetch_optional(&self.0).await?)
+    }
+
+    pub async fn delete_session(&self, token: &str) -> Result<()> {
+        sqlx::query("DELETE FROM sessions WHERE token_hash = $1").bind(hash(token)).execute(&self.0).await?;
+        Ok(())
+    }
+}

@@ -1,0 +1,75 @@
+# Changelog
+
+## 2026-12-25 12:07 [progress]
+
+Admins can ban users and lift bans, and stop any broadcast on the page 直播管理. A ban or deletion ends the user's sessions, broadcasts and place on a stage. The streamer sees when an admin stopped the broadcast.
+
+## 2026-12-25 11:31 [progress]
+
+Added a chat to every room, with deleting and muting for whoever manages it. Messages are kept for 30 days. After 10 wrong passwords in 5 minutes, sign-in with that username is refused for a while.
+
+## 2026-12-25 09:48 [progress]
+
+Added users with the roles viewer, streamer and admin. Admins create accounts on the page 用户; there is no registration. Rooms have an owner, and streamers manage only their own. The existing rooms belong to `admin`.
+
+## 2026-12-25 08:45 [decision]
+
+The whole site needs a sign-in, including watching and replays. The service refuses room, replay and stage requests without a session. This replaces the earlier rule that visitors can watch.
+
+## 2026-12-25 08:41 [progress]
+
+Operators now sign in with a username and password (`admin` / `admin` by default) instead of a token, and the page 操作记录 shows what they did. The service writes JSON logs with one line per request. Viewer accounts and roles are still open.
+
+## 2026-12-25 08:26 [decision]
+
+The service is open to the public. Viewer and operator pages stay in one app for now; a standalone user page comes later. Plan 20261225-0821-user-operator-sites was rejected as too complex.
+
+## 2026-12-25 08:05 [progress]
+
+Added co-hosting to the web app: the streamer goes on stage and handles guests in the studio, and viewers ask to join on the room page. The co-host check now drives the web app, and the old room test page is gone. Outside access still needs a UDP port for LiveKit.
+
+## 2026-12-25 07:52 [progress]
+
+Every broadcast is now recorded and offered as a replay on the watch page. Recordings stay on the server for 30 days (`LIVEC_RECORDING_DAYS`) and are deleted with their room. Caddy serves the files with signed, expiring paths.
+
+## 2026-12-25 07:28 [progress]
+
+Added the web app in `web/`, built on appshell: room list, watch page, and a studio to manage rooms and broadcast. Rooms can be renamed, switched between modes and deleted. Playback reconnects with a new signed URL and falls back from FLV to HLS. The test page moved to `livec-test` and keeps the co-host controls.
+
+## 2026-12-25 06:56 [progress]
+
+Added co-hosting to the service and the test page: requests, seats, mute, removal, and a composite that is replaced when it fails. All automated checks pass. The development site runs this version, but co-hosting there waits for a public UDP port for LiveKit. Shortened HLS segments, which removes a 15 s delay for viewers who join early.
+
+## 2026-12-25 06:36 [decision]
+
+The development database moved from a local container to a Supabase project, at the product owner's request. Connections use TLS and business tables have row level security without policies, so the Supabase data API cannot read them. Automated checks still use a disposable local PostgreSQL.
+
+The project is in eu-west-1, about 200 ms per query from the server. The core flow works, but changes take 0.6 to 2.3 s. Moving it to a region near the server is recommended while it holds no real data.
+
+## 2026-12-25 06:20 [progress]
+
+Built the core flow in Rust: rooms, broadcasts, publish and playback credentials, and the reconciler. Accounts were postponed at the product owner's request; an admin token protects changes until then. The test site now uses this service. HLS segments are removed 15 s after a stream stops.
+
+## 2026-12-25 05:54 [progress]
+
+Added the co-host test environment and its check. The automated M1b checks pass; results are in task 20261225-0222-media-link-validation. Tests with real people, OBS and an iPhone remain.
+
+## 2026-12-25 03:24 [progress]
+
+Moved development WebRTC to UDP 443 because the public firewall blocks TCP 1935 and UDP 8000. RTMP is no longer published on the host.
+
+## 2026-12-25 03:21 [progress]
+
+Replaced nginx in the media test environment with a small development server behind nsl, added a publish key, and published TCP 1935 and UDP 8000 on the host.
+
+## 2026-12-25 02:45 [progress]
+
+Added the media test environment under `deploy/` and the repository baseline files. The automated M1a checks pass; results and the required SRS settings are in task 20261225-0222-media-link-validation. Real OBS, iPhone and camera tests remain.
+
+## 2026-12-25 02:27 [decision]
+
+Approved plan 20261225-0222-media-link-validation. Extended the requirements with broadcast start and forced end, URL renewal, OBS co-host rules, split recordings, retention and first-admin setup. Moved the public-service question from M4 to M2 because it affects accounts. Questions 1, 6 and 7 still use defaults and await the product owner.
+
+## 2026-12-25 02:22 [decision]
+
+Drafted the first-release requirements. Co-hosting is in scope, so the design uses LiveKit for the stage and SRS for audience delivery. Jitsi was considered and not chosen; the reasons are in plan 20261225-0222-media-link-validation.

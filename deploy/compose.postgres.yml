@@ -1,0 +1,25 @@
+# Adds a local PostgreSQL, for checks.
+services:
+  postgres:
+    image: postgres:19.0-alpine
+    environment:
+      POSTGRES_USER: livec
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+    volumes:
+      - postgres:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "livec"]
+      interval: 1s
+      retries: 30
+    labels:
+      ai-agent: "true"
+
+  api:
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  postgres:
+    labels:
+      ai-agent: "true"

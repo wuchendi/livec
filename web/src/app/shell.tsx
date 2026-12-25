@@ -1,0 +1,70 @@
+import { Outlet } from '@tanstack/react-router'
+import {
+  MonitorPlayIcon,
+  PlayIcon,
+  RadioIcon,
+  ScrollTextIcon,
+  UsersIcon,
+  VideoIcon,
+} from 'lucide-react'
+import type { Role } from '@/features/auth/me'
+import { useMe } from '@/features/auth/me'
+import { UserMenu } from '@/features/auth/user-menu'
+import { RoomsPanel } from '@/features/rooms/rooms-panel'
+import { ModeToggle } from '@/shared/components/mode-toggle'
+import { shellLabelsZh } from '@/shell/core/labels'
+import type { ShellSpace } from '@/shell/core/spaces'
+import { AppShell } from '@/shell/layout/app-shell'
+
+const STUDIO = {
+  key: 'studio',
+  href: '/studio',
+  label: '主播台',
+  icon: VideoIcon,
+}
+const WATCH = {
+  key: 'watch',
+  href: '/',
+  label: '直播',
+  icon: RadioIcon,
+  match: ['/rooms'],
+}
+
+const SPACES: Record<Role, ShellSpace[]> = {
+  viewer: [WATCH],
+  streamer: [WATCH, STUDIO],
+  admin: [
+    WATCH,
+    STUDIO,
+    { key: 'live', href: '/live', label: '直播管理', icon: MonitorPlayIcon },
+    { key: 'users', href: '/users', label: '用户', icon: UsersIcon },
+    { key: 'audit', href: '/audit', label: '操作记录', icon: ScrollTextIcon },
+  ],
+}
+
+const PANELS = {
+  watch: () => <RoomsPanel title="直播间" base="/rooms" />,
+  studio: () => <RoomsPanel title="我的房间" base="/studio" isManaging />,
+}
+
+export function Shell() {
+  const { role } = useMe()
+  return (
+    <AppShell
+      spaces={SPACES[role]}
+      panels={PANELS}
+      homeHref="/"
+      logo={<PlayIcon className="size-4 fill-current" />}
+      logoLabel="livec"
+      account={
+        <div className="flex flex-col items-center gap-1">
+          <ModeToggle />
+          <UserMenu />
+        </div>
+      }
+      labels={shellLabelsZh}
+    >
+      <Outlet />
+    </AppShell>
+  )
+}

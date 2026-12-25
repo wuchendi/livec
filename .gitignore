@@ -1,0 +1,14 @@
+.env
+*.key
+*.pem
+*.log
+node_modules/
+target/
+dist/
+coverage/
+.tanstack/
+tmp/
+.tmp/
+.DS_Store
+.idea/
+.vscode/

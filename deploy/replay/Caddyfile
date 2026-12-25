@@ -1,0 +1,17 @@
+{
+	admin off
+	auto_https off
+}
+
+# /replay/<recording>/<expiry>/<signature>/<file>
+:8080 {
+	root /recordings/ready
+	route {
+		forward_auth api:8081 {
+			uri /authorize/replay
+		}
+		uri path_regexp ^/replay/([^/]+)/[^/]+/[^/]+/ /$1/
+		header Cache-Control private
+		file_server
+	}
+}

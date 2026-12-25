@@ -1,0 +1,83 @@
+import {
+  createMemoryHistory,
+  createRouter,
+  RouterProvider,
+} from '@tanstack/react-router'
+import { render } from '@testing-library/react'
+import { vi } from 'vitest'
+import { Providers } from '@/app/providers'
+import { routeTree } from '@/app/routeTree.gen'
+import type { Me } from '@/features/auth/me'
+import type { Room } from '@/features/rooms/api'
+
+export const ROOM: Room = {
+  id: 'r1',
+  name: '晚间节目',
+  mode: 'standard',
+  status: null,
+  end_reason: null,
+  live_ms: null,
+  can_manage: true,
+  owner: 'admin',
+}
+
+type Answer = [status: number, body?: unknown]
+
+/** Who is signed in; tests may change the role. */
+export const ME: Me = { id: 'u1', username: 'admin', role: 'admin' }
+
+/** Answers requests by `METHOD /path`; returns the list of requests that arrived. */
+export function serve(answer: (request: string, body: unknown) => Answer) {
+  const requests: string[] = []
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
+    const request = `${init.method ?? 'GET'} ${url}`
+    requests.push(request)
+    const isJson = typeof init.body === 'string' && init.body.startsWith('{')
+    const [status, body] =
+      request === 'GET /api/me'
+        ? [200, ME]
+        : answer(request, isJson ? JSON.parse(init.body as string) : init.body)
+    return new Response(
+      body === undefined
+        ? null
+        : typeof body === 'string'
+          ? body
+          : JSON.stringify(body),
+      { status },
+    )
+  })
+  return requests
+}
+
+export const detail = (room: Room) => ({
+  room,
+  playback: {
+    expires: 0,
+    flv: '/live/r1.flv?sig=1',
+    hls: '/live/r1.m3u8?sig=1',
+    whep: '',
+  },
+})
+
+/** Answers the list and the detail of one room. */
+export const read = (request: string, room: Room): Answer => [
+  200,
+  request === 'GET /api/rooms'
+    ? [room]
+    : request.endsWith('/recordings') || request.endsWith('/mutes')
+      ? []
+      : detail(room),
+]
+
+export function open(path: string) {
+  const router = createRouter({
+    routeTree,
+    history: createMemoryHistory({ initialEntries: [path] }),
+  })
+  render(
+    <Providers>
+      <RouterProvider router={router} />
+    </Providers>,
+  )
+  return router
+}
