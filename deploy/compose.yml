@@ -41,7 +41,7 @@ services:
       - ../target/debug/livec-api:/livec-api:ro
       - recordings:/recordings
     mem_limit: 1g
-    cpus: 4
+    cpus: 2
 
   srs:
     <<: *hardened
@@ -61,7 +61,7 @@ services:
     ulimits:
       nofile: 10000
     mem_limit: 2g
-    cpus: 4
+    cpus: 2
     depends_on: [api]
 
   # The only service that browsers reach, apart from WebRTC
