@@ -2,13 +2,14 @@
 
 use argon2::{Argon2, PasswordHasher, PasswordVerifier};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use sqlx::PgConnection;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use crate::{
     credential::hash,
-    store::{EndReason, Ended, Store, end_broadcasts},
+    store::{EndReason, Ended, Store, Subject, end_broadcasts, record, record_by},
 };
 
 pub const SESSION_DAYS: i32 = 7;
@@ -140,23 +141,53 @@ async fn expel(tx: &mut PgConnection, user: Uuid) -> Result<Vec<Ended>> {
     Ok(ended)
 }
 
+/// Records what was done to a user, and the broadcasts that it ended.
+async fn record_removal(tx: &mut PgConnection, by: Option<&User>, action: &str, username: &str, ended: &[Ended]) -> Result<()> {
+    record_by(&mut *tx, by, action, Subject::detail(json!({ "user": username }))).await?;
+    record_ends(tx, by, ended).await
+}
+
+async fn record_ends(tx: &mut PgConnection, by: Option<&User>, ended: &[Ended]) -> Result<()> {
+    for broadcast in ended {
+        record_by(&mut *tx, by, "broadcast.end", Subject::ended(broadcast)).await?;
+    }
+    Ok(())
+}
+
+async fn insert_session(tx: &mut PgConnection, user: Uuid, token: &str) -> Result<()> {
+    sqlx::query("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, now() + make_interval(days => $3))")
+        .bind(hash(token))
+        .bind(user)
+        .bind(SESSION_DAYS)
+        .execute(tx)
+        .await?;
+    Ok(())
+}
+
 impl Store {
     pub async fn has_users(&self) -> Result<bool> {
         Ok(sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users)").fetch_one(&self.pool).await?)
     }
 
     /// Gives nothing when the username is taken.
-    pub async fn create_user(&self, username: &str, password: &str, role: Role) -> Result<Option<Uuid>> {
+    pub async fn create_user(&self, username: &str, password: &str, role: Role, by: Option<&User>) -> Result<Option<Uuid>> {
+        let password_hash = hash_password(password).await?;
+        let mut tx = self.pool.begin().await?;
         let created = sqlx::query_scalar(
             "INSERT INTO users (id, username, password_hash, role) VALUES ($1, lower($2), $3, $4)
              ON CONFLICT (username) DO NOTHING RETURNING id",
         )
         .bind(Uuid::new_v4())
         .bind(username)
-        .bind(hash_password(password).await?)
+        .bind(password_hash)
         .bind(role)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await?;
+        if created.is_some() {
+            let detail = json!({ "user": username, "role": role });
+            record_by(&mut tx, by, "user.create", Subject::detail(detail)).await?;
+        }
+        tx.commit().await?;
         Ok(created)
     }
 
@@ -168,14 +199,15 @@ impl Store {
         Ok(users.fetch_all(&self.pool).await?)
     }
 
-    /// Changes what is given and tells the username, the previous role and the ended broadcasts. A new password ends the
-    /// user's sessions, and becoming a viewer ends the user's broadcasts.
+    /// Changes what is given and tells the ended broadcasts. A new password ends the user's sessions, and becoming a viewer
+    /// ends the user's broadcasts.
     pub async fn update_user(
         &self,
         id: Uuid,
         role: Option<Role>,
         password: Option<&str>,
-    ) -> Result<Option<(String, Role, Vec<Ended>)>> {
+        by: Option<&User>,
+    ) -> Result<Option<Vec<Ended>>> {
         let password_hash = match password {
             Some(password) => Some(hash_password(password).await?),
             None => None,
@@ -194,49 +226,85 @@ impl Store {
         if password_hash.is_some() {
             sqlx::query("DELETE FROM sessions WHERE user_id = $1").bind(id).execute(&mut *tx).await?;
         }
-        let is_demoted = role == Some(Role::Viewer) && changed.as_ref().is_some_and(|(_, old)| *old != Role::Viewer);
-        let ended = if is_demoted { end_broadcasts_of(&mut tx, id).await? } else { vec![] };
+        let Some((username, old_role)) = changed else { return Ok(None) };
+        let new_role = role.filter(|role| *role != old_role);
+        let ended = if new_role == Some(Role::Viewer) { end_broadcasts_of(&mut tx, id).await? } else { vec![] };
+        if new_role.is_some() || password.is_some() {
+            let changes = new_role.map(|role| json!({ "role": [old_role, role] }));
+            let detail = json!({ "user": username, "changes": changes, "is_password_reset": password.is_some() });
+            record_by(&mut tx, by, "user.update", Subject::detail(detail)).await?;
+        }
+        record_ends(&mut tx, by, &ended).await?;
         tx.commit().await?;
         self.forget_users();
         if !ended.is_empty() {
             self.after_change().await;
             self.mark_ends(&ended).await;
         }
-        Ok(changed.map(|(username, old_role)| (username, old_role, ended)))
+        Ok(Some(ended))
     }
 
-    /// Deletes a user with all sessions, ends what the user is doing, and tells the username and the ended broadcasts.
-    pub async fn delete_user(&self, id: Uuid) -> Result<Option<(String, Vec<Ended>)>> {
+    /// Sets the user's own password and ends all sessions except the one with the token.
+    pub async fn change_password(&self, user: &User, password: &str, token: &str) -> Result<()> {
+        let password_hash = hash_password(password).await?;
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1")
+            .bind(user.id)
+            .bind(password_hash)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM sessions WHERE user_id = $1").bind(user.id).execute(&mut *tx).await?;
+        insert_session(&mut tx, user.id, token).await?;
+        record(&mut tx, Some(user), "user.change_password", Subject::default()).await?;
+        tx.commit().await?;
+        self.forget_users();
+        Ok(())
+    }
+
+    /// Deletes a user with all sessions and ends what the user is doing. Returns false when there is no such user.
+    pub async fn delete_user(&self, id: Uuid, by: Option<&User>) -> Result<bool> {
         let mut tx = self.pool.begin().await?;
         let ended = expel(&mut tx, id).await?;
         let username = sqlx::query_scalar("DELETE FROM users WHERE id = $1 RETURNING username");
         let username: Option<String> = username.bind(id).fetch_optional(&mut *tx).await?;
+        if let Some(username) = &username {
+            record_removal(&mut tx, by, "user.delete", username, &ended).await?;
+        }
         tx.commit().await?;
         self.forget_users();
         self.after_change().await;
         self.mark_ends(&ended).await;
-        Ok(username.map(|username| (username, ended)))
+        Ok(username.is_some())
     }
 
-    /// Keeps a user out, ends what the user is doing, and tells the username and the ended broadcasts.
-    pub async fn ban_user(&self, id: Uuid) -> Result<Option<(String, Vec<Ended>)>> {
+    /// Keeps a user out and ends what the user is doing. Returns false when there is no such user.
+    pub async fn ban_user(&self, id: Uuid, by: Option<&User>) -> Result<bool> {
         let mut tx = self.pool.begin().await?;
         let username =
             sqlx::query_scalar("UPDATE users SET banned_at = COALESCE(banned_at, now()) WHERE id = $1 RETURNING username");
         let username: Option<String> = username.bind(id).fetch_optional(&mut *tx).await?;
         sqlx::query("DELETE FROM sessions WHERE user_id = $1").bind(id).execute(&mut *tx).await?;
         let ended = expel(&mut tx, id).await?;
+        if let Some(username) = &username {
+            record_removal(&mut tx, by, "user.ban", username, &ended).await?;
+        }
         tx.commit().await?;
         self.forget_users();
         self.after_change().await;
         self.mark_ends(&ended).await;
-        Ok(username.map(|username| (username, ended)))
+        Ok(username.is_some())
     }
 
-    /// Lets a banned user in again and tells the username.
-    pub async fn unban_user(&self, id: Uuid) -> Result<Option<String>> {
+    /// Lets a banned user in again. Returns false when there is no such user.
+    pub async fn unban_user(&self, id: Uuid, by: Option<&User>) -> Result<bool> {
+        let mut tx = self.pool.begin().await?;
         let username = sqlx::query_scalar("UPDATE users SET banned_at = NULL WHERE id = $1 RETURNING username");
-        Ok(username.bind(id).fetch_optional(&self.pool).await?)
+        let username: Option<String> = username.bind(id).fetch_optional(&mut *tx).await?;
+        if let Some(username) = &username {
+            record_by(&mut tx, by, "user.unban", Subject::detail(json!({ "user": username }))).await?;
+        }
+        tx.commit().await?;
+        Ok(username.is_some())
     }
 
     pub async fn authenticate(&self, username: &str, password: &str) -> Result<SignIn> {
@@ -260,14 +328,13 @@ impl Store {
     }
 
     /// Starts a session and forgets expired ones.
-    pub async fn create_session(&self, user: Uuid, token: &str) -> Result<()> {
+    pub async fn create_session(&self, user: Uuid, token: &str, by: Option<&User>) -> Result<()> {
+        // On its own, so that it holds no locks while the new session waits for a change of the user
         sqlx::query("DELETE FROM sessions WHERE expires_at < now()").execute(&self.pool).await?;
-        sqlx::query("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, now() + make_interval(days => $3))")
-            .bind(hash(token))
-            .bind(user)
-            .bind(SESSION_DAYS)
-            .execute(&self.pool)
-            .await?;
+        let mut tx = self.pool.begin().await?;
+        insert_session(&mut tx, user, token).await?;
+        record_by(&mut tx, by, "session.create", Subject::default()).await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -289,8 +356,11 @@ impl Store {
         Ok(user)
     }
 
-    pub async fn delete_session(&self, token: &str) -> Result<()> {
-        sqlx::query("DELETE FROM sessions WHERE token_hash = $1").bind(hash(token)).execute(&self.pool).await?;
+    pub async fn delete_session(&self, token: &str, by: Option<&User>) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM sessions WHERE token_hash = $1").bind(hash(token)).execute(&mut *tx).await?;
+        record_by(&mut tx, by, "session.delete", Subject::default()).await?;
+        tx.commit().await?;
         self.forget_users();
         Ok(())
     }

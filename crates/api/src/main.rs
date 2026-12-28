@@ -83,7 +83,7 @@ async fn create_first_admin(store: &Store, username: &str, password: Option<&str
     }
     let password = password.filter(|p| !p.is_empty()).context("there are no users: set LIVEC_ADMIN_PASSWORD")?;
     check_password(password).context("LIVEC_ADMIN_PASSWORD")?;
-    store.create_user(username, password, Role::Admin).await.context("create the first admin")?;
+    store.create_user(username, password, Role::Admin, None).await.context("create the first admin")?;
     tracing::info!(username, "first admin created");
     Ok(())
 }

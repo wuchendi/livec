@@ -2,6 +2,7 @@
 
 use serde::Serialize;
 use serde_json::{Value, json};
+use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::{Ended, Result, Store};
@@ -74,33 +75,45 @@ macro_rules! matching {
     };
 }
 
+/// Records what a user or, without one, the service did. Belongs in the transaction of the change, after its statements,
+/// because the entry shows the state after the change.
+pub(crate) async fn record(tx: &mut PgConnection, actor: Option<&User>, action: &str, subject: Subject) -> Result<()> {
+    let name = actor.map(|user| &user.username);
+    tracing::info!(actor = name, action, room = subject.room.map(tracing::field::display), "audit");
+    let client = Client::current();
+    sqlx::query(
+        "INSERT INTO audit_log (actor, actor_role, action, room_id, room, room_owner, ip, user_agent, request_id, detail)
+         SELECT $1, $2, $3, r.id, r.name, o.username, $4, $5, $6,
+             COALESCE($7, CASE WHEN m.id IS NOT NULL THEN jsonb_build_object('guest', g.username, 'status', m.status) END)
+         FROM (VALUES (1)) one
+         LEFT JOIN stage_members m ON m.id = $8 LEFT JOIN users g ON g.id = m.user_id
+         LEFT JOIN broadcasts b ON b.id = m.broadcast_id
+         LEFT JOIN rooms r ON r.id = COALESCE($9, b.room_id) LEFT JOIN users o ON o.id = r.owner_id",
+    )
+    .bind(name)
+    .bind(actor.map(|user| user.role))
+    .bind(action)
+    .bind(client.ip.map(|ip| ip.to_string()))
+    .bind(client.user_agent)
+    .bind(client.request_id)
+    .bind(subject.detail)
+    .bind(subject.guest)
+    .bind(subject.room)
+    .execute(tx)
+    .await?;
+    Ok(())
+}
+
+/// Records what a user did, and nothing without one.
+pub(crate) async fn record_by(tx: &mut PgConnection, by: Option<&User>, action: &str, subject: Subject) -> Result<()> {
+    if by.is_some() { record(tx, by, action, subject).await } else { Ok(()) }
+}
+
 impl Store {
-    /// Records what a user or, without one, the service did. It already happened, so a failure here is only logged.
+    /// Records what changes nothing in the database, so a failure is only logged.
     pub async fn audit(&self, actor: Option<&User>, action: &str, subject: Subject) {
-        let name = actor.map(|user| &user.username);
-        tracing::info!(actor = name, action, room = subject.room.map(tracing::field::display), "audit");
-        let client = Client::current();
-        let result = sqlx::query(
-            "INSERT INTO audit_log (actor, actor_role, action, room_id, room, room_owner, ip, user_agent, request_id, detail)
-             SELECT $1, $2, $3, r.id, r.name, o.username, $4, $5, $6,
-                 COALESCE($7, CASE WHEN m.id IS NOT NULL THEN jsonb_build_object('guest', g.username, 'status', m.status) END)
-             FROM (VALUES (1)) one
-             LEFT JOIN stage_members m ON m.id = $8 LEFT JOIN users g ON g.id = m.user_id
-             LEFT JOIN broadcasts b ON b.id = m.broadcast_id
-             LEFT JOIN rooms r ON r.id = COALESCE($9, b.room_id) LEFT JOIN users o ON o.id = r.owner_id",
-        )
-        .bind(name)
-        .bind(actor.map(|user| user.role))
-        .bind(action)
-        .bind(client.ip.map(|ip| ip.to_string()))
-        .bind(client.user_agent)
-        .bind(client.request_id)
-        .bind(subject.detail)
-        .bind(subject.guest)
-        .bind(subject.room)
-        .execute(&self.pool)
-        .await;
-        if let Err(error) = result {
+        let result = async { record(&mut *self.pool.acquire().await?, actor, action, subject).await };
+        if let Err(error) = result.await {
             tracing::error!(%error, action, "audit entry not saved");
         }
     }

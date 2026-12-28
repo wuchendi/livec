@@ -8,7 +8,7 @@ use axum::{
     http::StatusCode,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{
@@ -20,7 +20,7 @@ use crate::{
     accounts::{Role, User},
     credential::unix_now,
     limits::MAX_PAUSE,
-    store::{Changed, EndReason, Mode, Room, RoomEdit, Status, Subject},
+    store::{Changed, EndReason, Mode, Room, RoomEdit, Status},
 };
 
 /// Rooms on the start page.
@@ -115,8 +115,7 @@ pub async fn create(
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let (name, mode) = (valid_name(&room.name)?, room.mode);
     let description = valid_description(&room.description)?;
-    let id = app.store.create_room(user.id, name, mode, description).await?;
-    app.audit(&user, "room.create", Subject::room(id).with(json!({ "name": name, "mode": mode }))).await;
+    let id = app.store.create_room(user.id, name, mode, description, Some(&user)).await?;
     Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
 }
 
@@ -144,29 +143,11 @@ pub async fn update(
     {
         return Err(ApiError::invalid("invalid_pause"));
     }
-    let old = app.store.room(id).ok_or(ApiError::NO_ROOM)?;
-    let status = changed(&app.store.update_room(id, edit).await?)?;
-    let fields = [
-        ("name", json!(old.name), json!(edit.name)),
-        ("mode", json!(old.mode), json!(edit.mode)),
-        ("description", json!(old.description), json!(edit.description)),
-        ("chat_pause_seconds", json!(old.chat_pause_seconds), json!(edit.chat_pause_seconds)),
-    ];
-    let changes: Map<_, _> = fields
-        .into_iter()
-        .filter(|(_, old, new)| !new.is_null() && new != old)
-        .map(|(field, old, new)| (field.into(), json!([old, new])))
-        .collect();
-    if !changes.is_empty() {
-        app.audit(&user, "room.update", Subject::room(id).with(json!({ "changes": changes }))).await;
-    }
-    Ok(status)
+    changed(&app.store.update_room(id, edit, Some(&user)).await?)
 }
 
 pub async fn delete(Host(user): Host, State(app): AppState, Path(id): Path<Uuid>) -> Result<StatusCode, ApiError> {
-    let status = changed(&app.store.delete_room(id).await?)?;
-    app.audit(&user, "room.delete", Subject::room(id)).await;
-    Ok(status)
+    changed(&app.store.delete_room(id, Some(&user)).await?)
 }
 
 fn changed(result: &Changed) -> Result<StatusCode, ApiError> {

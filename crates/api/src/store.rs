@@ -22,6 +22,7 @@ use uuid::Uuid;
 use crate::{accounts::User, chat::Chat};
 
 pub use audit::{AUDIT_PAGE, AuditEntry, Subject};
+pub(crate) use audit::{record, record_by};
 pub(crate) use broadcasts::end_broadcasts;
 pub use broadcasts::{ActiveBroadcast, EndReason, Ended, PublishCredential, Status};
 pub use recordings::{ExpiredRecording, Recording, UnrecordedBroadcast};
