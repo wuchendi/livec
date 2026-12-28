@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-28 13:17 [progress]
+
+A change that was started finishes, even when its client hangs up or the time limit of 10 s passes, and the service waits for it before it stops. The audit entry is stored together with the change, so one does not exist without the other. Taking the streamer role away ends the user's broadcasts. A signature opens only the kind of address it was made for, so addresses given out before the update stop working until the page is reloaded. A user can ask for a seat 5 times in 60 s. Changes at the same time share one read of the rooms, and the replays of a room are read once until they change. Verified with all three Compose checks, not with many viewers. This completes 20261228-1132-complete-changes.
+
 ## 2026-12-28 12:47 [progress]
 
 Every service restarts after a crash, and only what the checks start has the label `ai-agent`. Prometheus has tested alert rules, which Grafana shows; nobody is notified. The README explains how to back up and restore, and how an existing site loses the label without losing data. The co-host check runs in CI every night and when `deploy/` changes. Verified on throwaway data and with all three Compose checks; the workflow has not run on GitHub yet, and the running site was not changed. This completes 20261228-1132-safe-operations.

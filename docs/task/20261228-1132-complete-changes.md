@@ -1,6 +1,6 @@
 # 20261228-1132-complete-changes Finish every change that was started, and keep broadcast rules in one place
 
-- **status**: in_progress
+- **status**: completed
 - **priority**: P1
 - **owner**: livec/session-20261228-1132
 - **createdAt**: 2026-12-28 11:32
@@ -33,3 +33,5 @@ Making changes complete and unifying broadcast rules
 ## Notes
 
 Findings and design are in plan [20261228-1132-repository-audit](../plan/20261228-1132-repository-audit.md).
+
+- complete: Merged after the Rust tests, m2, m3 and m4 passed. Not verified: load with 500 viewers, and the row locks under concurrent ends, bans, deletions and demotions.

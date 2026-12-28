@@ -1,8 +1,8 @@
 # 20261228-1132-reliable-recordings Prepare replays reliably and measure background work
 
-- **status**: pending
+- **status**: in_progress
 - **priority**: P2
-- **owner**: (unassigned)
+- **owner**: livec/session-20261228-1132
 - **createdAt**: 2026-12-28 11:32
 
 ## Description
