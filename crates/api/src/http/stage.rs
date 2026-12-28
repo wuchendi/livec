@@ -19,10 +19,6 @@ impl App {
     fn active_stage(&self, room: Uuid) -> Result<Uuid, ApiError> {
         self.store.room(room).ok_or(ApiError::NO_ROOM)?.stage().ok_or(ApiError::NO_BROADCAST)
     }
-
-    async fn audit_guest(&self, user: &User, action: &str, room: Uuid, member: Uuid) {
-        self.audit(user, action, Subject { guest: Some(member), ..Subject::room(room) }).await;
-    }
 }
 
 pub async fn join_as_host(Host(user): Host, State(app): AppState, Path(id): Path<Uuid>) -> Result<Json<Value>, ApiError> {
@@ -46,7 +42,7 @@ pub async fn accept(
         Accepted::StageFull => return Err(ApiError::conflict("stage_full")),
         Accepted::NoSuchRequest => return Err(ApiError::conflict("request_gone")),
     }
-    app.audit_guest(&user, "guest.accept", id, member).await;
+    app.audit(&user, "stage.accept", Subject::guest(member)).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -59,7 +55,7 @@ pub async fn dismiss(
         return Err(ApiError::conflict("request_gone"));
     }
     app.wake.notify_one();
-    app.audit_guest(&user, "guest.dismiss", id, member).await;
+    app.audit(&user, "stage.dismiss", Subject::guest(member)).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -71,17 +67,17 @@ pub async fn mute(
     if !app.stage.mute(app.active_stage(id)?, &member.to_string()).await? {
         return Err(ApiError::conflict("no_microphone"));
     }
-    app.audit_guest(&user, "guest.mute", id, member).await;
+    app.audit(&user, "stage.mute", Subject::guest(member)).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// Asks the streamer for a seat.
 pub async fn request_seat(user: User, State(app): AppState, Path(id): Path<Uuid>) -> Result<StatusCode, ApiError> {
-    if app.store.request_seat(app.active_stage(id)?, user.id).await? {
-        Ok(StatusCode::NO_CONTENT)
-    } else {
-        Err(ApiError::conflict("too_many_requests"))
+    let is_new = app.store.request_seat(app.active_stage(id)?, user.id).await?;
+    if is_new.ok_or(ApiError::conflict("too_many_requests"))? {
+        app.audit(&user, "stage.request", Subject::room(id)).await;
     }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Tells the state of the user's latest request and, once accepted, how to join.
@@ -96,7 +92,9 @@ pub async fn seat(user: User, State(app): AppState, Path(id): Path<Uuid>) -> Res
 }
 
 pub async fn leave(user: User, State(app): AppState, Path(id): Path<Uuid>) -> Result<StatusCode, ApiError> {
-    app.store.leave_stage(app.active_stage(id)?, user.id).await?;
-    app.wake.notify_one();
+    if let Some(member) = app.store.leave_stage(app.active_stage(id)?, user.id).await? {
+        app.wake.notify_one();
+        app.audit(&user, "stage.leave", Subject::guest(member)).await;
+    }
     Ok(StatusCode::NO_CONTENT)
 }

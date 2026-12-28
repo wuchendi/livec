@@ -100,15 +100,24 @@ CREATE TABLE mutes (
 );
 CREATE INDEX mutes_user ON mutes (user_id);
 
--- Texts are copies, so entries still read well after a room or guest changes
+-- Texts are copies, so entries still read well after a user or room changes
 CREATE TABLE audit_log (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     created_at timestamptz NOT NULL DEFAULT now(),
-    actor text NOT NULL,
+    -- Missing for what the service did by itself, and for refused sign-ins
+    actor text,
+    actor_role text,
+    -- Kind and event, such as room.create
     action text NOT NULL,
+    room_id uuid,
     room text,
+    room_owner text,
+    ip text,
+    user_agent text,
+    request_id uuid,
     detail jsonb
 );
+CREATE INDEX audit_log_created ON audit_log (created_at);
 
 -- Hosted PostgreSQL may expose tables through a data API; without policies only the owner has access
 ALTER TABLE users ENABLE ROW LEVEL SECURITY;

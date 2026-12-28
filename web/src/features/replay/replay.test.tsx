@@ -1,9 +1,12 @@
-import { screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { expect, it } from 'vitest'
+import { StrictMode } from 'react'
+import { expect, it, vi } from 'vitest'
+import { connections } from '@/features/player/connections'
 import { formatDuration } from '@/shared/lib/format'
 import { open, ROOM, read, serve } from '@/test/app'
 import type { Recording } from './api'
+import { ReplayPlayer } from './watch-replay'
 
 const READY: Recording = {
   id: 'a',
@@ -39,6 +42,24 @@ it('shows no list without replays', async () => {
   open('/rooms/r1')
   await screen.findByText('直播已结束')
   expect(screen.queryByRole('heading', { name: '回放' })).toBeNull()
+})
+
+it('uses one player at a time and starts it', async () => {
+  offer(READY)
+  const close = vi.fn()
+  const connect = vi.spyOn(connections, 'hls').mockResolvedValue(close)
+  // The attribute alone does not start a replay whose picture comes later than its sound
+  const play = vi.spyOn(HTMLMediaElement.prototype, 'play')
+  play.mockResolvedValue()
+  const view = render(
+    <StrictMode>
+      <ReplayPlayer url="/replay/a" onFail={() => {}} />
+    </StrictMode>,
+  )
+  await waitFor(() => expect(play).toHaveBeenCalledOnce())
+  expect(connect).toHaveBeenCalledOnce()
+  view.unmount()
+  expect(close).toHaveBeenCalledOnce()
 })
 
 it('says when a replay is gone', async () => {

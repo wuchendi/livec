@@ -8,6 +8,12 @@ expect() { until_ok "$1" "$3" "[ \"\$(status)\" = $2 ]"; } # expect <name> <stat
 rejected() { [ "$(timeout 10 docker wait "$P-obs")" != 0 ]; }
 
 sign_in
+until_ok "every service is healthy" 15 '[ "$("${COMPOSE[@]}" ps --format "{{.Health}}" | sort -u)" = healthy ]'
+# Like a proxy that ends HTTPS; the client itself claims the other addresses
+curl_in -o /dev/null -H 'Origin: http://front:8080' -H 'Content-Type: application/json' -H 'X-Real-IP: 192.0.2.66' \
+  -H 'X-Forwarded-For: 192.0.2.66, 203.0.113.7, 127.0.0.1' -d '{"username":"admin","password":"wrong"}' http://front:8080/api/session
+entry=$(api GET '/api/audit?kind=session&search=admin' | jq -r '.items[] | select(.action == "session.refuse") | .ip')
+[ "$entry" = 203.0.113.7 ] && pass "the log has the real address of a client" || fail "address: $entry"
 new_room
 [ "$(curl_in -o /dev/null -w '%{http_code}' -X POST -H "Cookie: $COOKIE" "http://api:8080/api/rooms/$ROOM/broadcast")" = 403 ] \
   && pass "a change without an origin is refused" || fail "request without an origin"

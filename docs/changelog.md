@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-28 03:32 [progress]
+
+The audit log tells role, address, device and request of the user, the owner of the room, and old and new values. It also has sign-outs, refused sign-ins, guest requests, and what the service does by itself, from the first picture to the deleted replay. The page 操作记录 filters and shows every field. Wrong passwords pause the address they come from instead of the username. The service runs as a release build in its image, every service has a health check, images are pinned by digest, and Dependabot proposes updates every week. A replay whose picture starts later than its sound no longer stays at 0:00.
+
 ## 2026-12-28 02:22 [progress]
 
 Browser publishing carries the microphone together with a shared screen, works without a microphone, and shows what is sent. On a phone the streamer can switch cameras without interrupting viewers, the screen stays on, and leaving the page pauses publishing until the streamer returns within 30 s. Verified with an emulated phone (`web.sh publish`), not with a real one yet. The front cuts off requests that arrive too slowly.

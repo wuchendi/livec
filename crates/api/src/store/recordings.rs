@@ -1,8 +1,9 @@
 //! Replays of ended broadcasts.
 
+use serde_json::json;
 use uuid::Uuid;
 
-use super::{Result, Store};
+use super::{Result, Store, Subject};
 
 /// An ended broadcast that was live and whose files were not processed yet.
 #[derive(Debug, sqlx::FromRow)]
@@ -12,6 +13,14 @@ pub struct UnrecordedBroadcast {
     pub created_ms: i64,
     pub ended_ms: i64,
     pub seconds_since_end: i64,
+}
+
+/// A recording whose files must go.
+#[derive(Debug, sqlx::FromRow)]
+pub struct ExpiredRecording {
+    pub id: Uuid,
+    pub room_id: Uuid,
+    pub is_room_deleted: bool,
 }
 
 #[derive(Clone, Debug, sqlx::FromRow)]
@@ -56,20 +65,26 @@ impl Store {
     }
 
     /// Without a duration, the broadcast has no usable recording.
-    pub async fn save_recording(&self, broadcast: Uuid, duration_ms: Option<i64>) -> Result<()> {
+    pub async fn save_recording(&self, broadcast: &UnrecordedBroadcast, duration_ms: Option<i64>) -> Result<()> {
         sqlx::query("INSERT INTO recordings (broadcast_id, duration_ms) VALUES ($1, $2)")
-            .bind(broadcast)
+            .bind(broadcast.id)
             .bind(duration_ms)
             .execute(&self.pool)
             .await?;
         self.after_change().await;
+        let room = Subject::room(broadcast.room_id);
+        match duration_ms {
+            Some(duration) => self.audit(None, "replay.ready", room.with(json!({ "duration_ms": duration }))).await,
+            None => self.audit(None, "replay.fail", room).await,
+        }
         Ok(())
     }
 
     /// Lists recordings whose files must go: the room was deleted or the retention period is over.
-    pub async fn expired_recordings(&self, keep_days: u16) -> Result<Vec<Uuid>> {
-        sqlx::query_scalar(
-            "SELECT c.broadcast_id FROM recordings c JOIN broadcasts b ON b.id = c.broadcast_id JOIN rooms r ON r.id = b.room_id
+    pub async fn expired_recordings(&self, keep_days: u16) -> Result<Vec<ExpiredRecording>> {
+        sqlx::query_as(
+            "SELECT b.id, r.id AS room_id, r.deleted_at IS NOT NULL AS is_room_deleted
+             FROM recordings c JOIN broadcasts b ON b.id = c.broadcast_id JOIN rooms r ON r.id = b.room_id
              WHERE c.deleted_at IS NULL AND (r.deleted_at IS NOT NULL OR b.ended_at < now() - make_interval(days => $1))",
         )
         .bind(i32::from(keep_days))
@@ -77,12 +92,16 @@ impl Store {
         .await
     }
 
-    pub async fn recording_deleted(&self, broadcast: Uuid) -> Result<()> {
-        sqlx::query("UPDATE recordings SET deleted_at = now() WHERE broadcast_id = $1")
-            .bind(broadcast)
-            .execute(&self.pool)
-            .await?;
+    pub async fn recording_deleted(&self, recording: &ExpiredRecording) -> Result<()> {
+        let had_replay = sqlx::query_scalar(
+            "UPDATE recordings SET deleted_at = now() WHERE broadcast_id = $1 RETURNING duration_ms IS NOT NULL",
+        );
+        let had_replay: bool = had_replay.bind(recording.id).fetch_one(&self.pool).await?;
         self.after_change().await;
+        if had_replay {
+            let reason = if recording.is_room_deleted { "room_deleted" } else { "expired" };
+            self.audit(None, "replay.delete", Subject::room(recording.room_id).with(json!({ "reason": reason }))).await;
+        }
         Ok(())
     }
 

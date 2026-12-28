@@ -1,0 +1,135 @@
+import type { Role } from '@/features/auth/me'
+import { ROLE_LABELS } from '@/features/auth/me'
+import type { Mode } from '@/features/rooms/api'
+import { MODE_LABELS } from '@/features/rooms/api'
+import { formatDuration } from '@/shared/lib/format'
+
+export interface Entry {
+  id: number
+  at_ms: number
+  /** Missing for what the service did by itself, and for refused sign-ins. */
+  actor: string | null
+  actor_role: Role | null
+  action: string
+  room_id: string | null
+  room: string | null
+  room_owner: string | null
+  ip: string | null
+  user_agent: string | null
+  request_id: string | null
+  detail: {
+    name?: string
+    mode?: Mode
+    /** Old and new value by field. */
+    changes?: Partial<Record<'name' | 'mode' | 'role', [string, string]>> | null
+    guest?: string
+    status?: string
+    user?: string
+    text?: string
+    role?: Role
+    is_password_reset?: boolean
+    reason?: string
+    duration_ms?: number | null
+    source?: string
+  } | null
+}
+
+/** The first part of an action. */
+export const KINDS = {
+  all: '全部操作',
+  session: '登录',
+  broadcast: '直播',
+  stage: '连麦',
+  room: '房间',
+  chat: '聊天',
+  replay: '回放',
+  user: '用户',
+}
+export type Kind = keyof typeof KINDS
+
+const ACTIONS: Record<string, string> = {
+  'session.create': '登录',
+  'session.delete': '退出登录',
+  'session.refuse': '登录被拒',
+  'room.create': '新建房间',
+  'room.update': '修改房间',
+  'room.delete': '删除房间',
+  'room.reset_key': '重置推流码',
+  'broadcast.start': '开始直播',
+  'broadcast.connect': '推流接入',
+  'broadcast.live': '开播成功',
+  'broadcast.interrupt': '直播中断',
+  'broadcast.resume': '直播恢复',
+  'broadcast.end': '结束直播',
+  'stage.join': '主播上台',
+  'stage.request': '申请上台',
+  'stage.accept': '同意上台',
+  'stage.dismiss': '请嘉宾下台',
+  'stage.mute': '静音嘉宾',
+  'stage.leave': '嘉宾离开',
+  'chat.delete_message': '删除消息',
+  'chat.mute': '禁言',
+  'chat.unmute': '解除禁言',
+  'replay.ready': '回放生成',
+  'replay.fail': '回放生成失败',
+  'replay.delete': '回放删除',
+  'user.create': '新建用户',
+  'user.update': '修改用户',
+  'user.ban': '封禁用户',
+  'user.unban': '解封用户',
+  'user.delete': '删除用户',
+  'user.change_password': '修改自己的密码',
+  'user.refuse_password': '修改密码被拒',
+}
+
+const REASONS: Record<string, string> = {
+  wrong_password: '密码错误',
+  unknown_user: '用户名不存在',
+  banned: '账号已被封禁',
+  too_many_passwords: '错误次数太多，这个 IP 暂停登录 5 分钟',
+  stopped: '主播结束',
+  forced: '管理员停止',
+  publisher_lost: '中断后没有恢复',
+  never_started: '一直没有画面',
+  room_deleted: '房间已删除',
+  expired: '超过保留时间',
+}
+
+const FIELDS = { name: '名称', mode: '模式', role: '身份' }
+const SOURCES: Record<string, string> = {
+  browser: '浏览器',
+  software: '推流软件',
+}
+const VALUES: Record<string, string> = { ...MODE_LABELS, ...ROLE_LABELS }
+
+export const actionText = ({ action, detail }: Entry) =>
+  detail?.status === 'rejected' ? '拒绝上台' : (ACTIONS[action] ?? action)
+
+export const actorText = ({ actor, action }: Entry) =>
+  actor ?? (action === 'session.refuse' ? '未登录' : '系统')
+
+export function detailText({ detail }: Entry): string {
+  if (!detail) return '—'
+  const changes = Object.entries(detail.changes ?? {}).map(
+    ([field, [old, now]]) => {
+      // A name may look like a mode or a role
+      const text = (value: string) =>
+        field === 'name' ? value : (VALUES[value] ?? value)
+      return `${FIELDS[field as keyof typeof FIELDS]}：${text(old)} → ${text(now)}`
+    },
+  )
+  const parts = [
+    detail.reason && `原因：${REASONS[detail.reason] ?? detail.reason}`,
+    detail.user && `用户：${detail.user}`,
+    detail.text && `消息：${detail.text}`,
+    detail.role && `身份：${ROLE_LABELS[detail.role]}`,
+    detail.is_password_reset && '重置了密码',
+    detail.guest && `嘉宾：${detail.guest}`,
+    detail.name && `名称：${detail.name}`,
+    detail.mode && `模式：${MODE_LABELS[detail.mode]}`,
+    detail.source && `来源：${SOURCES[detail.source] ?? detail.source}`,
+    detail.duration_ms && `时长：${formatDuration(detail.duration_ms)}`,
+    ...changes,
+  ]
+  return parts.filter(Boolean).join('，') || '—'
+}

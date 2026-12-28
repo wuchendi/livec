@@ -82,6 +82,10 @@ await check('room deleted', streamer.getByText(NAME).first().waitFor({ state: 'd
 await link(streamer, '操作记录').click();
 await check('actions are recorded', row(streamer, NAME).filter({ hasText: '删除房间' }).waitFor());
 await picture(streamer, 'web-audit');
+await row(streamer, NAME).filter({ hasText: '删除房间' }).click();
+await check('an entry shows where it came from', streamer.getByRole('dialog').getByText(/^Chrome \d+ · /).waitFor());
+await picture(streamer, 'web-audit-entry');
+await streamer.keyboard.press('Escape');
 await viewer.goto(`${SITE}/rooms/${room}`);
 await check('deleted room is gone for viewers', shows(viewer, '房间不存在或已删除'));
 await button(streamer, '我的账号').click();

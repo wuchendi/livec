@@ -6,7 +6,7 @@ use axum::{
     http::StatusCode,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use super::{
@@ -135,8 +135,17 @@ pub async fn update(
 ) -> Result<StatusCode, ApiError> {
     let name = change.name.as_deref().map(valid_name).transpose()?;
     let mode = change.mode.as_ref().map(Mode::name);
+    let old = app.store.room(id).ok_or(ApiError::NO_ROOM)?;
     let status = changed(&app.store.update_room(id, name, mode).await?)?;
-    app.audit(&user, "room.update", Subject::room(id).with(json!({ "name": name, "mode": mode }))).await;
+    let mut changes = Map::new();
+    for (field, old, new) in [("name", &old.name, name), ("mode", &old.mode, mode)] {
+        if let Some(new) = new.filter(|new| new != old) {
+            changes.insert(field.into(), json!([old, new]));
+        }
+    }
+    if !changes.is_empty() {
+        app.audit(&user, "room.update", Subject::room(id).with(json!({ "changes": changes }))).await;
+    }
     Ok(status)
 }
 

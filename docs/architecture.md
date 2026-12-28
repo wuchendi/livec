@@ -30,7 +30,7 @@ cohost:    Browser of streamer +               | RTMP
 | Redis | Coordination between LiveKit services; not used for business data |
 | React web app | Watching, publishing, stage and administration |
 
-HTTPS ends before the front. The front needs the original `Host`, because the service compares it with `Origin`.
+HTTPS ends before the front. The front needs the original `Host`, because the service compares it with `Origin`, and `X-Forwarded-For` from a proxy in a private network. It takes the last public address in there and passes it to the service as `X-Real-IP`; what clients claim is ignored.
 
 ## Code layout
 
@@ -55,9 +55,11 @@ The service is one crate, `livec-api`. Split it when a second consumer needs the
 - **Stage**: LiveKit is behind a trait, so rules are tested without it. A guest is a user account with at most one request at a time.
 - **Chat**: posts use HTTP and delivery uses SSE. A new connection gets the messages of the current broadcast, which takes one query.
 - **Sign-in**: the session is in the cookie `__Host-livec`, which scripts cannot read. Requests that change something need an `Origin` equal to the host.
+- **Sign-in limit**: 20 wrong passwords in 5 minutes pause sign-in for the address of the client, an IPv6 /64 network counting as one. Usernames are never paused, because then anybody could lock out an admin. An attack from very many addresses is therefore only slowed by the password hash.
+- **Audit log**: entries copy names, so they stay readable. Whatever changes the state writes the entry: the HTTP handlers for users, the store for the service itself. Entries never hold passwords, keys, or usernames that do not exist. They stay for 180 days.
 - **Playback addresses**: FLV addresses are checked by SRS asking the service when a player connects. HLS and replay addresses hold an expiry and a signature in the path, and the front asks the service about every file.
 - **Errors**: the service answers `{"error": "<code>"}`; the web app holds the texts.
-- **Containers**: the service, SRS and the front run as user 10001 with a read-only root and limits. Logs hold no keys or signatures: the front drops addresses, and the SRS output is filtered.
+- **Containers**: every service has a health check and starts after those it needs. The service, SRS and the front run as user 10001 with a read-only root and limits. Logs hold no keys or signatures: the front drops addresses, and the SRS output is filtered.
 - **CDN**: once viewers no longer connect to SRS directly, URL signing moves to the CDN and audience counts come from player heartbeats.
 
 ## Measured media behaviour

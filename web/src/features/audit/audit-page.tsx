@@ -1,11 +1,15 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
-import type { Role } from '@/features/auth/me'
-import { ROLE_LABELS } from '@/features/auth/me'
-import type { Mode } from '@/features/rooms/api'
-import { MODE_LABELS } from '@/features/rooms/api'
 import { LoadError } from '@/shared/components/load-error'
 import { Notice } from '@/shared/components/notice'
+import { Input } from '@/shared/components/ui/input'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/shared/components/ui/select'
 import { formatDate } from '@/shared/lib/format'
 import { http } from '@/shared/lib/http'
 import { CollectionPager } from '@/shell/collection/collection-pager'
@@ -13,70 +17,16 @@ import { CollectionTable } from '@/shell/collection/collection-table'
 import type { ShellColumn } from '@/shell/collection/columns'
 import { PageBody } from '@/shell/layout/page-body'
 import { PageHeader } from '@/shell/layout/page-header'
-
-interface Entry {
-  id: number
-  at_ms: number
-  actor: string
-  action: string
-  room: string | null
-  detail: {
-    name?: string | null
-    mode?: Mode | null
-    guest?: string
-    status?: string
-    user?: string
-    text?: string
-    role?: Role | null
-    is_password_reset?: boolean
-  } | null
-}
+import type { Entry, Kind } from './entry'
+import { actionText, actorText, detailText, KINDS } from './entry'
+import { EntrySheet } from './entry-sheet'
 
 interface Page {
   items: Entry[]
-  /** Number of all entries. */
+  /** Number of all matching entries. */
   total: number
   page_size: number
 }
-
-const ACTIONS: Record<string, string> = {
-  'session.create': '登录',
-  'room.create': '新建房间',
-  'room.update': '修改房间',
-  'room.delete': '删除房间',
-  'key.reset': '重置推流码',
-  'broadcast.start': '开始直播',
-  'broadcast.end': '结束直播',
-  'stage.join': '主播上台',
-  'guest.accept': '同意上台',
-  'guest.mute': '静音嘉宾',
-  'guest.dismiss': '请嘉宾下台',
-  'message.delete': '删除消息',
-  'chat.mute': '禁言',
-  'chat.unmute': '解除禁言',
-  'user.create': '新建用户',
-  'user.update': '修改用户',
-  'user.ban': '封禁用户',
-  'user.unban': '解封用户',
-  'user.delete': '删除用户',
-  'user.change_password': '修改自己的密码',
-}
-
-const actionText = ({ action, detail }: Entry) =>
-  detail?.status === 'rejected' ? '拒绝上台' : (ACTIONS[action] ?? action)
-
-const detailText = ({ detail }: Entry) =>
-  [
-    detail?.user && `用户：${detail.user}`,
-    detail?.text && `消息：${detail.text}`,
-    detail?.role && `身份：${ROLE_LABELS[detail.role]}`,
-    detail?.is_password_reset && '重置了密码',
-    detail?.guest && `嘉宾：${detail.guest}`,
-    detail?.name && `名称：${detail.name}`,
-    detail?.mode && `模式：${MODE_LABELS[detail.mode]}`,
-  ]
-    .filter(Boolean)
-    .join('，') || '—'
 
 const COLUMNS: ShellColumn<Entry>[] = [
   {
@@ -85,7 +35,7 @@ const COLUMNS: ShellColumn<Entry>[] = [
     width: '11rem',
     cell: (e) => formatDate(e.at_ms),
   },
-  { key: 'actor', header: '操作人', width: '6rem', cell: (e) => e.actor },
+  { key: 'actor', header: '操作人', width: '6rem', cell: actorText },
   {
     key: 'action',
     header: '操作',
@@ -102,22 +52,68 @@ const COLUMNS: ShellColumn<Entry>[] = [
   {
     key: 'detail',
     header: '详情',
-    width: 'minmax(8rem,1fr)',
+    width: 'minmax(10rem,2fr)',
     cell: detailText,
   },
+  { key: 'ip', header: 'IP 地址', width: '9rem', cell: (e) => e.ip ?? '—' },
 ]
+
+const KIND_ITEMS = Object.entries(KINDS).map(([value, label]) => ({
+  value,
+  label,
+}))
 
 export function AuditPage() {
   const [page, setPage] = useState(1)
+  const [kind, setKind] = useState<Kind>('all')
+  const [search, setSearch] = useState('')
+  const [opened, setOpened] = useState<Entry>()
+  const [isOpen, setIsOpen] = useState(false)
+  const query = new URLSearchParams({ page: String(page) })
+  if (kind !== 'all') query.set('kind', kind)
+  if (search.trim()) query.set('search', search.trim())
+  const path = `/audit?${query}`
   const { data, error, refetch } = useQuery({
-    queryKey: ['audit', page],
-    queryFn: () => http<Page>('GET', `/audit?page=${page}`),
+    queryKey: ['audit', path],
+    queryFn: () => http<Page>('GET', path),
     placeholderData: keepPreviousData,
   })
   return (
     <>
       <PageHeader title="操作记录" />
       <PageBody fill>
+        <div className="flex gap-2 px-2 py-2">
+          <Input
+            type="search"
+            aria-label="搜索"
+            placeholder="搜索用户、房间或 IP"
+            className="max-w-64"
+            value={search}
+            onChange={(event) => {
+              setSearch(event.target.value)
+              setPage(1)
+            }}
+          />
+          <Select
+            items={KIND_ITEMS}
+            value={kind}
+            onValueChange={(value) => {
+              setKind(value as Kind)
+              setPage(1)
+            }}
+          >
+            <SelectTrigger aria-label="操作类型" className="w-32">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {KIND_ITEMS.map((item) => (
+                <SelectItem key={item.value} value={item.value}>
+                  {item.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
         {!data && error ? (
           <LoadError title="操作记录加载失败" error={error} onRetry={refetch} />
         ) : (
@@ -128,10 +124,14 @@ export function AuditPage() {
               rows={data?.items ?? []}
               loading={!data}
               getRowId={(entry) => String(entry.id)}
+              onOpen={(entry) => {
+                setOpened(entry)
+                setIsOpen(true)
+              }}
               empty={
                 <Notice
-                  title="还没有操作记录"
-                  description="登录、管理房间和直播时的操作会显示在这里。"
+                  title="没有操作记录"
+                  description="登录、管理房间和直播时的操作会显示在这里，保留 180 天。"
                 />
               }
             />
@@ -146,6 +146,13 @@ export function AuditPage() {
           </>
         )}
       </PageBody>
+      {opened && (
+        <EntrySheet
+          entry={opened}
+          isOpen={isOpen}
+          onClose={() => setIsOpen(false)}
+        />
+      )}
     </>
   )
 }

@@ -1,47 +1,129 @@
-import { screen } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, test } from 'vitest'
 import { open, ROOM, read, serve } from '@/test/app'
+import type { Entry } from './entry'
 
-const entry = (id: number, action: string, detail: object | null = null) => ({
+const entry = (id: number, action: string, more: Partial<Entry> = {}) => ({
   id,
   at_ms: 1766650000000,
   actor: 'admin',
+  actor_role: 'admin',
   action,
-  room: action === 'session.create' ? null : '晚间节目',
-  detail,
+  room_id: null,
+  room: null,
+  room_owner: null,
+  ip: '203.0.113.7',
+  user_agent: null,
+  request_id: null,
+  detail: null,
+  ...more,
 })
 
-test('lists what operators did, page by page', async () => {
+const page = (items: object[], total = items.length): [number, object] => [
+  200,
+  { items, total, page_size: 20 },
+]
+
+test('lists what happened, page by page', async () => {
   const requests = serve((request) => {
     if (request === 'GET /api/audit?page=1')
-      return [
-        200,
-        {
-          items: [
-            entry(24, 'guest.dismiss', { guest: '小红', status: 'rejected' }),
-            entry(23, 'guest.dismiss', { guest: '小刚', status: 'removed' }),
-            entry(22, 'room.update', { name: null, mode: 'cohost' }),
-          ],
-          total: 21,
-          page_size: 20,
-        },
-      ]
+      return page(
+        [
+          entry(28, 'stage.dismiss', {
+            detail: { guest: '小红', status: 'rejected' },
+          }),
+          entry(27, 'stage.dismiss', {
+            detail: { guest: '小刚', status: 'removed' },
+          }),
+          entry(26, 'room.update', {
+            detail: {
+              changes: {
+                name: ['viewer', '晚间节目'],
+                mode: ['standard', 'cohost'],
+              },
+            },
+          }),
+          entry(25, 'broadcast.end', {
+            actor: null,
+            ip: null,
+            detail: { reason: 'publisher_lost', duration_ms: 3_661_000 },
+          }),
+          entry(24, 'session.refuse', {
+            actor: null,
+            detail: { reason: 'wrong_password', user: 'admin' },
+          }),
+          entry(23, 'new.action'),
+        ],
+        26,
+      )
     if (request === 'GET /api/audit?page=2')
-      return [
-        200,
-        { items: [entry(1, 'session.create')], total: 21, page_size: 20 },
-      ]
+      return page([entry(1, 'session.create')], 26)
     return read(request, ROOM)
   })
   open('/audit')
   await screen.findByText('拒绝上台')
   expect(screen.getByText('请嘉宾下台')).toBeTruthy()
   expect(screen.getByText('嘉宾：小红')).toBeTruthy()
-  expect(screen.getByText('模式：连麦直播')).toBeTruthy()
+  expect(
+    screen.getByText('名称：viewer → 晚间节目，模式：单人直播 → 连麦直播'),
+  ).toBeTruthy()
+  expect(screen.getByText('系统')).toBeTruthy()
+  expect(screen.getByText('原因：中断后没有恢复，时长：1:01:01')).toBeTruthy()
+  expect(screen.getByText('未登录')).toBeTruthy()
+  expect(screen.getByText('原因：密码错误，用户：admin')).toBeTruthy()
+  expect(screen.getByText('new.action')).toBeTruthy()
   await userEvent.click(screen.getByRole('button', { name: '下一页' }))
   await screen.findByRole('cell', { name: '登录' })
   expect(requests).toContain('GET /api/audit?page=2')
+})
+
+test('filters start on the first page', async () => {
+  const requests = serve((request) =>
+    request.startsWith('GET /api/audit')
+      ? request.includes('kind=')
+        ? page([])
+        : page([entry(21, 'room.create')], 21)
+      : read(request, ROOM),
+  )
+  open('/audit')
+  await screen.findByText('新建房间')
+  await userEvent.click(screen.getByRole('button', { name: '下一页' }))
+  await userEvent.type(screen.getByLabelText('搜索'), ' 203.0 ')
+  await waitFor(() =>
+    expect(requests).toContain('GET /api/audit?page=1&search=203.0'),
+  )
+  await userEvent.click(screen.getByLabelText('操作类型'))
+  await userEvent.click(await screen.findByRole('option', { name: '登录' }))
+  await screen.findByText('没有操作记录')
+  expect(requests.at(-1)).toBe(
+    'GET /api/audit?page=1&kind=session&search=203.0',
+  )
+})
+
+test('a row opens every field of the entry', async () => {
+  serve((request) =>
+    request.startsWith('GET /api/audit')
+      ? page([
+          entry(7, 'room.reset_key', {
+            room_id: 'r1',
+            room: '晚间节目',
+            room_owner: 'ann',
+            user_agent: 'curl/8.17.0',
+            request_id: 'q1',
+          }),
+        ])
+      : read(request, ROOM),
+  )
+  open('/audit')
+  await userEvent.click(await screen.findByText('重置推流码'))
+  const sheet = within(await screen.findByRole('dialog'))
+  for (const text of ['admin（管理员）', 'ann', 'r1', '203.0.113.7', 'q1'])
+    expect(sheet.getByText(text)).toBeTruthy()
+  expect(sheet.getAllByText('curl/8.17.0')).toHaveLength(2)
+  expect(sheet.queryByText('详情')).toBeNull()
+  await userEvent.keyboard('{Escape}')
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 })
 
 test('an expired session leads back to the sign-in', async () => {

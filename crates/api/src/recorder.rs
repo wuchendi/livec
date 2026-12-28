@@ -63,11 +63,12 @@ impl Recorder {
                 tracing::warn!(%error, broadcast = %broadcast.id, "replay not prepared");
             }
         }
-        for broadcast in self.store.expired_recordings(self.keep_days).await? {
-            remove_directory(&self.ready(broadcast)).await?;
-            self.store.recording_deleted(broadcast).await?;
+        for recording in self.store.expired_recordings(self.keep_days).await? {
+            remove_directory(&self.ready(recording.id)).await?;
+            self.store.recording_deleted(&recording).await?;
         }
         self.store.delete_old_messages(self.keep_days).await?;
+        self.store.delete_old_audit_entries().await?;
         self.clean_raw().await
     }
 
@@ -101,7 +102,7 @@ impl Recorder {
             remove_directory(&work).await?;
             if broadcast.seconds_since_end > GIVE_UP_AFTER_SECONDS {
                 tracing::warn!(broadcast = %broadcast.id, "broadcast has no recording");
-                self.store.save_recording(broadcast.id, None).await?;
+                self.store.save_recording(broadcast, None).await?;
             }
             return Ok(());
         }
@@ -110,7 +111,7 @@ impl Recorder {
         fs::rename(&work, &target).await?;
 
         let seconds: f64 = playlists.iter().flatten().map(|s| s.seconds).sum();
-        self.store.save_recording(broadcast.id, Some(milliseconds(seconds))).await?;
+        self.store.save_recording(broadcast, Some(milliseconds(seconds))).await?;
         for path in converted {
             fs::remove_file(path).await?;
         }

@@ -6,6 +6,7 @@ setting() { sed -n "s/^$1=//p" .env; }
 for name in LIVEC_DATABASE_URL LIVEC_ADMIN_PASSWORD LIVEC_SEED_PASSWORD; do
   [ -n "$(setting $name)" ] || { echo "set $name in deploy/.env first"; exit 1; }
 done
+POSTGRES=$(bash image.sh postgres)
 COMPOSE=(docker compose -f compose.yml -f compose.dev.yml)
 
 # postgres://user:password@host:port/database?options; passed as variables because arguments are visible to others
@@ -16,7 +17,7 @@ PGPASSWORD=$(printf '%b' "${password//%/\\x}")
 export PGPASSWORD PGUSER=${login%%:*} PGHOST=${address%:*} PGPORT=${address##*:} PGDATABASE=${database%%\?*}
 sql() {
   docker run --rm -i --label ai-agent=true -e PGPASSWORD -e PGUSER -e PGHOST -e PGPORT -e PGDATABASE -e PGSSLMODE=require \
-    postgres:19.0-alpine psql -Xqtv ON_ERROR_STOP=1
+    "$POSTGRES" psql -Xqtv ON_ERROR_STOP=1
 }
 
 live=$(sql <<'SQL'
@@ -30,6 +31,7 @@ SQL
 )
 [ "$((live))" = 0 ] || { echo "somebody is live; end the broadcast first"; exit 1; }
 
+"${COMPOSE[@]}" build --quiet api >/dev/null
 "${COMPOSE[@]}" down --remove-orphans
 sql <<'SQL'
 set client_min_messages = warning;
@@ -39,7 +41,7 @@ do $$ declare name text; begin
   end loop;
 end $$;
 SQL
-docker run --rm --label ai-agent=true -v livec_recordings:/recordings postgres:19.0-alpine \
+docker run --rm --label ai-agent=true -v livec_recordings:/recordings "$POSTGRES" \
   sh -c 'find /recordings -mindepth 1 -delete && chown 10001:10001 /recordings'
 "${COMPOSE[@]}" up -d
 

@@ -79,7 +79,13 @@ export function WatchReplay({ roomId, recordingId }: Props) {
   )
 }
 
-function ReplayPlayer({ url, onFail }: { url: string; onFail: () => void }) {
+export function ReplayPlayer({
+  url,
+  onFail,
+}: {
+  url: string
+  onFail: () => void
+}) {
   const video = useRef<HTMLVideoElement>(null)
   // Every reading of the list signs a new address; changing it would restart playback
   const [firstUrl] = useState(url)
@@ -91,10 +97,18 @@ function ReplayPlayer({ url, onFail }: { url: string; onFail: () => void }) {
     const report = () => {
       if (!isClosed) fail.current()
     }
-    connections.hls(video.current!, firstUrl, report).then((opened) => {
-      if (isClosed) opened()
-      else close = opened
-    }, report)
+    async function start(element: HTMLVideoElement) {
+      // Development builds close the first player at once, and two must not share the element
+      await null
+      if (isClosed) return
+      const opened = await connections.hls(element, firstUrl, report)
+      if (isClosed) return opened()
+      close = opened
+      // The attribute `autoplay` waits forever when the picture starts later than the sound.
+      // Rejected when the browser blocks it; the viewer can press play
+      element.play().catch(() => {})
+    }
+    start(video.current!).catch(report)
     return () => {
       isClosed = true
       close?.()
@@ -107,7 +121,6 @@ function ReplayPlayer({ url, onFail }: { url: string; onFail: () => void }) {
         ref={video}
         className="size-full"
         controls
-        autoPlay
         playsInline
         aria-label="回放画面"
       />

@@ -21,11 +21,9 @@ pub async fn start(Host(user): Host, State(app): AppState, Path(id): Path<Uuid>)
 }
 
 pub async fn end(Host(user): Host, State(app): AppState, Path(id): Path<Uuid>) -> Result<StatusCode, ApiError> {
-    if !app.store.end_broadcast(id, user.id).await? {
-        return Err(ApiError::NO_BROADCAST);
-    }
+    let ended = app.store.end_broadcast(id, user.id).await?.ok_or(ApiError::NO_BROADCAST)?;
     app.wake.notify_one();
-    app.audit(&user, "broadcast.end", Subject::room(id)).await;
+    app.audit(&user, "broadcast.end", Subject::ended(&ended)).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -35,7 +33,7 @@ pub async fn new_stream_key(Host(user): Host, State(app): AppState, Path(id): Pa
     if !app.store.set_stream_key(id, &key).await? {
         return Err(ApiError::NO_ROOM);
     }
-    app.audit(&user, "key.reset", Subject::room(id)).await;
+    app.audit(&user, "room.reset_key", Subject::room(id)).await;
     Ok(whip_url(id, "key", &key))
 }
 

@@ -4,16 +4,26 @@ x-limited: &limited
   labels:
     ai-agent: "true"
 
+x-health: &health
+  interval: 10s
+  timeout: 3s
+  retries: 3
+  start_period: 60s
+  start_interval: 1s
+
 services:
   redis:
     <<: *limited
-    image: redis:8.12.2-alpine
+    image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
+    healthcheck:
+      <<: *health
+      test: ["CMD", "redis-cli", "ping"]
     mem_limit: 256m
     pids_limit: 64
 
   livekit:
     <<: *limited
-    image: livekit/livekit-server:v1.14.1
+    image: livekit/livekit-server:v1.14.1@sha256:d5156d09b1053fd51a11d4cb568031185813044ea6a93a19363705fa270b1b3c
     environment:
       LIVEKIT_KEYS: "${LIVEKIT_API_KEY:?}: ${LIVEKIT_API_SECRET:?}"
       LIVEKIT_CONFIG: |
@@ -27,24 +37,35 @@ services:
         webhook:
           api_key: ${LIVEKIT_API_KEY:?}
           urls: ["http://api:8081/hooks/livekit"]
+    healthcheck:
+      <<: *health
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:7880/"]
     mem_limit: 1g
     cpus: 4
     pids_limit: 256
-    depends_on: [redis]
+    depends_on:
+      redis:
+        condition: service_healthy
 
   # Runs one Chrome per stage
   egress:
     <<: *limited
-    image: livekit/egress:v1.16.0
+    image: livekit/egress:v1.16.0@sha256:3d8094b76705887c544ebbfa322524570e4a20a9aec1d44373c8d2147bee1985
     environment:
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?}
       LIVEKIT_WS_URL: ws://livekit:7880
       EGRESS_CONFIG_BODY: |
+        health_port: 9090
         redis:
           address: redis:6379
+    healthcheck:
+      <<: *health
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9090 && printf 'GET / HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ' 200 ' <&3"]
     shm_size: 1gb
     mem_limit: 6g
     cpus: 6
     pids_limit: 2048
-    depends_on: [livekit]
+    depends_on:
+      livekit:
+        condition: service_healthy

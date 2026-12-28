@@ -11,6 +11,7 @@ use livec_api::{
     recorder::Recorder,
     store::{Changed, PublishCredential, Store},
 };
+use serde_json::{Value, json};
 use sqlx::PgPool;
 use tempfile::TempDir;
 use uuid::Uuid;
@@ -73,6 +74,12 @@ impl Setup {
         self.dir.path().join(format!("ready/{}/{file}", self.broadcast))
     }
 
+    /// Audit entries about replays, oldest first.
+    async fn audited(&self) -> Vec<(String, Option<Value>)> {
+        let (entries, _) = self.recorder.store.audit_log(1, Some("replay"), None).await.unwrap();
+        entries.into_iter().rev().map(|entry| (entry.action, entry.detail)).collect()
+    }
+
     async fn age_everything(&self, days: i32) {
         sqlx::query("UPDATE broadcasts SET ended_at = ended_at - make_interval(days => $1)")
             .bind(days)
@@ -129,6 +136,7 @@ async fn gives_up_after_an_hour_without_files(pool: PgPool) {
     s.age_everything(1).await;
     s.recorder.round().await.unwrap();
     assert!(s.durations().is_empty());
+    assert_eq!(s.audited().await, [("replay.fail".into(), None)]);
 }
 
 #[sqlx::test]
@@ -146,6 +154,8 @@ async fn deletes_after_the_retention_period(pool: PgPool) {
     s.recorder.round().await.unwrap();
     assert!(!s.ready("").exists());
     assert!(s.durations().is_empty());
+    let entries = [("replay.ready", json!({ "duration_ms": 2500 })), ("replay.delete", json!({ "reason": "expired" }))];
+    assert_eq!(s.audited().await, entries.map(|(action, detail)| (action.into(), Some(detail))));
 }
 
 #[sqlx::test]
@@ -157,4 +167,5 @@ async fn deleting_a_room_deletes_its_files(pool: PgPool) {
     assert_eq!(s.recorder.store.delete_room(s.room).await.unwrap(), Changed::Yes);
     s.recorder.round().await.unwrap();
     assert!(!s.ready("").exists() && !unused.exists());
+    assert_eq!(s.audited().await[1], ("replay.delete".into(), Some(json!({ "reason": "room_deleted" }))));
 }

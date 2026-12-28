@@ -1,8 +1,9 @@
 //! The life of a broadcast and the credentials for publishing it.
 
+use serde_json::json;
 use uuid::Uuid;
 
-use super::{Result, Store};
+use super::{Result, Store, Subject};
 use crate::credential::hash;
 
 #[derive(Debug, sqlx::FromRow)]
@@ -16,6 +17,14 @@ pub struct ActiveBroadcast {
     pub publisher_settled: bool,
     /// A composite started long ago but does not publish.
     pub composite_silent: bool,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+pub struct Ended {
+    pub room_id: Uuid,
+    pub reason: String,
+    /// Time since it first went live.
+    pub duration_ms: Option<i64>,
 }
 
 pub enum PublishCredential<'a> {
@@ -41,18 +50,19 @@ impl Store {
     }
 
     /// Ends the active broadcast on behalf of a user; `forced` tells the owner that it was somebody else.
-    pub async fn end_broadcast(&self, room: Uuid, by: Uuid) -> Result<bool> {
-        let done = sqlx::query(
+    pub async fn end_broadcast(&self, room: Uuid, by: Uuid) -> Result<Option<Ended>> {
+        let ended = sqlx::query_as(
             "UPDATE broadcasts b SET status = 'ended', ended_at = now(), publisher_id = NULL,
                  end_reason = CASE WHEN r.owner_id IS DISTINCT FROM $2 THEN 'forced' ELSE 'stopped' END
-             FROM rooms r WHERE r.id = b.room_id AND r.id = $1 AND b.status <> 'ended'",
+             FROM rooms r WHERE r.id = b.room_id AND r.id = $1 AND b.status <> 'ended'
+             RETURNING b.room_id, b.end_reason AS reason, (extract(epoch FROM now() - b.live_at) * 1000)::bigint AS duration_ms",
         )
         .bind(room)
         .bind(by)
-        .execute(&self.pool)
+        .fetch_optional(&self.pool)
         .await?;
         self.after_change().await;
-        Ok(done.rows_affected() == 1)
+        Ok(ended)
     }
 
     /// Stores a single-use credential for the active broadcast; returns false when there is none.
@@ -72,69 +82,89 @@ impl Store {
 
     /// Records the publisher when the credential fits the active broadcast of the room.
     pub async fn accept_publisher(&self, room: Uuid, client: &str, credential: PublishCredential<'_>) -> Result<bool> {
-        let (sql, secret) = match credential {
+        let (source, sql, secret) = match credential {
             PublishCredential::StreamKey(key) => (
+                Some("software"),
                 "UPDATE broadcasts b SET publisher_id = $2, publisher_at = now() FROM rooms r
                  WHERE r.id = b.room_id AND r.id = $1 AND r.mode = 'standard' AND r.stream_key_hash = $3 AND b.status <> 'ended'",
                 key,
             ),
             PublishCredential::Whip(token) => (
+                Some("browser"),
                 "WITH used AS (DELETE FROM whip_credentials WHERE hash = $3 AND expires_at > now() RETURNING broadcast_id)
                  UPDATE broadcasts b SET publisher_id = $2, publisher_at = now() FROM used
                  WHERE b.id = used.broadcast_id AND b.room_id = $1 AND b.status <> 'ended'",
                 token,
             ),
+            // The service starts composites itself
             PublishCredential::Composite(key) => (
+                None,
                 "UPDATE broadcasts SET publisher_id = $2, publisher_at = now()
                  WHERE room_id = $1 AND composite_key_hash = $3 AND status <> 'ended'",
                 key,
             ),
         };
         let done = sqlx::query(sql).bind(room).bind(client).bind(hash(secret)).execute(&self.pool).await?;
-        Ok(done.rows_affected() == 1)
+        let is_accepted = done.rows_affected() == 1;
+        if let Some(source) = source.filter(|_| is_accepted) {
+            self.audit(None, "broadcast.connect", Subject::room(room).with(json!({ "source": source }))).await;
+        }
+        Ok(is_accepted)
     }
 
     pub async fn publisher_lost(&self, room: Uuid, client: &str) -> Result<bool> {
-        let done = sqlx::query(
-            "UPDATE broadcasts SET publisher_id = NULL,
-                 interrupted_at = CASE WHEN status = 'live' THEN now() ELSE interrupted_at END,
-                 status = CASE WHEN status = 'live' THEN 'interrupted' ELSE status END
-             WHERE room_id = $1 AND publisher_id = $2 AND status <> 'ended'",
+        let was_live: Option<bool> = sqlx::query_scalar(
+            "WITH old AS (
+                 SELECT id, status FROM broadcasts WHERE room_id = $1 AND publisher_id = $2 AND status <> 'ended' FOR UPDATE
+             )
+             UPDATE broadcasts b SET publisher_id = NULL,
+                 interrupted_at = CASE WHEN old.status = 'live' THEN now() ELSE b.interrupted_at END,
+                 status = CASE WHEN old.status = 'live' THEN 'interrupted' ELSE old.status END
+             FROM old WHERE b.id = old.id RETURNING old.status = 'live'",
         )
         .bind(room)
         .bind(client)
-        .execute(&self.pool)
+        .fetch_optional(&self.pool)
         .await?;
-        self.changed_one(done.rows_affected()).await
+        if was_live.is_some() {
+            self.after_change().await;
+        }
+        if was_live == Some(true) {
+            self.audit(None, "broadcast.interrupt", Subject::room(room)).await;
+        }
+        Ok(was_live.is_some())
     }
 
     pub async fn picture_seen(&self, broadcast: Uuid, client: &str) -> Result<bool> {
-        let done = sqlx::query(
-            "UPDATE broadcasts SET status = 'live', live_at = coalesce(live_at, now()), interrupted_at = NULL
-             WHERE id = $1 AND publisher_id = $2 AND status IN ('ready', 'interrupted')",
+        let first: Option<(Uuid, bool)> = sqlx::query_as(
+            "WITH old AS (
+                 SELECT id, live_at FROM broadcasts
+                 WHERE id = $1 AND publisher_id = $2 AND status IN ('ready', 'interrupted') FOR UPDATE
+             )
+             UPDATE broadcasts b SET status = 'live', live_at = coalesce(old.live_at, now()), interrupted_at = NULL
+             FROM old WHERE b.id = old.id RETURNING b.room_id, old.live_at IS NULL",
         )
         .bind(broadcast)
         .bind(client)
-        .execute(&self.pool)
+        .fetch_optional(&self.pool)
         .await?;
-        self.changed_one(done.rows_affected()).await
+        let Some((room, is_first)) = first else { return Ok(false) };
+        self.after_change().await;
+        self.audit(None, if is_first { "broadcast.live" } else { "broadcast.resume" }, Subject::room(room)).await;
+        Ok(true)
     }
 
     pub async fn host_lost(&self, broadcast: Uuid) -> Result<bool> {
-        let done =
-            sqlx::query("UPDATE broadcasts SET status = 'interrupted', interrupted_at = now() WHERE id = $1 AND status = 'live'")
-                .bind(broadcast)
-                .execute(&self.pool)
-                .await?;
-        self.changed_one(done.rows_affected()).await
-    }
-
-    /// Late and repeated events change nothing and need no refresh.
-    async fn changed_one(&self, rows: u64) -> Result<bool> {
-        if rows == 1 {
-            self.after_change().await;
-        }
-        Ok(rows == 1)
+        let room: Option<Uuid> = sqlx::query_scalar(
+            "UPDATE broadcasts SET status = 'interrupted', interrupted_at = now() WHERE id = $1 AND status = 'live' RETURNING room_id",
+        )
+        .bind(broadcast)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(room) = room else { return Ok(false) };
+        self.after_change().await;
+        self.audit(None, "broadcast.interrupt", Subject::room(room)).await;
+        Ok(true)
     }
 
     pub async fn active(&self) -> Result<Vec<ActiveBroadcast>> {
@@ -160,23 +190,26 @@ impl Store {
         Ok(())
     }
 
-    /// Ends broadcasts that waited too long and gives their rooms. A composite may still publish while the streamer is
+    /// Ends broadcasts that waited too long. A composite may still publish while the streamer is
     /// away.
-    pub async fn end_expired(&self, with_cohost: bool) -> Result<Vec<Uuid>> {
-        let ended: Vec<Uuid> = sqlx::query_scalar(
+    pub async fn end_expired(&self, with_cohost: bool) -> Result<Vec<Ended>> {
+        let ended: Vec<Ended> = sqlx::query_as(
             "UPDATE broadcasts b SET status = 'ended', ended_at = now(), publisher_id = NULL,
                  end_reason = CASE WHEN b.status = 'ready' THEN 'never_started' ELSE 'publisher_lost' END
              FROM rooms r WHERE r.id = b.room_id
                  AND CASE r.mode WHEN 'cohost' THEN $1 ELSE b.publisher_id IS NULL END AND (
                      (b.status = 'interrupted' AND b.interrupted_at < now() - interval '30 seconds')
                      OR (b.status = 'ready' AND b.created_at < now() - interval '30 minutes'))
-             RETURNING b.room_id",
+             RETURNING b.room_id, b.end_reason AS reason, (extract(epoch FROM now() - b.live_at) * 1000)::bigint AS duration_ms",
         )
         .bind(with_cohost)
         .fetch_all(&self.pool)
         .await?;
         if !ended.is_empty() {
             self.after_change().await;
+        }
+        for broadcast in &ended {
+            self.audit(None, "broadcast.end", Subject::ended(broadcast)).await;
         }
         Ok(ended)
     }

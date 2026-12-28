@@ -42,8 +42,11 @@ impl<K: Eq + Hash> RateLimiter<K> {
         is_allowed
     }
 
-    pub fn forget(&self, key: &K) {
-        self.events.lock().unwrap_or_else(PoisonError::into_inner).remove(key);
+    /// Uncounts the latest event.
+    pub fn take_back(&self, key: &K) {
+        if let Some(times) = self.events.lock().unwrap_or_else(PoisonError::into_inner).get_mut(key) {
+            times.pop_back();
+        }
     }
 }
 
@@ -83,8 +86,9 @@ mod tests {
         // Refused events do not extend the wait
         assert!(limiter.allow_at("a", at(10)));
         assert!(!limiter.allow_at("a", at(14)));
-        limiter.forget(&"a");
+        limiter.take_back(&"a");
         assert!(limiter.allow_at("a", at(14)));
+        assert!(!limiter.allow_at("a", at(14)));
     }
 
     #[test]

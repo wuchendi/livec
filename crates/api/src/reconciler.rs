@@ -13,7 +13,7 @@ use crate::{
     credential::random_secret,
     media::{Delivery, LiveStream, MediaError},
     stage::{HOST, Stage, StageState},
-    store::{ActiveBroadcast, Store},
+    store::{ActiveBroadcast, Ended, Store},
 };
 
 const INTERVAL: Duration = Duration::from_secs(5);
@@ -204,8 +204,8 @@ impl<D: Delivery, S: Stage> Reconciler<D, S> {
 
         self.disconnect_unknown_streams(active, &streams).await?;
         let ended = self.store.end_expired(stages.is_some()).await?;
-        for room in ended {
-            tracing::info!(%room, "broadcast ended after waiting for its publisher");
+        for Ended { room_id, reason, .. } in ended {
+            tracing::info!(room = %room_id, reason, "broadcast ended after waiting for its publisher");
         }
         Ok(connecting)
     }

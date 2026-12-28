@@ -268,7 +268,7 @@ async fn a_room_has_one_active_broadcast(pool: PgPool) {
     let s = Setup::new(pool).await;
     let (a, b) = tokio::join!(s.store.create_broadcast(s.room), s.store.create_broadcast(s.room));
     assert!(a.unwrap().is_none() && b.unwrap().is_none());
-    assert!(s.store.end_broadcast(s.room, s.owner).await.unwrap());
+    assert_eq!(s.store.end_broadcast(s.room, s.owner).await.unwrap().unwrap().reason, "stopped");
     let (a, b) = tokio::join!(s.store.create_broadcast(s.room), s.store.create_broadcast(s.room));
     assert_ne!(a.unwrap().is_some(), b.unwrap().is_some());
 }
@@ -393,8 +393,13 @@ async fn send(app: &Arc<App>, method: &str, path: &str, token: &str, body: Value
 
 /// Tries to sign in; gives the cookie value or the error code.
 async fn sign_in(app: &Arc<App>, username: &str, password: &str) -> Result<String, Value> {
+    sign_in_from(app, "192.0.2.1", username, password).await
+}
+
+async fn sign_in_from(app: &Arc<App>, ip: &str, username: &str, password: &str) -> Result<String, Value> {
     let body = json!({ "username": username, "password": password }).to_string();
-    let request = request("POST", "/api/session", "").body(Body::from(body)).unwrap();
+    let request = request("POST", "/api/session", "").header("x-real-ip", ip).header("user-agent", "Browser");
+    let request = request.body(Body::from(body)).unwrap();
     let response = public_router(app.clone()).oneshot(request).await.unwrap();
     if let Some(cookie) = response.headers().get("set-cookie") {
         let (session, attributes) = cookie.to_str().unwrap().split_once("; ").unwrap();
@@ -403,6 +408,16 @@ async fn sign_in(app: &Arc<App>, username: &str, password: &str) -> Result<Strin
     }
     let bytes = to_bytes(response.into_body(), 1000).await.unwrap();
     Err(serde_json::from_slice::<Value>(&bytes).unwrap()["error"].take())
+}
+
+/// The given fields of all audit entries, oldest first.
+async fn audit(store: &Store, fields: &[&str]) -> Vec<Value> {
+    let (entries, _) = store.audit_log(1, None, None).await.unwrap();
+    let entries = entries.iter().rev().map(|entry| {
+        let entry = serde_json::to_value(entry).unwrap();
+        fields.iter().map(|field| entry[field].clone()).collect()
+    });
+    entries.collect()
 }
 
 /// Adds a user with the password `password`, signed in with the username as token.
@@ -493,26 +508,86 @@ async fn operators_sign_in_and_their_actions_are_recorded(pool: PgPool) {
         assert_eq!(call("GET", path, token, json!({})).await.0, StatusCode::OK, "{path}");
     }
     assert_eq!(call("POST", &seat, "", json!({})).await.0, StatusCode::UNAUTHORIZED);
+    call("PATCH", &room_path, token, json!({ "name": "b" })).await;
+    assert_eq!(call("DELETE", &format!("{room_path}/broadcast"), token, json!({})).await.0, StatusCode::NO_CONTENT);
+
+    let refused = |detail| json!([null, "session.refuse", null, detail]);
+    let entries = audit(&app.store, &["actor", "action", "room", "detail"]).await;
+    let expected = json!([
+        refused(json!({ "reason": "wrong_password", "user": "admin" })),
+        refused(json!({ "reason": "unknown_user" })),
+        ["admin", "session.create", null, null],
+        ["admin", "room.create", "a", { "name": "a", "mode": "cohost" }],
+        ["admin", "room.update", "b", { "changes": { "name": ["a", "b"] } }],
+        ["admin", "broadcast.start", "b", null],
+        ["g", "stage.request", "b", null],
+        ["admin", "stage.accept", "b", { "guest": "g", "status": "accepted" }],
+        ["admin", "stage.dismiss", "b", { "guest": "g", "status": "removed" }],
+        ["admin", "broadcast.end", "b", { "reason": "stopped", "duration_ms": null }],
+    ]);
+    assert_eq!(json!(entries), expected, "a change to the same name is not a change");
+
     let (_, log) = call("GET", "/api/audit?page=1", token, json!({})).await;
-    let entries: Vec<_> =
-        log["items"].as_array().unwrap().iter().rev().map(|e| json!([e["action"], e["room"], e["detail"]])).collect();
-    assert_eq!(
-        json!(entries),
-        json!([
-            ["session.create", null, null],
-            ["room.create", "a", { "name": "a", "mode": "cohost" }],
-            ["room.update", "b", { "name": "b", "mode": null }],
-            ["broadcast.start", "b", null],
-            ["guest.accept", "b", { "guest": "g", "status": "accepted" }],
-            ["guest.dismiss", "b", { "guest": "g", "status": "removed" }],
-        ])
-    );
-    assert_eq!((&log["total"], &log["page_size"]), (&json!(6), &json!(20)));
-    assert_eq!(log["items"][0]["actor"], "admin");
+    assert_eq!((&log["total"], &log["page_size"]), (&json!(10), &json!(20)));
+    let end = &log["items"][0];
+    assert_eq!((&end["actor_role"], &end["room_id"], &end["room_owner"]), (&json!("admin"), &json!(id), &json!("admin")));
+    let start = &log["items"][7];
+    assert_eq!((&start["action"], &start["ip"]), (&json!("session.create"), &json!("192.0.2.1")));
+    assert_eq!(start["user_agent"], "Browser");
+    assert!(start["request_id"].is_string());
     assert_eq!(call("GET", "/api/audit?page=2", token, json!({})).await.1["items"], json!([]));
+    for (query, total) in
+        [("kind=stage", 3), ("search=G", 3), ("search=192.0.2", 3), ("kind=stage&search=ADMIN", 3), ("search=%25", 0)]
+    {
+        assert_eq!(call("GET", &format!("/api/audit?{query}"), token, json!({})).await.1["total"], total, "{query}");
+    }
 
     assert_eq!(call("DELETE", "/api/session", token, json!({})).await.0, StatusCode::NO_CONTENT);
     assert_eq!(call("GET", "/api/audit", token, json!({})).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(audit(&app.store, &["actor", "action"]).await.last(), Some(&json!(["admin", "session.delete"])));
+
+    app.store.delete_old_audit_entries().await.unwrap();
+    assert_eq!(audit(&app.store, &[]).await.len(), 11);
+    sqlx::query("UPDATE audit_log SET created_at = now() - interval '181 days' WHERE actor IS NULL")
+        .execute(&app.store.pool)
+        .await
+        .unwrap();
+    app.store.delete_old_audit_entries().await.unwrap();
+    assert_eq!(audit(&app.store, &[]).await.len(), 9);
+}
+
+#[sqlx::test]
+async fn the_service_records_what_happens_by_itself(pool: PgPool) {
+    let mut s = Setup::live(pool).await;
+    s.store.publisher_lost(s.room, "c1").await.unwrap();
+    s.store.publisher_lost(s.room, "c1").await.unwrap();
+    s.store.issue_whip(s.room, "token").await.unwrap();
+    assert!(s.store.accept_publisher(s.room, "c2", PublishCredential::Whip("token")).await.unwrap());
+    assert!(s.store.picture_seen(s.broadcast, "c2").await.unwrap());
+    s.store.publisher_lost(s.room, "c2").await.unwrap();
+    sqlx::query("UPDATE broadcasts SET interrupted_at = now() - interval '1 minute', live_at = now() - interval '1 hour'")
+        .execute(&s.store.pool)
+        .await
+        .unwrap();
+    s.media.show(&[]);
+    s.reconciler.round().await.unwrap();
+
+    let entries = audit(&s.store, &["actor", "action", "room", "ip", "detail"]).await;
+    let by_itself = |action: &str, detail: Value| json!([null, action, "room", null, detail]);
+    let (end, before) = entries.split_last().unwrap();
+    assert_eq!(
+        before,
+        [
+            by_itself("broadcast.connect", json!({ "source": "software" })),
+            by_itself("broadcast.live", json!(null)),
+            by_itself("broadcast.interrupt", json!(null)),
+            by_itself("broadcast.connect", json!({ "source": "browser" })),
+            by_itself("broadcast.resume", json!(null)),
+            by_itself("broadcast.interrupt", json!(null)),
+        ]
+    );
+    assert_eq!((&end[1], &end[4]["reason"]), (&json!("broadcast.end"), &json!("publisher_lost")));
+    assert!(end[4]["duration_ms"].as_i64().unwrap() >= 3_600_000);
 }
 
 #[sqlx::test]
@@ -592,7 +667,7 @@ impl Setup {
     /// Adds a user who asks for a seat.
     async fn request(&self, name: &str) -> Uuid {
         let user = self.store.create_user(name, "password", Role::Viewer).await.unwrap().unwrap();
-        assert!(self.store.request_seat(self.broadcast, user).await.unwrap());
+        assert_eq!(self.store.request_seat(self.broadcast, user).await.unwrap(), Some(true));
         self.store.seat(self.broadcast, user).await.unwrap().unwrap().id
     }
 
@@ -725,6 +800,8 @@ async fn absent_guest_frees_the_seat(pool: PgPool) {
     s.wait(20).await;
     s.reconciler.round().await.unwrap();
     assert_eq!(s.seat(guest).await, "left");
+    let left = json!([null, "stage.leave", "room", { "guest": "guest", "status": "left" }]);
+    assert_eq!(audit(&s.store, &["actor", "action", "room", "detail"]).await.last(), Some(&left));
 }
 
 #[sqlx::test]
@@ -885,27 +962,46 @@ async fn admins_manage_users(pool: PgPool) {
     let (_, log) = send(&app, "GET", "/api/audit", "adm", json!({})).await;
     let actions: Vec<_> = log["items"].as_array().unwrap().iter().filter_map(|e| e["action"].as_str()).collect();
     assert_eq!(
-        actions[..7],
-        ["room.update", "user.delete", "session.create", "user.update", "user.change_password", "session.create", "user.update"]
+        actions[..9],
+        [
+            "room.update",
+            "user.delete",
+            "session.create",
+            "user.update",
+            "session.refuse",
+            "user.change_password",
+            "user.refuse_password",
+            "session.create",
+            "user.update"
+        ]
     );
+    assert_eq!(log["items"][8]["detail"]["changes"], json!({ "role": ["streamer", "viewer"] }));
+    assert_eq!(log["items"][6]["actor"], "ann");
     assert!(!log.to_string().contains("long password"));
 }
 
 #[sqlx::test]
-async fn wrong_passwords_block_a_username_for_a_while(pool: PgPool) {
+async fn wrong_passwords_pause_an_address_for_a_while(pool: PgPool) {
     let app = app(pool).await;
     add_user(&app, "ann", Role::Viewer).await;
-    for _ in 0..9 {
-        assert_eq!(sign_in(&app, "ann", "no").await, Err(json!("wrong_login")));
+    let (attacker, neighbor) = ("2001:db8:1:2::1", "2001:db8:1:2:ffff::9");
+    for number in 0..19 {
+        assert_eq!(sign_in_from(&app, attacker, &format!("user{number}"), "no").await, Err(json!("wrong_login")));
     }
-    // Success starts the count again
-    assert!(sign_in(&app, "ann", "password").await.is_ok());
-    for _ in 0..10 {
-        assert_eq!(sign_in(&app, "Ann ", "no").await, Err(json!("wrong_login")));
+    // An own account does not give new attempts
+    assert!(sign_in_from(&app, attacker, "ann", "password").await.is_ok());
+    assert_eq!(sign_in_from(&app, neighbor, "ann", "no").await, Err(json!("wrong_login")));
+    for ip in [attacker, neighbor, attacker] {
+        assert_eq!(sign_in_from(&app, ip, "ann", "password").await, Err(json!("too_many_passwords")));
     }
-    assert_eq!(sign_in(&app, "ann", "password").await, Err(json!("too_many_passwords")));
-    assert_eq!(sign_in(&app, "bob", "password").await, Err(json!("wrong_login")));
+    // Nobody else is locked out
+    for ip in ["2001:db8:1:3::1", "192.0.2.7"] {
+        assert!(sign_in_from(&app, ip, "ann", "password").await.is_ok());
+    }
     assert_eq!(send(&app, "GET", "/api/me", "ann", json!({})).await.0, StatusCode::OK);
+
+    let (_, paused) = app.store.audit_log(1, Some("session"), None).await.unwrap();
+    assert_eq!(paused, 20 + 3 + 1, "a pause has one entry");
 }
 
 /// Follows a chat and gives one event per call.

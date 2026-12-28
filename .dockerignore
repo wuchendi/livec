@@ -1,0 +1,6 @@
+# Only what the image of the service is built from
+*
+!Cargo.toml
+!Cargo.lock
+!crates
+crates/*/tests

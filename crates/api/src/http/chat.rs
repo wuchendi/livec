@@ -84,7 +84,7 @@ pub async fn delete_message(
     let deleted = app.store.delete_message(room, id).await?;
     let (username, text) = deleted.ok_or(ApiError::conflict("message_gone"))?;
     app.chat.send(room, &ChatEvent::Delete { id });
-    app.audit(&host, "message.delete", Subject::room(room).with(json!({ "user": username, "text": text }))).await;
+    app.audit(&host, "chat.delete_message", Subject::room(room).with(json!({ "user": username, "text": text }))).await;
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -1,6 +1,6 @@
 # livec - Task List
 
-> Updated: 2026-12-25
+> Updated: 2026-12-28
 
 ## Usage
 
@@ -47,3 +47,4 @@ Each task is a single line linking to its detail file. All detailed information 
 - [x] [**20261225-1320-security-hardening Harden sign-in, playback and deployment**](20261225-1320-security-hardening.md) `P1`
 - [x] [**20261225-1326-cleanup-and-scaling Remove duplication and leftovers, and serve 500 viewers**](20261225-1326-cleanup-and-scaling.md) `P1`
 - [x] [**20261228-0216-browser-publishing Make publishing from the browser work for real shows**](20261228-0216-browser-publishing.md) `P1`
+- [x] [**20261228-0322-audit-and-operations Record more in the audit log, limit sign-in by address, and build for production**](20261228-0322-audit-and-operations.md) `P1`

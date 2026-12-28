@@ -139,7 +139,7 @@ The RTMP key is reusable because OBS reconnects to the same address.
 |---|---|---|
 | ADM-1 | Stop any live broadcast | Must |
 | ADM-2 | Mute or ban a user; a ban also ends the user's broadcast and stage access | Must |
-| ADM-3 | Keep an audit log of administrative actions | Must |
+| ADM-3 | Keep an audit log for 180 days: who did what, from where, and what changed; also sign-ins and what the service did by itself | Must |
 
 ## 6. Non-functional requirements
 

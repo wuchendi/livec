@@ -6,7 +6,10 @@ use sqlx::PgConnection;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
-use crate::{credential::hash, store::Store};
+use crate::{
+    credential::hash,
+    store::{Ended, Store},
+};
 
 pub const SESSION_DAYS: i32 = 7;
 
@@ -109,23 +112,27 @@ struct Credentials {
 pub enum SignIn {
     Accepted(User),
     Banned,
+    /// Wrong password.
     Wrong,
+    /// No such username.
+    Unknown,
 }
 
 /// Ends the broadcasts in the user's rooms and takes the user off every stage.
-async fn expel(tx: &mut PgConnection, user: Uuid) -> Result<()> {
-    sqlx::query(
+async fn expel(tx: &mut PgConnection, user: Uuid) -> Result<Vec<Ended>> {
+    let ended = sqlx::query_as(
         "UPDATE broadcasts b SET status = 'ended', ended_at = now(), end_reason = 'forced', publisher_id = NULL
-         FROM rooms r WHERE r.id = b.room_id AND r.owner_id = $1 AND b.status <> 'ended'",
+         FROM rooms r WHERE r.id = b.room_id AND r.owner_id = $1 AND b.status <> 'ended'
+         RETURNING b.room_id, b.end_reason AS reason, (extract(epoch FROM now() - b.live_at) * 1000)::bigint AS duration_ms",
     )
     .bind(user)
-    .execute(&mut *tx)
+    .fetch_all(&mut *tx)
     .await?;
     sqlx::query("UPDATE stage_members SET status = 'removed' WHERE user_id = $1 AND status IN ('requested', 'accepted')")
         .bind(user)
         .execute(tx)
         .await?;
-    Ok(())
+    Ok(ended)
 }
 
 impl Store {
@@ -156,16 +163,17 @@ impl Store {
         Ok(users.fetch_all(&self.pool).await?)
     }
 
-    /// Changes what is given and tells the username. A new password ends the user's sessions.
-    pub async fn update_user(&self, id: Uuid, role: Option<Role>, password: Option<&str>) -> Result<Option<String>> {
+    /// Changes what is given and tells the username and the previous role. A new password ends the user's sessions.
+    pub async fn update_user(&self, id: Uuid, role: Option<Role>, password: Option<&str>) -> Result<Option<(String, Role)>> {
         let password_hash = match password {
             Some(password) => Some(hash_password(password).await?),
             None => None,
         };
         let mut tx = self.pool.begin().await?;
-        let username = sqlx::query_scalar(
-            "UPDATE users SET role = COALESCE($2, role), password_hash = COALESCE($3, password_hash)
-             WHERE id = $1 RETURNING username",
+        let changed = sqlx::query_as(
+            "WITH old AS (SELECT id, role FROM users WHERE id = $1 FOR UPDATE)
+             UPDATE users u SET role = COALESCE($2, u.role), password_hash = COALESCE($3, u.password_hash)
+             FROM old WHERE u.id = old.id RETURNING u.username, old.role",
         )
         .bind(id)
         .bind(role)
@@ -177,33 +185,33 @@ impl Store {
         }
         tx.commit().await?;
         self.forget_users();
-        Ok(username)
+        Ok(changed)
     }
 
-    /// Deletes a user with all sessions, ends what the user is doing, and tells the username.
-    pub async fn delete_user(&self, id: Uuid) -> Result<Option<String>> {
+    /// Deletes a user with all sessions, ends what the user is doing, and tells the username and the ended broadcasts.
+    pub async fn delete_user(&self, id: Uuid) -> Result<Option<(String, Vec<Ended>)>> {
         let mut tx = self.pool.begin().await?;
-        expel(&mut tx, id).await?;
+        let ended = expel(&mut tx, id).await?;
         let username = sqlx::query_scalar("DELETE FROM users WHERE id = $1 RETURNING username");
-        let username = username.bind(id).fetch_optional(&mut *tx).await?;
+        let username: Option<String> = username.bind(id).fetch_optional(&mut *tx).await?;
         tx.commit().await?;
         self.forget_users();
         self.after_change().await;
-        Ok(username)
+        Ok(username.map(|username| (username, ended)))
     }
 
-    /// Keeps a user out, ends what the user is doing, and tells the username.
-    pub async fn ban_user(&self, id: Uuid) -> Result<Option<String>> {
+    /// Keeps a user out, ends what the user is doing, and tells the username and the ended broadcasts.
+    pub async fn ban_user(&self, id: Uuid) -> Result<Option<(String, Vec<Ended>)>> {
         let mut tx = self.pool.begin().await?;
         let username =
             sqlx::query_scalar("UPDATE users SET banned_at = COALESCE(banned_at, now()) WHERE id = $1 RETURNING username");
-        let username = username.bind(id).fetch_optional(&mut *tx).await?;
+        let username: Option<String> = username.bind(id).fetch_optional(&mut *tx).await?;
         sqlx::query("DELETE FROM sessions WHERE user_id = $1").bind(id).execute(&mut *tx).await?;
-        expel(&mut tx, id).await?;
+        let ended = expel(&mut tx, id).await?;
         tx.commit().await?;
         self.forget_users();
         self.after_change().await;
-        Ok(username)
+        Ok(username.map(|username| (username, ended)))
     }
 
     /// Lets a banned user in again and tells the username.
@@ -222,7 +230,7 @@ impl Store {
         let Some(found) = found else {
             // Takes as long as a real check, so the time does not tell which usernames exist
             hash_password(password).await?;
-            return Ok(SignIn::Wrong);
+            return Ok(SignIn::Unknown);
         };
         Ok(match is_password(password, found.password_hash).await? {
             false => SignIn::Wrong,

@@ -10,6 +10,7 @@ mod rooms;
 mod stage;
 
 use std::{
+    net::IpAddr,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -30,6 +31,7 @@ use uuid::Uuid;
 use crate::{
     accounts::User,
     chat::Chat,
+    client::Client,
     credential::{PlaybackSigner, hash},
     limits::{ConnectionLimiter, RateLimiter},
     stage::LiveKit,
@@ -40,6 +42,7 @@ pub use internal::internal_router;
 
 const REQUEST_SECONDS: u64 = 10;
 const MAX_BODY: usize = 64 * 1024;
+const SIGN_IN_WINDOW: Duration = Duration::from_secs(300);
 
 pub struct Config {
     pub playback_secret: String,
@@ -62,8 +65,10 @@ pub struct App {
     chat_limit: ConnectionLimiter<Uuid>,
     /// Messages by user.
     message_limit: RateLimiter<Uuid>,
-    /// Wrong passwords by username.
-    sign_in_limit: RateLimiter<String>,
+    /// Wrong passwords by network. Not by username, because then anybody could lock out an admin.
+    sign_in_limit: RateLimiter<Option<IpAddr>>,
+    /// Audit entries about networks that reached the limit.
+    sign_in_notice: RateLimiter<Option<IpAddr>>,
 }
 
 impl App {
@@ -79,17 +84,14 @@ impl App {
             chat: Chat::default(),
             chat_limit: ConnectionLimiter::new(5),
             message_limit: RateLimiter::new(5, Duration::from_secs(10)),
-            sign_in_limit: RateLimiter::new(10, Duration::from_secs(300)),
+            sign_in_limit: RateLimiter::new(20, SIGN_IN_WINDOW),
+            sign_in_notice: RateLimiter::new(1, SIGN_IN_WINDOW),
         }
     }
 
-    /// Records what a user did. The change already happened, so a failure here is only logged.
+    /// Records what a user did.
     async fn audit(&self, user: &User, action: &str, subject: Subject) {
-        let actor = &user.username;
-        tracing::info!(actor, action, room = subject.room.map(tracing::field::display), "audit");
-        if let Err(error) = self.store.add_audit_entry(actor, action, subject).await {
-            tracing::error!(%error, action, "audit entry not saved");
-        }
+        self.store.audit(Some(user), action, subject).await;
     }
 }
 
@@ -136,18 +138,19 @@ async fn limit_time(request: Request, next: Next) -> Response {
 /// Writes one line per request. Successful reads are mostly polls and only show at debug level.
 async fn log_request(request: Request, next: Next) -> Response {
     let (method, path, start) = (request.method().clone(), request.uri().path().to_owned(), Instant::now());
+    let client = Client::of(request.headers());
+    let ip = client.ip.map(tracing::field::display);
     // The span adds the id to every line that the request causes
-    let span = tracing::error_span!("request", id = %Uuid::new_v4());
-    async move {
+    let span = tracing::error_span!("request", id = client.request_id.map(tracing::field::display));
+    let answer = async move {
         let response = next.run(request).await;
         let (status, ms) = (response.status(), start.elapsed().as_millis().try_into().unwrap_or(u64::MAX));
         if method == Method::GET && status.is_success() {
-            tracing::debug!(%method, path, status = status.as_u16(), ms, "request");
+            tracing::debug!(%method, path, status = status.as_u16(), ms, ip, "request");
         } else {
-            tracing::info!(%method, path, status = status.as_u16(), ms, "request");
+            tracing::info!(%method, path, status = status.as_u16(), ms, ip, "request");
         }
         response
-    }
-    .instrument(span)
-    .await
+    };
+    client.scope(answer.instrument(span)).await
 }

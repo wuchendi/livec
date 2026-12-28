@@ -3,6 +3,9 @@
 	auto_https off
 	# Cuts off clients that send slowly to hold connections. No limit for answers, because live streams and chats stay open
 	servers {
+		# Whoever ends HTTPS runs in a private network and tells the address of the client
+		trusted_proxies static private_ranges
+		trusted_proxies_strict
 		timeouts {
 			read_header 10s
 			read_body 30s
@@ -41,7 +44,9 @@
 	}
 
 	handle /api/* {
-		reverse_proxy api:8080
+		reverse_proxy api:8080 {
+			header_up X-Real-IP {client_ip}
+		}
 	}
 
 	# Live HLS and replays: /<kind>/<id>/<expiry>/<signature>/<file>. The service checks every file

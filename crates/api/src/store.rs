@@ -21,8 +21,8 @@ use uuid::Uuid;
 use crate::accounts::User;
 
 pub use audit::{AUDIT_PAGE, AuditEntry, Subject};
-pub use broadcasts::{ActiveBroadcast, PublishCredential};
-pub use recordings::{Recording, UnrecordedBroadcast};
+pub use broadcasts::{ActiveBroadcast, Ended, PublishCredential};
+pub use recordings::{ExpiredRecording, Recording, UnrecordedBroadcast};
 pub use rooms::{Changed, Room};
 pub use stage::{Accepted, Member};
 

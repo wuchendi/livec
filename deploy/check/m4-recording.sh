@@ -26,7 +26,7 @@ playlist=$(curl_in "http://front:8080$URL")
 [ "$(grep -c DISCONTINUITY <<<"$playlist")" = 2 ] && pass "three parts are one replay" || fail "playlist: $playlist"
 for part in 0 1 2; do
   file=$(grep -m1 "^$part-" <<<"$playlist")
-  "${RUN[@]}" --rm --network "${P}_default" --entrypoint /usr/local/srs/objs/ffmpeg/bin/ffmpeg ossrs/srs:v7.0-r0 \
+  "${RUN[@]}" --rm --network "${P}_default" --entrypoint /usr/local/srs/objs/ffmpeg/bin/ffmpeg "$SRS_IMAGE" \
     -v error -i "http://front:8080${URL%index.m3u8}$file" -f null - || fail "part $part does not decode"
 done
 pass "every part decodes"

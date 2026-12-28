@@ -4,7 +4,7 @@ source "$(dirname "$0")/lib.sh"
 rm -f "$OUT/show-crash" "$OUT/show-api"
 start livec-show compose.cohost.yml -- srs front livekit egress
 # Browsers allow cameras and the session cookie only over HTTPS
-"${RUN[@]}" -d --network "${P}_default" --name "$P-site" --network-alias site caddy:2.11.9-alpine \
+"${RUN[@]}" -d --network "${P}_default" --name "$P-site" --network-alias site "$(bash image.sh caddy)" \
   caddy reverse-proxy --internal-certs --from https://site --to front:8080 >/dev/null
 export SITE=https://site
 start_chrome "$P-chrome" --network "${P}_default"
