@@ -1436,6 +1436,12 @@ async fn a_room_has_a_description(pool: PgPool) {
     assert_eq!(read().await, "");
 }
 
+async fn metrics(app: &Arc<App>) -> String {
+    let request = Request::get("/metrics").body(Body::empty()).unwrap();
+    let response = internal_router(app.clone()).oneshot(request).await.unwrap();
+    String::from_utf8(to_bytes(response.into_body(), 100_000).await.unwrap().to_vec()).unwrap()
+}
+
 #[sqlx::test]
 async fn people_and_playback_are_counted(pool: PgPool) {
     let app = app(pool).await;
@@ -1462,9 +1468,7 @@ async fn people_and_playback_are_counted(pool: PgPool) {
     assert_eq!(report("vic", 1000, json!(700)).await, StatusCode::NO_CONTENT);
     assert_eq!(report("vic", 1000, json!(null)).await, StatusCode::NO_CONTENT);
 
-    let request = Request::get("/metrics").body(Body::empty()).unwrap();
-    let response = internal_router(app.clone()).oneshot(request).await.unwrap();
-    let text = String::from_utf8(to_bytes(response.into_body(), 100_000).await.unwrap().to_vec()).unwrap();
+    let text = metrics(&app).await;
     for line in [
         "livec_people_online 1",
         "livec_broadcasts{status=\"ready\"} 1",
@@ -1883,4 +1887,67 @@ async fn asking_for_a_seat_twice_at_once_makes_one_request(pool: PgPool) {
     let (first, second, ()) = tokio::join!(ask(), ask(), release);
     assert_eq!([first.0, second.0], [StatusCode::NO_CONTENT; 2]);
     assert_eq!(audit(&app.store, &["actor", "action"]).await, [json!(["vic", "stage.request"])]);
+}
+
+#[sqlx::test]
+async fn concurrent_changes_are_seen_by_their_callers(pool: PgPool) {
+    let app = app(pool).await;
+    let ann = add_user(&app, "ann", Role::Streamer).await;
+    let changes = (0..20).map(async |number| {
+        let room = app.store.create_room(ann, "room", Mode::Standard, "", None).await.unwrap();
+        let path = format!("/api/rooms/{room}");
+        for round in 0..5 {
+            let name = format!("{number}-{round}");
+            assert_eq!(send(&app, "PATCH", &path, "ann", json!({ "name": name })).await.0, StatusCode::NO_CONTENT);
+            assert_eq!(send(&app, "GET", &path, "ann", json!({})).await.1["room"]["name"], name);
+        }
+        assert_eq!(send(&app, "DELETE", &path, "ann", json!({})).await.0, StatusCode::NO_CONTENT);
+        assert_eq!(send(&app, "GET", &path, "ann", json!({})).await.0, StatusCode::NOT_FOUND);
+    });
+    futures_util::future::join_all(changes).await;
+}
+
+#[sqlx::test]
+async fn replays_are_listed_without_reading_the_rooms_again(pool: PgPool) {
+    let app = app(pool).await;
+    let ann = add_user(&app, "ann", Role::Streamer).await;
+    let store = &app.store;
+    let room = store.create_room(ann, "room", Mode::Standard, "", None).await.unwrap();
+    store.set_stream_key(room, "key", None).await.unwrap();
+    // One replay each: deleted, failed, ready, in preparation, and one in another room
+    let mut ids = vec![];
+    for _ in 0..4 {
+        let id = store.create_broadcast(room, None).await.unwrap().unwrap();
+        assert!(store.accept_publisher(room, "c", KEY).await.unwrap());
+        assert!(store.picture_seen(id, "c").await.unwrap());
+        store.end_broadcast(room, &by(ann)).await.unwrap();
+        ids.push(id);
+    }
+    let (other, _) = add_live(store, ann, Mode::Cohost).await;
+    store.end_broadcast(other, &by(ann)).await.unwrap();
+    for (seconds, id) in (1..).zip(&ids) {
+        let query = sqlx::query("UPDATE broadcasts SET live_at = to_timestamp($2) WHERE id = $1");
+        query.bind(id).bind(f64::from(seconds)).execute(&store.pool).await.unwrap();
+    }
+
+    let count =
+        async || metrics(&app).await.lines().find(|line| line.starts_with("livec_refresh_seconds_count")).map(String::from);
+    let before = count().await;
+    assert!(before.is_some());
+    let unrecorded = store.unrecorded_broadcasts().await.unwrap();
+    for (id, duration) in ids.iter().zip([Some(1000), None, Some(3000)]) {
+        store.save_recording(unrecorded.iter().find(|b| b.id == *id).unwrap(), duration).await.unwrap();
+    }
+    store.recording_deleted(&ExpiredRecording { id: ids[0], room_id: room, is_room_deleted: false }).await.unwrap();
+    assert_eq!(count().await, before);
+
+    let (status, mut replays) = send(&app, "GET", &format!("/api/rooms/{room}/recordings"), "ann", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    let url = replays[1]["url"].take();
+    assert!(url.as_str().unwrap().contains(&ids[2].to_string()), "{url}");
+    let expected = json!([
+        { "id": ids[3], "started_ms": 4000, "duration_ms": null, "url": null },
+        { "id": ids[2], "started_ms": 3000, "duration_ms": 3000, "url": null },
+    ]);
+    assert_eq!(replays, expected);
 }

@@ -26,28 +26,24 @@ pub struct ExpiredRecording {
 #[derive(Clone, Debug, sqlx::FromRow)]
 pub struct Recording {
     pub id: Uuid,
-    pub room_id: Uuid,
     pub started_ms: i64,
     /// Missing while the replay is being prepared.
     pub duration_ms: Option<i64>,
 }
 
 impl Store {
-    pub(super) async fn load_recordings(&self) -> Result<Vec<Recording>> {
+    /// Lists replays of a room, latest first, including those being prepared.
+    pub async fn recordings(&self, room: Uuid) -> Result<Vec<Recording>> {
         sqlx::query_as(
-            "SELECT b.id, b.room_id, (extract(epoch FROM b.live_at) * 1000)::bigint AS started_ms, c.duration_ms
+            "SELECT b.id, (extract(epoch FROM b.live_at) * 1000)::bigint AS started_ms, c.duration_ms
              FROM broadcasts b JOIN rooms r ON r.id = b.room_id LEFT JOIN recordings c ON c.broadcast_id = b.id
-             WHERE b.status = 'ended' AND b.live_at IS NOT NULL AND r.deleted_at IS NULL
+             WHERE b.room_id = $1 AND b.status = 'ended' AND b.live_at IS NOT NULL AND r.deleted_at IS NULL
                  AND (c.broadcast_id IS NULL OR (c.duration_ms IS NOT NULL AND c.deleted_at IS NULL))
              ORDER BY b.live_at DESC",
         )
+        .bind(room)
         .fetch_all(&self.pool)
         .await
-    }
-
-    /// Lists replays of a room, latest first, including those being prepared.
-    pub fn recordings(&self, room: Uuid) -> Vec<Recording> {
-        self.memory().recordings.get(&room).cloned().unwrap_or_default()
     }
 
     pub async fn unrecorded_broadcasts(&self) -> Result<Vec<UnrecordedBroadcast>> {
@@ -77,9 +73,7 @@ impl Store {
             Some(duration) => record(&mut tx, None, "replay.ready", room.with(json!({ "duration_ms": duration }))).await?,
             None => record(&mut tx, None, "replay.fail", room).await?,
         }
-        tx.commit().await?;
-        self.after_change().await;
-        Ok(())
+        tx.commit().await
     }
 
     /// Lists recordings whose files must go: the room was deleted or the retention period is over.
@@ -104,9 +98,7 @@ impl Store {
             let reason = if recording.is_room_deleted { "room_deleted" } else { "expired" };
             record(&mut tx, None, "replay.delete", Subject::room(recording.room_id).with(json!({ "reason": reason }))).await?;
         }
-        tx.commit().await?;
-        self.after_change().await;
-        Ok(())
+        tx.commit().await
     }
 
     /// Returns those of the given rooms that were deleted.
