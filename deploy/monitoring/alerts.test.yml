@@ -86,7 +86,6 @@ tests:
         exp_alerts:
           - exp_labels: { severity: critical, job: api }
             exp_annotations: { summary: The api completed its last reconcile round 3m 0s ago }
-      # A round that prepares a long replay
       - { eval_time: 34m, alertname: RecorderStopped, exp_alerts: [] }
       - eval_time: 45m
         alertname: RecorderStopped

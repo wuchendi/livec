@@ -22,7 +22,6 @@ groups:
         labels: { severity: critical }
         annotations: { summary: "The {{ $labels.job }} completed its last reconcile round {{ $value | humanizeDuration }} ago" }
 
-      # A round lasts as long as preparing a replay takes
       - alert: RecorderStopped
         expr: time() - max_over_time(livec_recorder_success_timestamp_seconds[1d]) > 30 * 60
         for: 5m
