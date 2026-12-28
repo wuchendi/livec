@@ -5,8 +5,8 @@ use serde_json::json;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use super::{Result, Store, Subject};
-use crate::credential::hash;
+use super::{Result, Store, Subject, record, record_by};
+use crate::{accounts::User, credential::hash};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, sqlx::Type)]
 #[serde(rename_all = "snake_case")]
@@ -74,7 +74,8 @@ pub(crate) async fn end_broadcasts(tx: &mut PgConnection, ids: &[Uuid], reason: 
 
 impl Store {
     /// Returns `None` when the room does not exist, or it or another room of its owner has an active broadcast.
-    pub async fn create_broadcast(&self, room: Uuid) -> Result<Option<Uuid>> {
+    pub async fn create_broadcast(&self, room: Uuid, by: Option<&User>) -> Result<Option<Uuid>> {
+        let mut tx = self.pool.begin().await?;
         // The row lock waits for a concurrent change of the room
         let created = sqlx::query_scalar(
             "INSERT INTO broadcasts (id, room_id, owner_id) SELECT $1, id, owner_id FROM rooms WHERE id = $2 AND deleted_at IS NULL FOR SHARE
@@ -82,14 +83,18 @@ impl Store {
         )
         .bind(Uuid::new_v4())
         .bind(room)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await?;
+        if created.is_some() {
+            record_by(&mut tx, by, "broadcast.start", Subject::room(room)).await?;
+        }
+        tx.commit().await?;
         self.after_change().await;
         Ok(created)
     }
 
     /// Ends the active broadcast on behalf of a user; `forced` tells the owner that it was somebody else.
-    pub async fn end_broadcast(&self, room: Uuid, by: Uuid) -> Result<Option<Ended>> {
+    pub async fn end_broadcast(&self, room: Uuid, by: &User) -> Result<Option<Ended>> {
         let mut tx = self.pool.begin().await?;
         let active: Option<(Uuid, Option<Uuid>)> = sqlx::query_as(
             "SELECT b.id, r.owner_id FROM broadcasts b JOIN rooms r ON r.id = b.room_id
@@ -100,11 +105,14 @@ impl Store {
         .await?;
         let ended = match active {
             Some((id, owner)) => {
-                let reason = if owner == Some(by) { EndReason::Stopped } else { EndReason::Forced };
+                let reason = if owner == Some(by.id) { EndReason::Stopped } else { EndReason::Forced };
                 end_broadcasts(&mut tx, &[id], reason).await?
             }
             None => vec![],
         };
+        for broadcast in &ended {
+            record(&mut tx, Some(by), "broadcast.end", Subject::ended(broadcast)).await?;
+        }
         tx.commit().await?;
         self.after_change().await;
         self.mark_ends(&ended).await;
@@ -157,15 +165,18 @@ impl Store {
                 key,
             ),
         };
-        let done = sqlx::query(sql).bind(room).bind(client).bind(hash(secret)).execute(&self.pool).await?;
+        let mut tx = self.pool.begin().await?;
+        let done = sqlx::query(sql).bind(room).bind(client).bind(hash(secret)).execute(&mut *tx).await?;
         let is_accepted = done.rows_affected() == 1;
         if let Some(source) = source.filter(|_| is_accepted) {
-            self.audit(None, "broadcast.connect", Subject::room(room).with(json!({ "source": source }))).await;
+            record(&mut tx, None, "broadcast.connect", Subject::room(room).with(json!({ "source": source }))).await?;
         }
+        tx.commit().await?;
         Ok(is_accepted)
     }
 
     pub async fn publisher_lost(&self, room: Uuid, client: &str) -> Result<bool> {
+        let mut tx = self.pool.begin().await?;
         let was_live: Option<bool> = sqlx::query_scalar(
             "WITH old AS (
                  SELECT id, status FROM broadcasts WHERE room_id = $1 AND publisher_id = $2 AND status <> 'ended' FOR UPDATE
@@ -177,18 +188,20 @@ impl Store {
         )
         .bind(room)
         .bind(client)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await?;
+        if was_live == Some(true) {
+            record(&mut tx, None, "broadcast.interrupt", Subject::room(room)).await?;
+        }
+        tx.commit().await?;
         if was_live.is_some() {
             self.after_change().await;
-        }
-        if was_live == Some(true) {
-            self.audit(None, "broadcast.interrupt", Subject::room(room)).await;
         }
         Ok(was_live.is_some())
     }
 
     pub async fn picture_seen(&self, broadcast: Uuid, client: &str) -> Result<bool> {
+        let mut tx = self.pool.begin().await?;
         let first: Option<(Uuid, bool)> = sqlx::query_as(
             "WITH old AS (
                  SELECT id, live_at FROM broadcasts
@@ -199,27 +212,30 @@ impl Store {
         )
         .bind(broadcast)
         .bind(client)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await?;
         let Some((room, is_first)) = first else { return Ok(false) };
+        record(&mut tx, None, if is_first { "broadcast.live" } else { "broadcast.resume" }, Subject::room(room)).await?;
+        tx.commit().await?;
         self.after_change().await;
         if is_first {
             self.mark_chat(room, "live").await;
         }
-        self.audit(None, if is_first { "broadcast.live" } else { "broadcast.resume" }, Subject::room(room)).await;
         Ok(true)
     }
 
     pub async fn host_lost(&self, broadcast: Uuid) -> Result<bool> {
+        let mut tx = self.pool.begin().await?;
         let room: Option<Uuid> = sqlx::query_scalar(
             "UPDATE broadcasts SET status = 'interrupted', interrupted_at = now() WHERE id = $1 AND status = 'live' RETURNING room_id",
         )
         .bind(broadcast)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await?;
         let Some(room) = room else { return Ok(false) };
+        record(&mut tx, None, "broadcast.interrupt", Subject::room(room)).await?;
+        tx.commit().await?;
         self.after_change().await;
-        self.audit(None, "broadcast.interrupt", Subject::room(room)).await;
         Ok(true)
     }
 
@@ -269,12 +285,12 @@ impl Store {
             let ids: Vec<Uuid> = group.into_iter().map(|(id, _)| id).collect();
             ended.extend(end_broadcasts(&mut tx, &ids, reason).await?);
         }
+        for broadcast in &ended {
+            record(&mut tx, None, "broadcast.end", Subject::ended(broadcast)).await?;
+        }
         tx.commit().await?;
         self.after_change().await;
         self.mark_ends(&ended).await;
-        for broadcast in &ended {
-            self.audit(None, "broadcast.end", Subject::ended(broadcast)).await;
-        }
         Ok(ended)
     }
 

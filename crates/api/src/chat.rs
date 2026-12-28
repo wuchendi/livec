@@ -3,10 +3,14 @@
 use std::sync::Arc;
 
 use serde::Serialize;
+use serde_json::json;
 use tokio::sync::broadcast::{Receiver, Sender};
 use uuid::Uuid;
 
-use crate::{accounts::User, store::Store};
+use crate::{
+    accounts::User,
+    store::{Store, Subject, record_by},
+};
 
 type Result<T> = std::result::Result<T, sqlx::Error>;
 
@@ -126,17 +130,24 @@ impl Store {
         Ok(messages)
     }
 
-    /// Deletes a message of the room, or only of `author` when given, and tells who wrote what.
-    pub async fn delete_message(&self, room: Uuid, id: i64, author: Option<Uuid>) -> Result<Option<(String, String)>> {
-        sqlx::query_as(
+    /// Deletes a message of the room, or only of `author` when given.
+    pub async fn delete_message(&self, room: Uuid, id: i64, author: Option<Uuid>, by: Option<&User>) -> Result<bool> {
+        let mut tx = self.pool.begin().await?;
+        let deleted: Option<(String, String)> = sqlx::query_as(
             "DELETE FROM messages WHERE id = $2 AND room_id = $1 AND kind = 'message' AND ($3 IS NULL OR user_id = $3)
              RETURNING username, text",
         )
         .bind(room)
         .bind(id)
         .bind(author)
-        .fetch_optional(&self.pool)
-        .await
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some((username, text)) = &deleted {
+            let detail = json!({ "user": username, "text": text });
+            record_by(&mut tx, by, "chat.delete_message", Subject::room(room).with(detail)).await?;
+        }
+        tx.commit().await?;
+        Ok(deleted.is_some())
     }
 
     pub async fn delete_old_messages(&self, keep_days: u16) -> Result<()> {
@@ -147,29 +158,41 @@ impl Store {
         Ok(())
     }
 
-    /// Stops a user from writing in the room and tells the username.
-    pub async fn mute_user(&self, room: Uuid, user: Uuid) -> Result<Option<String>> {
-        sqlx::query_scalar(
+    /// Stops a user from writing in the room. Returns false when there is no such user.
+    pub async fn mute_user(&self, room: Uuid, user: Uuid, by: Option<&User>) -> Result<bool> {
+        let mut tx = self.pool.begin().await?;
+        let username: Option<String> = sqlx::query_scalar(
             "WITH target AS (SELECT id, username FROM users WHERE id = $2 AND EXISTS (SELECT 1 FROM rooms WHERE id = $1)),
              added AS (INSERT INTO mutes (room_id, user_id) SELECT $1, id FROM target ON CONFLICT DO NOTHING)
              SELECT username FROM target",
         )
         .bind(room)
         .bind(user)
-        .fetch_optional(&self.pool)
-        .await
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(username) = &username {
+            record_by(&mut tx, by, "chat.mute", Subject::room(room).with(json!({ "user": username }))).await?;
+        }
+        tx.commit().await?;
+        Ok(username.is_some())
     }
 
-    /// Lets a muted user write again and tells the username.
-    pub async fn unmute_user(&self, room: Uuid, user: Uuid) -> Result<Option<String>> {
-        sqlx::query_scalar(
+    /// Lets a muted user write again. Returns false when the user is not muted.
+    pub async fn unmute_user(&self, room: Uuid, user: Uuid, by: Option<&User>) -> Result<bool> {
+        let mut tx = self.pool.begin().await?;
+        let username: Option<String> = sqlx::query_scalar(
             "DELETE FROM mutes m USING users u WHERE m.room_id = $1 AND m.user_id = $2 AND u.id = m.user_id
              RETURNING u.username",
         )
         .bind(room)
         .bind(user)
-        .fetch_optional(&self.pool)
-        .await
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(username) = &username {
+            record_by(&mut tx, by, "chat.unmute", Subject::room(room).with(json!({ "user": username }))).await?;
+        }
+        tx.commit().await?;
+        Ok(username.is_some())
     }
 
     pub async fn muted_users(&self, room: Uuid) -> Result<Vec<MutedUser>> {

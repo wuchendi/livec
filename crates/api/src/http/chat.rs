@@ -10,7 +10,6 @@ use axum::{
 };
 use futures_util::{Stream, StreamExt, stream};
 use serde::Deserialize;
-use serde_json::json;
 use tokio::time::{Instant, timeout_at};
 use uuid::Uuid;
 
@@ -18,7 +17,6 @@ use super::{AppState, auth::Host, error::ApiError};
 use crate::{
     accounts::User,
     chat::{ChatEvent, MutedUser, Posted},
-    store::Subject,
 };
 
 /// Clients reconnect afterwards, which checks their session again.
@@ -91,10 +89,10 @@ pub async fn delete_message(
 ) -> Result<StatusCode, ApiError> {
     let is_host = user.can_manage(app.store.room(room).ok_or(ApiError::NO_ROOM)?.owner_id);
     let author = (!is_host).then_some(user.id);
-    let deleted = app.store.delete_message(room, id, author).await?;
-    let (username, text) = deleted.ok_or(ApiError::conflict("message_gone"))?;
+    if !app.store.delete_message(room, id, author, Some(&user)).await? {
+        return Err(ApiError::conflict("message_gone"));
+    }
     app.store.chat().send(room, &ChatEvent::Delete { id });
-    app.audit(&user, "chat.delete_message", Subject::room(room).with(json!({ "user": username, "text": text }))).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -107,9 +105,7 @@ pub async fn mute(
     State(app): AppState,
     Path((room, user)): Path<(Uuid, Uuid)>,
 ) -> Result<StatusCode, ApiError> {
-    let username = app.store.mute_user(room, user).await?.ok_or(ApiError::NO_USER)?;
-    app.audit(&host, "chat.mute", Subject::room(room).with(json!({ "user": username }))).await;
-    Ok(StatusCode::NO_CONTENT)
+    if app.store.mute_user(room, user, Some(&host)).await? { Ok(StatusCode::NO_CONTENT) } else { Err(ApiError::NO_USER) }
 }
 
 pub async fn unmute(
@@ -117,7 +113,5 @@ pub async fn unmute(
     State(app): AppState,
     Path((room, user)): Path<(Uuid, Uuid)>,
 ) -> Result<StatusCode, ApiError> {
-    let username = app.store.unmute_user(room, user).await?.ok_or(ApiError::NO_USER)?;
-    app.audit(&host, "chat.unmute", Subject::room(room).with(json!({ "user": username }))).await;
-    Ok(StatusCode::NO_CONTENT)
+    if app.store.unmute_user(room, user, Some(&host)).await? { Ok(StatusCode::NO_CONTENT) } else { Err(ApiError::NO_USER) }
 }

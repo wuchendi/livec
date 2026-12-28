@@ -2,7 +2,8 @@
 
 use uuid::Uuid;
 
-use super::{Result, Store, Subject};
+use super::{Result, Store, Subject, record, record_by};
+use crate::accounts::User;
 
 /// Guests next to the streamer.
 const GUEST_SEATS: i64 = 3;
@@ -23,22 +24,33 @@ pub enum Accepted {
 
 impl Store {
     /// Tells whether the request is new, because asking again changes nothing. Gives nothing when too many are waiting.
-    pub async fn request_seat(&self, broadcast: Uuid, user: Uuid) -> Result<Option<bool>> {
-        let (is_new, is_known): (bool, bool) = sqlx::query_as(
-            "WITH added AS (
-                 INSERT INTO stage_members (id, broadcast_id, user_id) SELECT $1, $2, $3
-                 WHERE (SELECT count(*) FROM stage_members WHERE broadcast_id = $2 AND status = 'requested') < 50
-                 ON CONFLICT DO NOTHING RETURNING id
-             )
-             SELECT EXISTS (SELECT 1 FROM added), EXISTS (
-                 SELECT 1 FROM stage_members WHERE broadcast_id = $2 AND user_id = $3 AND status IN ('requested', 'accepted'))",
+    pub async fn request_seat(&self, broadcast: Uuid, user: Uuid, by: Option<&User>) -> Result<Option<bool>> {
+        let mut tx = self.pool.begin().await?;
+        let room: Option<Uuid> = sqlx::query_scalar(
+            "INSERT INTO stage_members (id, broadcast_id, user_id) SELECT $1, $2, $3
+             WHERE (SELECT count(*) FROM stage_members WHERE broadcast_id = $2 AND status = 'requested') < 50
+             ON CONFLICT DO NOTHING RETURNING (SELECT room_id FROM broadcasts WHERE id = $2)",
         )
         .bind(Uuid::new_v4())
         .bind(broadcast)
         .bind(user)
-        .fetch_one(&self.pool)
+        .fetch_optional(&mut *tx)
         .await?;
-        Ok((is_new || is_known).then_some(is_new))
+        if let Some(room) = room {
+            record_by(&mut tx, by, "stage.request", Subject::room(room)).await?;
+            tx.commit().await?;
+            return Ok(Some(true));
+        }
+        // A statement of its own also sees a request that the one above waited for
+        let is_known: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                 SELECT 1 FROM stage_members WHERE broadcast_id = $1 AND user_id = $2 AND status IN ('requested', 'accepted'))",
+        )
+        .bind(broadcast)
+        .bind(user)
+        .fetch_one(&mut *tx)
+        .await?;
+        Ok(is_known.then_some(false))
     }
 
     /// The latest request of a user.
@@ -64,7 +76,7 @@ impl Store {
         .await
     }
 
-    pub async fn accept_member(&self, broadcast: Uuid, member: Uuid) -> Result<Accepted> {
+    pub async fn accept_member(&self, broadcast: Uuid, member: Uuid, by: Option<&User>) -> Result<Accepted> {
         let mut tx = self.pool.begin().await?;
         // Locking the broadcast makes concurrent decisions wait for each other
         sqlx::query("SELECT 1 FROM broadcasts WHERE id = $1 FOR UPDATE").bind(broadcast).execute(&mut *tx).await?;
@@ -83,37 +95,54 @@ impl Store {
         .bind(broadcast)
         .execute(&mut *tx)
         .await?;
+        if done.rows_affected() == 0 {
+            return Ok(Accepted::NoSuchRequest);
+        }
+        record_by(&mut tx, by, "stage.accept", Subject::guest(member)).await?;
         tx.commit().await?;
-        Ok(if done.rows_affected() == 1 { Accepted::Yes } else { Accepted::NoSuchRequest })
+        Ok(Accepted::Yes)
     }
 
     /// Rejects a waiting request or takes a guest off the stage.
-    pub async fn dismiss_member(&self, broadcast: Uuid, member: Uuid) -> Result<bool> {
+    pub async fn dismiss_member(&self, broadcast: Uuid, member: Uuid, by: Option<&User>) -> Result<bool> {
+        let mut tx = self.pool.begin().await?;
         let done = sqlx::query(
             "UPDATE stage_members SET status = CASE WHEN status = 'requested' THEN 'rejected' ELSE 'removed' END
              WHERE id = $1 AND broadcast_id = $2 AND status IN ('requested', 'accepted')",
         )
         .bind(member)
         .bind(broadcast)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
-        Ok(done.rows_affected() == 1)
+        let is_dismissed = done.rows_affected() == 1;
+        if is_dismissed {
+            record_by(&mut tx, by, "stage.dismiss", Subject::guest(member)).await?;
+        }
+        tx.commit().await?;
+        Ok(is_dismissed)
     }
 
-    /// Gives the request or seat that the user had.
-    pub async fn leave_stage(&self, broadcast: Uuid, user: Uuid) -> Result<Option<Uuid>> {
-        sqlx::query_scalar(
+    /// Tells whether the user had a request or seat.
+    pub async fn leave_stage(&self, broadcast: Uuid, user: Uuid, by: Option<&User>) -> Result<bool> {
+        let mut tx = self.pool.begin().await?;
+        let member: Option<Uuid> = sqlx::query_scalar(
             "UPDATE stage_members SET status = 'left'
              WHERE broadcast_id = $1 AND user_id = $2 AND status IN ('requested', 'accepted') RETURNING id",
         )
         .bind(broadcast)
         .bind(user)
-        .fetch_optional(&self.pool)
-        .await
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(member) = member {
+            record_by(&mut tx, by, "stage.leave", Subject::guest(member)).await?;
+        }
+        tx.commit().await?;
+        Ok(member.is_some())
     }
 
     /// Records who is on the given stages and returns everyone who holds a seat there. Guests absent for 60 s lose theirs.
     pub async fn update_seats(&self, broadcasts: &[Uuid], present: &[Uuid], restart_absence: bool) -> Result<Vec<Uuid>> {
+        let mut tx = self.pool.begin().await?;
         let checked: Vec<(Uuid, bool)> = sqlx::query_as(
             "UPDATE stage_members SET
                  status = CASE WHEN $3 OR id = ANY ($2) OR seen_at > now() - interval '60 seconds' THEN 'accepted' ELSE 'left' END,
@@ -123,11 +152,12 @@ impl Store {
         .bind(broadcasts)
         .bind(present)
         .bind(restart_absence)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *tx)
         .await?;
         for (absent, _) in checked.iter().filter(|(_, is_seated)| !is_seated) {
-            self.audit(None, "stage.leave", Subject::guest(*absent)).await;
+            record(&mut tx, None, "stage.leave", Subject::guest(*absent)).await?;
         }
+        tx.commit().await?;
         Ok(checked.into_iter().filter(|(_, is_seated)| *is_seated).map(|(id, _)| id).collect())
     }
 }
