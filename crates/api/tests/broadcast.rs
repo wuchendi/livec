@@ -1442,6 +1442,45 @@ async fn metrics(app: &Arc<App>) -> String {
     String::from_utf8(to_bytes(response.into_body(), 100_000).await.unwrap().to_vec()).unwrap()
 }
 
+/// Gives the value of a measurement without labels.
+fn measured(text: &str, name: &str) -> Option<u64> {
+    text.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(' ')?.parse().ok())
+}
+
+#[sqlx::test]
+async fn background_work_is_measured_from_the_start(pool: PgPool) {
+    let before = unix_now();
+    let text = metrics(&app(pool).await).await;
+    for name in ["livec_reconcile_success_timestamp_seconds", "livec_recorder_success_timestamp_seconds"] {
+        assert!(measured(&text, name).is_some_and(|time| (before..=unix_now()).contains(&time)), "{name} in\n{text}");
+    }
+    assert_eq!(measured(&text, "livec_replay_failures_total"), Some(0), "{text}");
+    for name in ["livec_replays_waiting", "livec_recordings_free_bytes"] {
+        assert!(!text.lines().any(|line| line.starts_with(name)), "{name} in\n{text}");
+    }
+}
+
+#[sqlx::test]
+async fn only_complete_reconcile_rounds_are_measured(pool: PgPool) {
+    let mut s = Setup::live(pool).await;
+    let measured = s.store.background.reconciled.clone();
+    measured.set(1);
+    s.media.fail();
+    assert!(s.reconciler.round().await.is_err());
+    assert_eq!(measured.get(), 1, "without SRS");
+
+    s.media.show(&[(s.room, "c", true)]);
+    s.stage.fail();
+    let before = unix_now();
+    s.reconciler.round().await.unwrap();
+    assert!(measured.get() >= before, "without LiveKit");
+
+    measured.set(1);
+    sqlx::query("ALTER TABLE rooms RENAME TO hidden").execute(&s.store.pool).await.unwrap();
+    assert!(s.reconciler.round().await.is_err());
+    assert_eq!(measured.get(), 1, "without the database");
+}
+
 #[sqlx::test]
 async fn people_and_playback_are_counted(pool: PgPool) {
     let app = app(pool).await;
@@ -1793,8 +1832,8 @@ async fn the_service_changes_nothing_without_an_entry(pool: PgPool) {
             ("host", is_done(store.host_lost(left).await)),
             ("expired", is_done(store.end_expired(true).await.map(|ended| ended.len() == 1))),
             ("absent", is_done(store.update_seats(&[stage], &[], false).await.map(|seated| seated.is_empty()))),
-            ("replay", is_done(store.save_recording(good, Some(1000)).await.map(|()| true))),
-            ("no replay", is_done(store.save_recording(bad, None).await.map(|()| true))),
+            ("replay", is_done(store.save_recording(good, Some(1000), 0).await.map(|()| true))),
+            ("no replay", is_done(store.save_recording(bad, None, 0).await.map(|()| true))),
         ]
     };
 
@@ -1936,7 +1975,7 @@ async fn replays_are_listed_without_reading_the_rooms_again(pool: PgPool) {
     assert!(before.is_some());
     let unrecorded = store.unrecorded_broadcasts().await.unwrap();
     for (id, duration) in ids.iter().zip([Some(1000), None, Some(3000)]) {
-        store.save_recording(unrecorded.iter().find(|b| b.id == *id).unwrap(), duration).await.unwrap();
+        store.save_recording(unrecorded.iter().find(|b| b.id == *id).unwrap(), duration, 0).await.unwrap();
     }
     store.recording_deleted(&ExpiredRecording { id: ids[0], room_id: room, is_room_deleted: false }).await.unwrap();
     assert_eq!(count().await, before);
@@ -2014,7 +2053,7 @@ async fn every_change_of_the_replays_is_seen(pool: PgPool) {
     let unrecorded = store.unrecorded_broadcasts().await.unwrap();
     for (room, duration, expected) in [(rooms[0], Some(1000), vec![Some(1000)]), (rooms[1], None, vec![])] {
         let broadcast = unrecorded.iter().find(|b| b.room_id == room).unwrap();
-        store.save_recording(broadcast, duration).await.unwrap();
+        store.save_recording(broadcast, duration, 0).await.unwrap();
         assert_eq!(durations(room).await, expected);
         store.recording_deleted(&ExpiredRecording { id: broadcast.id, room_id: room, is_room_deleted: false }).await.unwrap();
         assert_eq!(durations(room).await, []);
@@ -2043,6 +2082,6 @@ async fn a_failed_commit_may_have_changed_the_replays(pool: PgPool) {
         sqlx::query(query).execute(&store.pool).await.unwrap();
     }
     hide_replays(&store.pool).await;
-    assert!(store.save_recording(&unrecorded[0], Some(1000)).await.is_err());
+    assert!(store.save_recording(&unrecorded[0], Some(1000), 0).await.is_err());
     assert_eq!(replays(&app, room).await.1, json!([]));
 }

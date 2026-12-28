@@ -92,7 +92,7 @@ pub struct App {
 impl App {
     pub fn new(store: Store, stage: LiveKit, config: Config) -> Self {
         Self {
-            metrics: Metrics::new(store.refresh_seconds.clone()),
+            metrics: Metrics::new(store.refresh_seconds.clone(), store.background.clone()),
             store,
             stage,
             signer: PlaybackSigner::new(&config.playback_secret),
