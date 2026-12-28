@@ -47,7 +47,15 @@ await check('service is back', (async () => {
   }
   throw new Error('no answer');
 })());
-await say(host, 'after');
+// The front may refuse for up to 3 s more, until its search for the stopped service ends; the text then comes back
+await check('streamer writes again', (async () => {
+  for (let i = 0; i < 5; i++) {
+    const answer = host.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/messages'));
+    await say(host, 'after');
+    if ((await answer).ok()) return;
+  }
+  throw new Error('refused');
+})());
 await check('viewer gets the missed message', shows(viewer, 'after'));
 await check('chat has each message once', viewer.waitForFunction(() => [...document.querySelectorAll('[aria-label="聊天"] li')].map(li => li.textContent.split('：')[1]).filter(Boolean).join() === 'before,after'));
 
