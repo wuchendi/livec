@@ -1,6 +1,6 @@
 # 20261228-1132-safe-operations Protect the running site, check co-hosting in CI, and prepare for production
 
-- **status**: in_progress
+- **status**: completed
 - **priority**: P2
 - **owner**: livec/session-20261228-1132
 - **createdAt**: 2026-12-28 11:32
@@ -31,3 +31,5 @@ Protecting the site and preparing for production
 ## Notes
 
 Findings and design are in plan [20261228-1132-repository-audit](../plan/20261228-1132-repository-audit.md).
+
+- complete: Merged after m2, m3, m4 and the alert tests passed. Not verified: the co-host workflow on GitHub, the backup steps against the hosted database, and the alerts on measurements that 20261228-1132-reliable-recordings still has to add. The running site keeps its old labels until the README steps are run.

@@ -29,7 +29,7 @@ Recommended changes of the structure:
 |---|---|
 | R1 | Store the audit entry in the transaction of the change, so a crash cannot separate them. Refresh the memory copy and notify the chat after the commit. |
 | R2 | End broadcasts in one place instead of three statements (`accounts.rs:124`, `store/broadcasts.rs:55` and `:207`), and use enums for status, mode and end reason. |
-| R3 | Join concurrent refreshes of the memory copy, read replays by room on demand, and measure the refresh. |
+| R3 | Join concurrent refreshes of the memory copy, read the replays of a room when first asked for and keep them until they change, and measure the refresh. |
 | R4 | Separate preparing replays from the cleanup, and give FFmpeg a time limit. |
 | R5 | Measure background work: last successful rounds, waiting replays and free space, with alerts. `/livez` does not show a failing reconciler. |
 | R6 | Decide how a CDN checks signatures and how people are counted before NFR-4 is tested. |
