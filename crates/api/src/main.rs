@@ -131,7 +131,11 @@ async fn main() -> anyhow::Result<()> {
                 tokio::join!(reconciler.run(wake, stop.clone()), recorder.run(stop.clone()));
                 Ok(())
             },
-        )
+        )?;
+        // Changes may outlive their connections
+        app.changes.close();
+        app.changes.wait().await;
+        anyhow::Ok(())
     };
     let deadline = async {
         stop_signal().await;
