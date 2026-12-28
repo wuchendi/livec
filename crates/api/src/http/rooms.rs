@@ -8,7 +8,7 @@ use axum::{
     http::StatusCode,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{
@@ -20,7 +20,7 @@ use crate::{
     accounts::{Role, User},
     credential::unix_now,
     limits::MAX_PAUSE,
-    store::{Changed, Room, RoomEdit, Subject},
+    store::{Changed, EndReason, Mode, Room, RoomEdit, Status},
 };
 
 /// Rooms on the start page.
@@ -34,14 +34,14 @@ const FILES_SECONDS: u64 = 12 * 3600;
 pub struct RoomSummary {
     id: Uuid,
     name: String,
-    mode: String,
+    mode: Mode,
     description: String,
     /// How long people wait between two messages.
     chat_pause_seconds: i32,
     /// People in the room, without the owner.
     online: usize,
-    status: Option<String>,
-    end_reason: Option<String>,
+    status: Option<Status>,
+    end_reason: Option<EndReason>,
     live_ms: Option<i64>,
     can_manage: bool,
     /// Username, for those who manage the room.
@@ -101,22 +101,6 @@ pub async fn list(
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Mode {
-    Standard,
-    Cohost,
-}
-
-impl Mode {
-    fn name(&self) -> &'static str {
-        match self {
-            Self::Standard => "standard",
-            Self::Cohost => "cohost",
-        }
-    }
-}
-
-#[derive(Deserialize)]
 pub struct NewRoom {
     name: String,
     mode: Mode,
@@ -129,10 +113,9 @@ pub async fn create(
     State(app): AppState,
     Json(room): Json<NewRoom>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-    let (name, mode) = (valid_name(&room.name)?, room.mode.name());
+    let (name, mode) = (valid_name(&room.name)?, room.mode);
     let description = valid_description(&room.description)?;
-    let id = app.store.create_room(user.id, name, mode, description).await?;
-    app.audit(&user, "room.create", Subject::room(id).with(json!({ "name": name, "mode": mode }))).await;
+    let id = app.store.create_room(user.id, name, mode, description, Some(&user)).await?;
     Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
 }
 
@@ -152,7 +135,7 @@ pub async fn update(
 ) -> Result<StatusCode, ApiError> {
     let edit = RoomEdit {
         name: change.name.as_deref().map(valid_name).transpose()?,
-        mode: change.mode.as_ref().map(Mode::name),
+        mode: change.mode,
         description: change.description.as_deref().map(valid_description).transpose()?,
         chat_pause_seconds: change.chat_pause_seconds,
     };
@@ -160,29 +143,11 @@ pub async fn update(
     {
         return Err(ApiError::invalid("invalid_pause"));
     }
-    let old = app.store.room(id).ok_or(ApiError::NO_ROOM)?;
-    let status = changed(&app.store.update_room(id, edit).await?)?;
-    let fields = [
-        ("name", json!(old.name), json!(edit.name)),
-        ("mode", json!(old.mode), json!(edit.mode)),
-        ("description", json!(old.description), json!(edit.description)),
-        ("chat_pause_seconds", json!(old.chat_pause_seconds), json!(edit.chat_pause_seconds)),
-    ];
-    let changes: Map<_, _> = fields
-        .into_iter()
-        .filter(|(_, old, new)| !new.is_null() && new != old)
-        .map(|(field, old, new)| (field.into(), json!([old, new])))
-        .collect();
-    if !changes.is_empty() {
-        app.audit(&user, "room.update", Subject::room(id).with(json!({ "changes": changes }))).await;
-    }
-    Ok(status)
+    changed(&app.store.update_room(id, edit, Some(&user)).await?)
 }
 
 pub async fn delete(Host(user): Host, State(app): AppState, Path(id): Path<Uuid>) -> Result<StatusCode, ApiError> {
-    let status = changed(&app.store.delete_room(id).await?)?;
-    app.audit(&user, "room.delete", Subject::room(id)).await;
-    Ok(status)
+    changed(&app.store.delete_room(id, Some(&user)).await?)
 }
 
 fn changed(result: &Changed) -> Result<StatusCode, ApiError> {
@@ -218,7 +183,7 @@ pub async fn get(user: User, State(app): AppState, Path(id): Path<Uuid>) -> Resu
 pub async fn recordings(_: User, State(app): AppState, Path(id): Path<Uuid>) -> Result<Json<Vec<Value>>, ApiError> {
     app.store.room(id).ok_or(ApiError::NO_ROOM)?;
     let expires = unix_now() + FILES_SECONDS;
-    let recordings = app.store.recordings(id).into_iter().map(|r| {
+    let recordings = app.store.recordings(id).await?.into_iter().map(|r| {
         let url = r.duration_ms.map(|_| app.signer.playlist("replay", r.id, expires));
         json!({ "id": r.id, "started_ms": r.started_ms, "duration_ms": r.duration_ms, "url": url })
     });

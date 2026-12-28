@@ -1,16 +1,28 @@
 //! Rooms and their latest broadcast.
 
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use super::{Result, Store};
-use crate::credential::hash;
+use super::{EndReason, Result, Status, Store, Subject, record_by};
+use crate::{accounts::User, credential::hash};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(type_name = "text", rename_all = "snake_case")]
+pub enum Mode {
+    /// One publisher.
+    Standard,
+    /// A stage for the streamer and guests.
+    Cohost,
+}
 
 #[derive(Clone, Debug, sqlx::FromRow)]
 pub struct Room {
     pub id: Uuid,
     pub name: String,
-    pub mode: String,
+    pub mode: Mode,
     pub description: String,
     pub chat_pause_seconds: i32,
     pub owner_id: Option<Uuid>,
@@ -18,8 +30,8 @@ pub struct Room {
     pub owner: Option<String>,
     /// The latest broadcast, like the fields below.
     pub broadcast_id: Option<Uuid>,
-    pub status: Option<String>,
-    pub end_reason: Option<String>,
+    pub status: Option<Status>,
+    pub end_reason: Option<EndReason>,
     /// When it first went live.
     pub live_ms: Option<i64>,
 }
@@ -27,12 +39,12 @@ pub struct Room {
 impl Room {
     /// The latest broadcast has not ended.
     pub fn is_active(&self) -> bool {
-        self.status.as_deref().is_some_and(|status| status != "ended")
+        self.status.is_some_and(|status| status != Status::Ended)
     }
 
     /// The active co-host broadcast.
     pub fn stage(&self) -> Option<Uuid> {
-        self.broadcast_id.filter(|_| self.mode == "cohost" && self.is_active())
+        self.broadcast_id.filter(|_| self.mode == Mode::Cohost && self.is_active())
     }
 }
 
@@ -40,7 +52,7 @@ impl Room {
 #[derive(Clone, Copy, Default)]
 pub struct RoomEdit<'a> {
     pub name: Option<&'a str>,
-    pub mode: Option<&'a str>,
+    pub mode: Option<Mode>,
     pub description: Option<&'a str>,
     pub chat_pause_seconds: Option<i32>,
 }
@@ -70,32 +82,35 @@ impl Store {
 
     /// Lists up to `limit` rooms that fit, live rooms first, then other active ones.
     pub fn rooms(&self, limit: usize, fits: impl Fn(&Room) -> bool) -> Vec<Room> {
-        self.memory().list.iter().filter(|room| fits(room)).take(limit).cloned().collect()
+        self.memory().iter().filter(|room| fits(room)).take(limit).cloned().collect()
     }
 
     pub fn room(&self, id: Uuid) -> Option<Room> {
-        self.memory().list.iter().find(|room| room.id == id).cloned()
+        self.memory().iter().find(|room| room.id == id).cloned()
     }
 
-    pub async fn create_room(&self, owner: Uuid, name: &str, mode: &str, description: &str) -> Result<Uuid> {
+    pub async fn create_room(&self, owner: Uuid, name: &str, mode: Mode, description: &str, by: Option<&User>) -> Result<Uuid> {
         let id = Uuid::new_v4();
+        let mut tx = self.pool.begin().await?;
         sqlx::query("INSERT INTO rooms (id, name, mode, owner_id, description) VALUES ($1, $2, $3, $4, $5)")
             .bind(id)
             .bind(name)
             .bind(mode)
             .bind(owner)
             .bind(description)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        record_by(&mut tx, by, "room.create", Subject::room(id).with(json!({ "name": name, "mode": mode }))).await?;
+        tx.commit().await?;
         self.after_change().await;
         Ok(id)
     }
 
     /// The mode cannot change during a broadcast.
-    pub async fn update_room(&self, room: Uuid, edit: RoomEdit<'_>) -> Result<Changed> {
+    pub async fn update_room(&self, room: Uuid, edit: RoomEdit<'_>, by: Option<&User>) -> Result<Changed> {
         let mut tx = self.pool.begin().await?;
-        let Some(current) = lock_room(&mut tx, room).await? else { return Ok(Changed::NotFound) };
-        if edit.mode.is_some_and(|m| m != current) && has_broadcast(&mut tx, room).await? {
+        let Some(old) = lock_room(&mut tx, room).await? else { return Ok(Changed::NotFound) };
+        if edit.mode.is_some_and(|m| m != old.mode) && has_broadcast(&mut tx, room).await? {
             return Ok(Changed::Busy);
         }
         sqlx::query(
@@ -110,12 +125,26 @@ impl Store {
         .bind(edit.chat_pause_seconds)
         .execute(&mut *tx)
         .await?;
+        let fields = [
+            ("name", json!(old.name), json!(edit.name)),
+            ("mode", json!(old.mode), json!(edit.mode)),
+            ("description", json!(old.description), json!(edit.description)),
+            ("chat_pause_seconds", json!(old.chat_pause_seconds), json!(edit.chat_pause_seconds)),
+        ];
+        let changes: Map<_, _> = fields
+            .into_iter()
+            .filter(|(_, old, new)| !new.is_null() && new != old)
+            .map(|(field, old, new)| (field.into(), json!([old, new])))
+            .collect();
+        if !changes.is_empty() {
+            record_by(&mut tx, by, "room.update", Subject::room(room).with(json!({ "changes": changes }))).await?;
+        }
         tx.commit().await?;
         self.after_change().await;
         Ok(Changed::Yes)
     }
 
-    pub async fn delete_room(&self, room: Uuid) -> Result<Changed> {
+    pub async fn delete_room(&self, room: Uuid, by: Option<&User>) -> Result<Changed> {
         let mut tx = self.pool.begin().await?;
         if lock_room(&mut tx, room).await?.is_none() {
             return Ok(Changed::NotFound);
@@ -124,27 +153,45 @@ impl Store {
             return Ok(Changed::Busy);
         }
         sqlx::query("UPDATE rooms SET deleted_at = now() WHERE id = $1").bind(room).execute(&mut *tx).await?;
+        record_by(&mut tx, by, "room.delete", Subject::room(room)).await?;
         tx.commit().await?;
         self.after_change().await;
         Ok(Changed::Yes)
     }
 
-    pub async fn set_stream_key(&self, room: Uuid, key: &str) -> Result<bool> {
+    pub async fn set_stream_key(&self, room: Uuid, key: &str, by: Option<&User>) -> Result<bool> {
+        let mut tx = self.pool.begin().await?;
         let done = sqlx::query("UPDATE rooms SET stream_key_hash = $2 WHERE id = $1 AND deleted_at IS NULL")
             .bind(room)
             .bind(hash(key))
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
-        Ok(done.rows_affected() == 1)
+        let is_set = done.rows_affected() == 1;
+        if is_set {
+            record_by(&mut tx, by, "room.reset_key", Subject::room(room)).await?;
+        }
+        tx.commit().await?;
+        Ok(is_set)
     }
 }
 
-/// Keeps broadcasts from starting until the transaction ends. Returns the mode of the room.
-async fn lock_room(tx: &mut PgConnection, room: Uuid) -> Result<Option<String>> {
-    sqlx::query_scalar("SELECT mode FROM rooms WHERE id = $1 AND deleted_at IS NULL FOR UPDATE")
-        .bind(room)
-        .fetch_optional(tx)
-        .await
+/// What a `RoomEdit` changes.
+#[derive(sqlx::FromRow)]
+struct Settings {
+    name: String,
+    mode: Mode,
+    description: String,
+    chat_pause_seconds: i32,
+}
+
+/// Keeps broadcasts from starting until the transaction ends.
+async fn lock_room(tx: &mut PgConnection, room: Uuid) -> Result<Option<Settings>> {
+    sqlx::query_as(
+        "SELECT name, mode, description, chat_pause_seconds FROM rooms WHERE id = $1 AND deleted_at IS NULL FOR UPDATE",
+    )
+    .bind(room)
+    .fetch_optional(tx)
+    .await
 }
 
 async fn has_broadcast(tx: &mut PgConnection, room: Uuid) -> Result<bool> {

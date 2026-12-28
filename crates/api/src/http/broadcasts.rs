@@ -9,31 +9,28 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{AppState, auth::Host, error::ApiError};
-use crate::{credential::random_secret, store::Subject};
+use crate::credential::random_secret;
 
 pub async fn start(Host(user): Host, State(app): AppState, Path(id): Path<Uuid>) -> Result<StatusCode, ApiError> {
-    if app.store.create_broadcast(id).await?.is_none() {
+    if app.store.create_broadcast(id, Some(&user)).await?.is_none() {
         let room = app.store.room(id).ok_or(ApiError::NO_ROOM)?;
         return Err(ApiError::conflict(if room.is_active() { "broadcast_active" } else { "other_broadcast_active" }));
     }
-    app.audit(&user, "broadcast.start", Subject::room(id)).await;
     Ok(StatusCode::CREATED)
 }
 
 pub async fn end(Host(user): Host, State(app): AppState, Path(id): Path<Uuid>) -> Result<StatusCode, ApiError> {
-    let ended = app.store.end_broadcast(id, user.id).await?.ok_or(ApiError::NO_BROADCAST)?;
+    app.store.end_broadcast(id, &user).await?.ok_or(ApiError::NO_BROADCAST)?;
     app.wake.notify_one();
-    app.audit(&user, "broadcast.end", Subject::ended(&ended)).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// Gives an address for OBS that stays valid until the next one is made.
 pub async fn new_stream_key(Host(user): Host, State(app): AppState, Path(id): Path<Uuid>) -> Result<Json<Value>, ApiError> {
     let key = random_secret();
-    if !app.store.set_stream_key(id, &key).await? {
+    if !app.store.set_stream_key(id, &key, Some(&user)).await? {
         return Err(ApiError::NO_ROOM);
     }
-    app.audit(&user, "room.reset_key", Subject::room(id)).await;
     Ok(whip_url(id, "key", &key))
 }
 
