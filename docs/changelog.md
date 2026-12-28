@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-28 14:51 [progress]
+
+A recorded file whose conversion fails is tried again every 5 minutes. Only when the broadcast ended over an hour ago is the replay published without it, and the audit entry gives the number of missing files. FFmpeg does not report a full disk, so its output is checked, and it has 30 minutes for each file. The cleanup runs beside the conversion, and one failed deletion does not stop the others. `/metrics` has the last complete rounds of the background work, the waiting replays, failed conversions and free space, which the alerts use. Verified with all three Compose checks, not on a full disk with the real service. This completes 20261228-1132-reliable-recordings and plan 20261228-1132-repository-audit; nothing was applied to the running site.
+
 ## 2026-12-28 13:17 [progress]
 
 A change that was started finishes, even when its client hangs up or the time limit of 10 s passes, and the service waits for it before it stops. The audit entry is stored together with the change, so one does not exist without the other. Taking the streamer role away ends the user's broadcasts. A signature opens only the kind of address it was made for, so addresses given out before the update stop working until the page is reloaded. A user can ask for a seat 5 times in 60 s. Changes at the same time share one read of the rooms, and the replays of a room are read once until they change. Verified with all three Compose checks, not with many viewers. This completes 20261228-1132-complete-changes.
