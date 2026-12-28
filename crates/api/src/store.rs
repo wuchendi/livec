@@ -1,8 +1,8 @@
 //! Database access. A state change is one conditional statement, or a transaction that first locks the rows it decides on,
 //! so late or repeated events change nothing.
 //!
-//! Rooms and sessions are read by every client every few seconds, so they are answered from memory. This is correct only
-//! while a single process changes the database.
+//! Rooms, their replays and sessions are read by every client every few seconds, so they are answered from memory. This is
+//! correct only while a single process changes the database.
 
 mod audit;
 mod broadcasts;
@@ -11,16 +11,18 @@ mod rooms;
 mod stage;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
-        Arc, Mutex, PoisonError, RwLock,
+        Arc, Mutex, MutexGuard, PoisonError, RwLock,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
 
 use prometheus_client::metrics::histogram::Histogram;
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
+use tokio::sync::OnceCell;
+use uuid::Uuid;
 
 use crate::{accounts::User, chat::Chat};
 
@@ -53,6 +55,8 @@ struct Memory {
     loads: AtomicU64,
     /// Number of the last load that succeeded. Loads hold the lock, so an older result never replaces a newer one.
     loaded: tokio::sync::Mutex<u64>,
+    /// The replays of the rooms that somebody asked for. Calls for one room share its cell and so its load.
+    replays: Mutex<HashMap<Uuid, Arc<OnceCell<Vec<Recording>>>>>,
     sessions: Mutex<Sessions>,
     chat: Chat,
 }
@@ -83,7 +87,11 @@ impl Store {
         let start = Instant::now();
         let rooms = self.load_rooms().await;
         self.refresh_seconds.observe(start.elapsed().as_secs_f64());
-        *self.memory.rooms.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(rooms?);
+        let rooms = rooms?;
+        let ids: HashSet<Uuid> = rooms.iter().map(|room| room.id).collect();
+        *self.memory.rooms.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(rooms);
+        // A request may have asked for the replays of a room while it was deleted
+        self.replays().retain(|room, _| ids.contains(room));
         *loaded = number;
         Ok(())
     }
@@ -104,7 +112,28 @@ impl Store {
         self.memory.rooms.read().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    fn sessions(&self) -> std::sync::MutexGuard<'_, Sessions> {
+    fn replays(&self) -> MutexGuard<'_, HashMap<Uuid, Arc<OnceCell<Vec<Recording>>>>> {
+        self.memory.replays.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Commits what can change the replays of the rooms, and forgets them. An error may come after the change was stored,
+    /// so they are forgotten then too. A load that already runs ends in a cell that nobody finds any more.
+    pub(crate) async fn commit_replays(&self, tx: Transaction<'_, Postgres>, rooms: &[Uuid]) -> Result<()> {
+        let result = tx.commit().await;
+        let mut replays = self.replays();
+        for room in rooms {
+            replays.remove(room);
+        }
+        result
+    }
+
+    /// Commits the end of broadcasts, which adds replays.
+    pub(crate) async fn commit_ends(&self, tx: Transaction<'_, Postgres>, ended: &[Ended]) -> Result<()> {
+        let rooms: Vec<Uuid> = ended.iter().map(|broadcast| broadcast.room_id).collect();
+        self.commit_replays(tx, &rooms).await
+    }
+
+    fn sessions(&self) -> MutexGuard<'_, Sessions> {
         self.memory.sessions.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -139,7 +168,10 @@ mod tests {
     use std::pin::pin;
 
     use futures_util::{FutureExt, future::join_all};
-    use uuid::Uuid;
+    use sqlx::{
+        Connection, PgConnection,
+        postgres::{PgConnectOptions, PgPoolOptions},
+    };
 
     use super::*;
     use crate::accounts::Role;
@@ -212,5 +244,72 @@ mod tests {
         last.await.unwrap();
         assert_eq!(loads(&store), before + 3);
         assert_eq!(store.room(room).unwrap().name, "new");
+    }
+
+    /// Adds a broadcast that is live.
+    async fn go_live(store: &Store, room: Uuid) {
+        let broadcast = store.create_broadcast(room, None).await.unwrap().unwrap();
+        store.set_stream_key(room, "key", None).await.unwrap();
+        assert!(store.accept_publisher(room, "c", PublishCredential::StreamKey("key")).await.unwrap());
+        assert!(store.picture_seen(broadcast, "c").await.unwrap());
+    }
+
+    async fn end(store: &Store, room: Uuid) {
+        let by = User { id: Uuid::new_v4(), username: "admin".into(), role: Role::Admin };
+        assert!(store.end_broadcast(room, &by).await.unwrap().is_some());
+    }
+
+    #[sqlx::test]
+    async fn first_calls_for_replays_share_one_query(options: PgPoolOptions, connect: PgConnectOptions) {
+        let (store, room) = store_with_room(options.max_connections(1).connect_with(connect.clone()).await.unwrap()).await;
+        go_live(&store, room).await;
+        end(&store, room).await;
+        let mut other = PgConnection::connect_with(&connect).await.unwrap();
+
+        let only = store.pool.acquire().await.unwrap();
+        let mut waiting: Vec<_> = (0..5).map(|_| Box::pin(store.recordings(room))).collect();
+        assert!(waiting.iter_mut().all(|call| call.now_or_never().is_none()));
+        drop(only);
+        // The others go on when the first one has gone
+        drop(waiting.remove(0));
+        assert_eq!(waiting.remove(0).await.unwrap().len(), 1);
+        sqlx::query("UPDATE broadcasts SET live_at = NULL").execute(&mut other).await.unwrap();
+        for call in waiting {
+            assert_eq!(call.await.unwrap().len(), 1, "a second query");
+        }
+    }
+
+    #[sqlx::test]
+    async fn a_failed_load_of_replays_is_not_remembered(pool: PgPool) {
+        let (store, room) = store_with_room(pool).await;
+        go_live(&store, room).await;
+        end(&store, room).await;
+        sqlx::query("ALTER TABLE recordings RENAME TO hidden").execute(&store.pool).await.unwrap();
+        assert!(store.recordings(room).await.is_err());
+        sqlx::query("ALTER TABLE hidden RENAME TO recordings").execute(&store.pool).await.unwrap();
+        assert_eq!(store.recordings(room).await.unwrap().len(), 1);
+    }
+
+    #[sqlx::test]
+    async fn a_running_load_of_replays_does_not_count_after_a_change(pool: PgPool) {
+        let (store, room) = store_with_room(pool).await;
+        go_live(&store, room).await;
+        let running = store.replays().entry(room).or_default().clone();
+        end(&store, room).await;
+        running.set(vec![]).unwrap();
+        assert_eq!(store.recordings(room).await.unwrap().len(), 1);
+    }
+
+    #[sqlx::test]
+    async fn replays_of_deleted_rooms_leave_the_memory(pool: PgPool) {
+        let (store, room) = store_with_room(pool).await;
+        let owner = store.room(room).unwrap().owner_id.unwrap();
+        let other = store.create_room(owner, "other", Mode::Standard, "", None).await.unwrap();
+        store.recordings(other).await.unwrap();
+        assert_eq!(store.delete_room(room, None).await.unwrap(), Changed::Yes);
+        // This call passed the check for the room before
+        store.recordings(room).await.unwrap();
+        store.refresh().await.unwrap();
+        assert!(store.replays().keys().eq([&other]));
     }
 }

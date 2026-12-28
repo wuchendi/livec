@@ -154,7 +154,7 @@ impl Store {
         }
         sqlx::query("UPDATE rooms SET deleted_at = now() WHERE id = $1").bind(room).execute(&mut *tx).await?;
         record_by(&mut tx, by, "room.delete", Subject::room(room)).await?;
-        tx.commit().await?;
+        self.commit_replays(tx, &[room]).await?;
         self.after_change().await;
         Ok(Changed::Yes)
     }

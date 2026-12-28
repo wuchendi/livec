@@ -34,6 +34,11 @@ pub struct Recording {
 impl Store {
     /// Lists replays of a room, latest first, including those being prepared.
     pub async fn recordings(&self, room: Uuid) -> Result<Vec<Recording>> {
+        let cell = self.replays().entry(room).or_default().clone();
+        cell.get_or_try_init(|| self.load_recordings(room)).await.cloned()
+    }
+
+    async fn load_recordings(&self, room: Uuid) -> Result<Vec<Recording>> {
         sqlx::query_as(
             "SELECT b.id, (extract(epoch FROM b.live_at) * 1000)::bigint AS started_ms, c.duration_ms
              FROM broadcasts b JOIN rooms r ON r.id = b.room_id LEFT JOIN recordings c ON c.broadcast_id = b.id
@@ -73,7 +78,7 @@ impl Store {
             Some(duration) => record(&mut tx, None, "replay.ready", room.with(json!({ "duration_ms": duration }))).await?,
             None => record(&mut tx, None, "replay.fail", room).await?,
         }
-        tx.commit().await
+        self.commit_replays(tx, &[broadcast.room_id]).await
     }
 
     /// Lists recordings whose files must go: the room was deleted or the retention period is over.
@@ -98,7 +103,7 @@ impl Store {
             let reason = if recording.is_room_deleted { "room_deleted" } else { "expired" };
             record(&mut tx, None, "replay.delete", Subject::room(recording.room_id).with(json!({ "reason": reason }))).await?;
         }
-        tx.commit().await
+        self.commit_replays(tx, &[recording.room_id]).await
     }
 
     /// Returns those of the given rooms that were deleted.
