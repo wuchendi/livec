@@ -1,0 +1,48 @@
+groups:
+  - name: livec
+    rules:
+      - alert: ServiceDown
+        expr: up{job=~"api|srs"} == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations: { summary: "{{ $labels.job }} is down" }
+
+      # Only in use with compose.cohost.yml, so they alert only if they were up within the last day
+      - alert: CoHostServiceDown
+        expr: up{job=~"livekit|egress"} == 0 and max_over_time(up[1d]) == 1
+        for: 2m
+        labels: { severity: warning }
+        annotations: { summary: "{{ $labels.job }} is down but was up within the last day" }
+
+      # The range keeps the last timestamp when the service stops reporting it
+      - alert: ReconcileStopped
+        expr: time() - max_over_time(livec_reconcile_success_timestamp_seconds[1d]) > 60
+        # A restart passes the limit for a moment
+        for: 1m
+        labels: { severity: critical }
+        annotations: { summary: "The {{ $labels.job }} completed its last reconcile round {{ $value | humanizeDuration }} ago" }
+
+      # A round lasts as long as preparing a replay takes
+      - alert: RecorderStopped
+        expr: time() - max_over_time(livec_recorder_success_timestamp_seconds[1d]) > 30 * 60
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "The {{ $labels.job }} completed its last recorder round {{ $value | humanizeDuration }} ago" }
+
+      - alert: ReplayFailures
+        expr: increase(livec_replay_failures_total[1h]) > 0
+        labels: { severity: warning }
+        annotations: { summary: 'Failed attempts to convert recordings within the last hour: about {{ $value | printf "%.0f" }}' }
+
+      - alert: ReplaysWaiting
+        # The range bridges the gap of a restart
+        expr: min_over_time(livec_replays_waiting[5m]) > 0
+        for: 2h
+        labels: { severity: warning }
+        annotations: { summary: "For over 2 hours there have been broadcasts without a replay, currently {{ $value }}" }
+
+      - alert: LittleFreeSpace
+        expr: livec_recordings_free_bytes < 20e9
+        for: 5m
+        labels: { severity: critical }
+        annotations: { summary: "The volume for recordings has only {{ $value | humanize }}B left" }

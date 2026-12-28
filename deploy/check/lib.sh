@@ -22,6 +22,10 @@ start() {
   LIVEC_HOOK_SECRET=$(secret) LIVEC_PLAYBACK_SECRET=$(secret) LIVEKIT_API_SECRET=$(secret) LIVEC_ADMIN_PASSWORD=$(secret)
   export LIVEC_HOOK_SECRET LIVEC_PLAYBACK_SECRET LIVEKIT_API_SECRET LIVEC_ADMIN_PASSWORD
   trap stop EXIT
+  # Only what the checks start has the label
+  "${COMPOSE[@]}" config --format json | jq '{services: (.services | map_values({labels: {"ai-agent": "true"}})),
+    volumes: (.volumes | map_values({labels: {"ai-agent": "true"}})), networks: (.networks | map_values({labels: {"ai-agent": "true"}}))}' >"$OUT/$P-check.json"
+  COMPOSE+=(-f "$OUT/$P-check.json")
   "${COMPOSE[@]}" build --quiet api >/dev/null
   "${COMPOSE[@]}" up -d --quiet-pull "$@" >"$OUT/$P-start.log" 2>&1 || { tail -5 "$OUT/$P-start.log"; exit 1; }
   "${RUN[@]}" -d --network "${P}_default" --name "$P-tools" --entrypoint sleep "$CURL_IMAGE" 600 >/dev/null
