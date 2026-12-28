@@ -42,3 +42,43 @@ for p in api live rtc livekit replay; do nsl route livec:/$p 19851; done
 - Logs: `docker logs -f livec-api-1`, one JSON object per line. Successful reads show only with `LIVEC_LOG=livec_api=debug`. Each has the address of the client and the id of the request. What users and the service did is on the page 操作记录, which shows the same id.
 - After a change of the service: `docker compose -f compose.yml -f compose.monitoring.yml -f compose.dev.yml up -d --build` in `deploy/`; without `--build` it only starts, and `down` stops. None of them deletes data. After a schema change: `reset.sh`.
 - Images are pinned by digest. Dependabot updates those in the Compose files and the Dockerfile, which the scripts read; the ones in `deploy/check/lib.sh` are updated by hand.
+
+## Backup
+
+A backup is a dump of the database and a copy of the recordings. The database refers to the files, so keep and restore both together. Measurements, Grafana settings and `deploy/.env` are not included.
+
+Run everything in one Bash shell in `deploy/`, starting with this. It takes the password out of the address, so that no process shows it, and makes new files readable only by you:
+
+```bash
+umask 077
+url=$(sed -n 's/^LIVEC_DATABASE_URL=//p' .env)
+login=${url%@*} password=${login#*://*:}
+database=${login%":$password"}@${url##*@}
+export PGPASSWORD=$(printf '%b' "${password//%/\\x}")
+image=$(bash image.sh postgres)
+run() { docker run --rm --label ai-agent=true "$@"; }
+```
+
+Back up while nobody is live and no recording is being processed; the service can keep running:
+
+```bash
+dir=~/livec-$(date +%Y%m%d-%H%M%S)
+mkdir "$dir" &&
+  run -e PGPASSWORD "$image" pg_dump -Fc -n public -d "$database" > "$dir/database.dump" &&
+  run -v livec_recordings:/recordings:ro "$image" tar -cC /recordings . > "$dir/recordings.tar" &&
+  echo "saved in $dir"
+```
+
+The database comes first: a recording added in between is then only an extra file, while the other order would give a replay without its file. Only a replay that is deleted in between comes back broken; delete it again.
+
+Restoring **replaces all data** and needs the service stopped. `pg_restore --clean` drops the tables and creates them again, or changes nothing if it fails; `find -delete` then deletes all recordings. Set `dir` to the directory of the backup first; on a new machine, also run `docker compose up --no-start`:
+
+```bash
+docker compose stop &&
+  run -i -e PGPASSWORD "$image" pg_restore --clean --if-exists --no-owner --no-acl --single-transaction -n public -d "$database" < "$dir/database.dump" &&
+  run -i -v livec_recordings:/recordings "$image" sh -c \
+    'find /recordings -mindepth 1 -delete && tar -xpC /recordings' < "$dir/recordings.tar" &&
+  docker compose start
+```
+
+Keep the copies on another machine, and try a restore from time to time.
