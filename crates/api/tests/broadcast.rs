@@ -1215,6 +1215,69 @@ async fn bans_and_deletions_end_what_a_user_does(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn taking_the_streamer_role_away_ends_the_broadcast(pool: PgPool) {
+    let app = app(pool).await;
+    add_user(&app, "adm", Role::Admin).await;
+    let host = add_user(&app, "host", Role::Streamer).await;
+    let stage = app.store.create_room(host, "stage", "cohost", "").await.unwrap();
+    let show = app.store.create_broadcast(stage).await.unwrap().unwrap();
+
+    for (name, role, old) in [("ann", Role::Streamer, "streamer"), ("bob", Role::Admin, "admin")] {
+        let user = add_user(&app, name, role).await;
+        let own = app.store.create_room(user, name, "standard", "").await.unwrap();
+        app.store.set_stream_key(own, "key").await.unwrap();
+        let broadcast = app.store.create_broadcast(own).await.unwrap().unwrap();
+        assert!(app.store.accept_publisher(own, "c1", KEY).await.unwrap());
+        assert!(app.store.picture_seen(broadcast, "c1").await.unwrap());
+        app.store.request_seat(show, user).await.unwrap();
+        let member = app.store.seat(show, user).await.unwrap().unwrap().id;
+        assert_eq!(app.store.accept_member(show, member).await.unwrap(), Accepted::Yes);
+
+        let path = format!("/api/users/{user}");
+        assert_eq!(send(&app, "PATCH", &path, "adm", json!({ "role": "viewer" })).await.0, StatusCode::NO_CONTENT);
+        let ended = app.store.room(own).unwrap();
+        assert_eq!((ended.status.as_deref(), ended.end_reason.as_deref()), (Some("ended"), Some("forced")), "{old}");
+        assert!(!app.store.accept_publisher(own, "c2", KEY).await.unwrap(), "the key is no longer accepted");
+        assert_eq!(app.store.messages(own).await.unwrap().last().unwrap().kind, "ended");
+        assert!(app.wake.notified().now_or_never().is_some());
+
+        let entries = audit(&app.store, &["actor", "action", "room", "detail"]).await;
+        let (update, end) = (&entries[entries.len() - 2], &entries[entries.len() - 1]);
+        let detail = json!({ "user": name, "changes": { "role": [old, "viewer"] }, "is_password_reset": false });
+        assert_eq!(update, &json!(["adm", "user.update", null, detail]));
+        assert_eq!((&end[0], &end[1], &end[2]), (&json!("adm"), &json!("broadcast.end"), &json!(name)));
+        assert_eq!(end[3]["reason"], "forced");
+
+        // Viewers may be guests
+        let seat = send(&app, "GET", &format!("/api/rooms/{stage}/stage/seat"), name, json!({})).await.1;
+        assert_eq!(seat["status"], "accepted");
+        assert_eq!(app.store.room(stage).unwrap().status.as_deref(), Some("ready"));
+    }
+}
+
+#[sqlx::test]
+async fn other_changes_of_a_user_end_nothing(pool: PgPool) {
+    let app = app(pool).await;
+    add_user(&app, "adm", Role::Admin).await;
+    let ann = add_user(&app, "ann", Role::Streamer).await;
+    let own = app.store.create_room(ann, "own", "standard", "").await.unwrap();
+    app.store.set_stream_key(own, "key").await.unwrap();
+    app.store.create_broadcast(own).await.unwrap();
+    let path = format!("/api/users/{ann}");
+    for change in [
+        json!({ "role": "streamer" }),
+        json!({ "role": "admin" }),
+        json!({ "role": "streamer" }),
+        json!({ "password": "long password" }),
+    ] {
+        assert_eq!(send(&app, "PATCH", &path, "adm", change.clone()).await.0, StatusCode::NO_CONTENT);
+        assert_eq!(app.store.room(own).unwrap().status.as_deref(), Some("ready"), "{change}");
+        assert!(app.store.accept_publisher(own, "c1", KEY).await.unwrap(), "{change}");
+    }
+    assert!(!audit(&app.store, &["action"]).await.contains(&json!(["broadcast.end"])));
+}
+
+#[sqlx::test]
 async fn the_owner_learns_who_ended_the_broadcast(pool: PgPool) {
     let app = app(pool).await;
     add_user(&app, "adm", Role::Admin).await;
