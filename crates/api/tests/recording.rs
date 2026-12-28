@@ -3,6 +3,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::Mutex,
     time::{Duration, SystemTime},
 };
 
@@ -44,6 +45,11 @@ async fn slow_process(input: &Path) -> PathBuf {
     Path::new("/proc").join(read().trim())
 }
 
+/// How often the fake FFmpeg was started for a file.
+fn starts(input: &Path) -> usize {
+    fs::read_to_string(format!("{}.starts", input.display())).unwrap_or_default().lines().count()
+}
+
 fn set_age(path: &Path, seconds: u64) {
     fs::File::open(path).unwrap().set_modified(SystemTime::now() - Duration::from_secs(seconds)).unwrap();
 }
@@ -78,6 +84,8 @@ impl Setup {
                 ffmpeg: FAKE_FFMPEG.into(),
                 keep_days: 30,
                 time_limit: Duration::from_secs(20),
+                retry_after: Duration::ZERO,
+                failures: Mutex::default(),
             },
             room,
             broadcast,
@@ -112,13 +120,15 @@ impl Setup {
 
     /// Starts both loops with a recorder of their own.
     fn run(&self, stop: &CancellationToken) -> tokio::task::JoinHandle<()> {
-        let Recorder { store, directory, ffmpeg, keep_days, time_limit } = &self.recorder;
+        let Recorder { store, directory, ffmpeg, keep_days, time_limit, retry_after, .. } = &self.recorder;
         let recorder = Recorder {
             store: store.clone(),
             directory: directory.clone(),
             ffmpeg: ffmpeg.clone(),
             keep_days: *keep_days,
             time_limit: *time_limit,
+            retry_after: *retry_after,
+            failures: Mutex::default(),
         };
         tokio::spawn(recorder.run(stop.clone()))
     }
@@ -138,6 +148,30 @@ impl Setup {
                    SELECT $1, $2, 'ended', at, at, at FROM (SELECT now() - make_interval(hours => $3) AS at) t";
         sqlx::query(sql).bind(id).bind(self.room).bind(hours).execute(&self.recorder.store.pool).await.unwrap();
         id
+    }
+
+    /// Lets the broadcast begin 2 h earlier, so that its end can move.
+    async fn begin_earlier(&self) {
+        self.execute("UPDATE broadcasts SET created_at = created_at - interval '2 h', live_at = live_at - interval '2 h'").await;
+    }
+
+    /// Moves the end so far back that failed parts are given up.
+    async fn give_up(&self) {
+        self.execute("UPDATE broadcasts SET ended_at = ended_at - interval '61 min'").await;
+    }
+
+    /// Lists the published files.
+    fn published(&self) -> Vec<String> {
+        let entries = fs::read_dir(self.ready("")).unwrap();
+        let mut names: Vec<_> = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        names
+    }
+
+    /// Checks that a failed attempt left only the recorded files.
+    async fn assert_waiting(&self) {
+        assert_eq!(self.count("SELECT count(*) FROM recordings").await, 0);
+        assert!(fs::read_dir(self.dir.path().join("ready")).unwrap().next().is_none());
     }
 
     /// Adds a replay whose retention period is over, and gives its directory, which does not exist yet.
@@ -229,13 +263,168 @@ async fn waits_for_open_files_and_uses_abandoned_ones(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn skips_and_keeps_a_broken_part(pool: PgPool) {
+async fn repeats_a_failed_part(pool: PgPool) {
     let s = Setup::new(pool).await;
-    let broken = s.record(90, 50, "", "broken");
-    s.record(40, 1, "", "good");
+    let parts = [s.record(90, 60, "", "first"), s.record(50, 30, "", "broken"), s.record(20, 1, "", "third")];
+    s.round().await;
+    s.assert_waiting().await;
+    assert!(parts.iter().all(|part| part.exists()));
+    assert_eq!(starts(&parts[2]), 0, "the attempt ends at the first failure");
+
+    fs::write(&parts[1], "second").unwrap();
+    s.round().await;
+    assert_eq!(s.durations().await, [Some(7500)]);
+    let contents = [0, 1, 2].map(|index| fs::read_to_string(s.ready(&format!("{index}-00000.ts"))).unwrap());
+    assert_eq!(contents, ["first", "second", "third"]);
+    assert!(parts.iter().all(|part| !part.exists()));
+    assert_eq!(s.audited().await, [("replay.ready".into(), Some(json!({ "duration_ms": 7500 })))]);
+}
+
+#[sqlx::test]
+async fn gives_up_a_failed_part_after_an_hour(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    s.begin_earlier().await;
+    let broken = [s.record(7290, 7250, "", "broken"), s.record(7200, 7150, "", "broken")];
+    let good = s.record(7100, 7000, "", "good");
+    s.round().await;
+    s.assert_waiting().await;
+
+    s.give_up().await;
     s.round().await;
     assert_eq!(s.durations().await, [Some(2500)]);
-    assert!(broken.exists());
+    assert!(broken.iter().all(|part| part.exists()) && !good.exists());
+    assert_eq!(s.published(), ["2-00000.ts", "index.m3u8"]);
+    let detail = json!({ "duration_ms": 2500, "missing_parts": 2 });
+    assert_eq!(s.audited().await, [("replay.ready".into(), Some(detail))]);
+}
+
+#[sqlx::test]
+async fn gives_up_a_broadcast_with_only_failed_parts(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    s.begin_earlier().await;
+    let broken = s.record(7290, 7250, "", "broken");
+    s.round().await;
+    s.assert_waiting().await;
+
+    s.give_up().await;
+    s.round().await;
+    assert!(s.durations().await.is_empty());
+    assert!(broken.exists() && !s.ready("").exists());
+    assert_eq!(s.audited().await, [("replay.fail".into(), Some(json!({ "missing_parts": 1 })))]);
+}
+
+#[sqlx::test]
+async fn pauses_after_a_failed_attempt(pool: PgPool) {
+    let mut s = Setup::new(pool).await;
+    s.recorder.retry_after = Duration::from_secs(3600);
+    let broken = s.record(90, 1, "", "broken");
+    s.prepare().await;
+    assert_eq!(starts(&broken), 1);
+
+    let other = s.add_broadcast(2).await;
+    s.execute("UPDATE broadcasts SET created_at = created_at - interval '1 min' WHERE created_at = ended_at").await;
+    s.record(7230, 7200, "", "other");
+    s.prepare().await;
+    assert_eq!(starts(&broken), 1);
+    assert!(s.dir.path().join(format!("ready/{other}/index.m3u8")).exists());
+
+    s.recorder.retry_after = Duration::ZERO;
+    s.prepare().await;
+    assert_eq!(starts(&broken), 2);
+}
+
+#[sqlx::test]
+async fn forgets_failures_of_broadcasts_that_no_longer_wait(pool: PgPool) {
+    let mut s = Setup::new(pool).await;
+    s.recorder.retry_after = Duration::from_secs(3600);
+    s.record(90, 1, "", "broken");
+    s.prepare().await;
+    assert_eq!(s.recorder.failures.lock().unwrap().len(), 1);
+    assert_eq!(s.recorder.store.delete_room(s.room, None).await.unwrap(), Changed::Yes);
+    s.prepare().await;
+    assert!(s.recorder.failures.lock().unwrap().is_empty());
+}
+
+#[sqlx::test]
+async fn does_not_pause_without_a_failure(pool: PgPool) {
+    let mut s = Setup::new(pool).await;
+    s.recorder.retry_after = Duration::from_secs(3600);
+    s.prepare().await;
+    let part = s.record(90, 1, ".tmp", "broken until deleted");
+    s.prepare().await;
+    assert_eq!(starts(&part), 0, "still open");
+
+    set_age(&part, 61);
+    let segment = s.dir.path().join(format!("ready/{}.tmp/0-00000.ts", s.broadcast));
+    let delete = async {
+        until(|| segment.exists()).await;
+        fs::remove_file(&part).unwrap();
+    };
+    tokio::join!(s.prepare(), delete);
+
+    let slow = s.record(80, 1, "", "slow");
+    let stop = CancellationToken::new();
+    let cancel = async {
+        slow_process(&slow).await;
+        stop.cancel();
+    };
+    let (result, ()) = tokio::join!(s.recorder.prepare_replays(&stop), cancel);
+    result.unwrap();
+
+    fs::write(&slow, "good").unwrap();
+    s.prepare().await;
+    assert_eq!(s.durations().await, [Some(2500)]);
+}
+
+#[sqlx::test]
+async fn repeats_when_ffmpeg_cannot_be_started(pool: PgPool) {
+    let mut s = Setup::new(pool).await;
+    s.begin_earlier().await;
+    let part = s.record(7290, 7250, "", "good");
+    s.recorder.ffmpeg = "/missing/ffmpeg".into();
+    s.recorder.retry_after = Duration::from_secs(3600);
+    s.prepare().await;
+    s.assert_waiting().await;
+    s.recorder.ffmpeg = FAKE_FFMPEG.into();
+    s.prepare().await;
+    assert_eq!(starts(&part), 0, "pause");
+
+    s.recorder.ffmpeg = "/missing/ffmpeg".into();
+    s.recorder.retry_after = Duration::ZERO;
+    s.give_up().await;
+    s.prepare().await;
+    assert!(part.exists());
+    assert_eq!(s.audited().await, [("replay.fail".into(), Some(json!({ "missing_parts": 1 })))]);
+}
+
+#[sqlx::test]
+async fn leaves_out_parts_with_nothing_playable(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    let empty = [s.record(90, 60, "", "no segments"), s.record(50, 30, "", "no playlist")];
+    s.record(20, 1, "", "good");
+    s.round().await;
+    assert_eq!(s.durations().await, [Some(2500)]);
+    assert!(empty.iter().all(|part| part.exists()));
+    assert_eq!(s.published(), ["2-00000.ts", "index.m3u8"]);
+    assert_eq!(s.audited().await, [("replay.ready".into(), Some(json!({ "duration_ms": 2500 })))]);
+}
+
+#[sqlx::test]
+async fn gives_up_after_an_hour_with_nothing_playable(pool: PgPool) {
+    let mut s = Setup::new(pool).await;
+    s.recorder.retry_after = Duration::from_secs(3600);
+    s.begin_earlier().await;
+    let part = s.record(7290, 7250, "", "no playlist");
+    s.prepare().await;
+    s.prepare().await;
+    s.assert_waiting().await;
+    assert_eq!(starts(&part), 2, "no pause");
+
+    s.give_up().await;
+    s.round().await;
+    assert!(s.durations().await.is_empty());
+    assert!(part.exists());
+    assert_eq!(s.audited().await, [("replay.fail".into(), None)]);
 }
 
 #[sqlx::test]
@@ -284,13 +473,20 @@ async fn deleting_a_room_deletes_its_files(pool: PgPool) {
 async fn stops_ffmpeg_after_the_time_limit(pool: PgPool) {
     let mut s = Setup::new(pool).await;
     s.recorder.time_limit = Duration::from_secs(1);
-    let slow = s.record(90, 50, "", "slow");
-    s.record(40, 1, "", "good");
+    s.begin_earlier().await;
+    let slow = s.record(7290, 7250, "", "slow");
+    s.record(7200, 7150, "", "good");
+    s.prepare().await;
+    s.assert_waiting().await;
+    let process = slow_process(&slow).await;
+    until(|| !process.exists()).await;
+
+    s.give_up().await;
     s.prepare().await;
     assert_eq!(s.durations().await, [Some(2500)], "like a broken part");
     assert!(slow.exists());
-    let process = slow_process(&slow).await;
-    until(|| !process.exists()).await;
+    assert_eq!(s.published(), ["1-00000.ts", "index.m3u8"]);
+    assert_eq!(s.audited().await[0].1, Some(json!({ "duration_ms": 2500, "missing_parts": 1 })));
 }
 
 #[sqlx::test]
@@ -461,13 +657,17 @@ async fn removes_what_attempts_left_for_a_deleted_room(pool: PgPool) {
 
 #[sqlx::test]
 async fn repeats_what_could_not_be_audited(pool: PgPool) {
-    let s = Setup::new(pool).await;
+    let mut s = Setup::new(pool).await;
+    s.recorder.retry_after = Duration::from_secs(3600);
     let raw = s.record(90, 1, "", "show");
     s.refuse_audit_entries().await;
     s.prepare().await;
     assert_eq!(s.count("SELECT count(*) FROM recordings").await, 0);
     assert!(raw.exists() && s.ready("index.m3u8").exists());
     s.accept_audit_entries().await;
+    s.prepare().await;
+    assert_eq!(starts(&raw), 1, "pause");
+    s.recorder.retry_after = Duration::ZERO;
     s.prepare().await;
     assert_eq!(s.durations().await, [Some(2500)]);
     assert!(!raw.exists() && s.ready("index.m3u8").exists());

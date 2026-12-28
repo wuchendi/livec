@@ -76,6 +76,16 @@ impl Store {
 
     /// Without a duration, the broadcast has no usable recording.
     pub async fn save_recording(&self, broadcast: &UnrecordedBroadcast, duration_ms: Option<i64>) -> Result<()> {
+        self.save_incomplete_recording(broadcast, duration_ms, 0).await
+    }
+
+    /// Like `save_recording`, with the number of parts that could not be converted.
+    pub async fn save_incomplete_recording(
+        &self,
+        broadcast: &UnrecordedBroadcast,
+        duration_ms: Option<i64>,
+        missing_parts: usize,
+    ) -> Result<()> {
         let mut tx = self.pool.begin().await?;
         sqlx::query("INSERT INTO recordings (broadcast_id, duration_ms) VALUES ($1, $2)")
             .bind(broadcast.id)
@@ -83,10 +93,15 @@ impl Store {
             .execute(&mut *tx)
             .await?;
         let room = Subject::room(broadcast.room_id);
-        match duration_ms {
-            Some(duration) => record(&mut tx, None, "replay.ready", room.with(json!({ "duration_ms": duration }))).await?,
-            None => record(&mut tx, None, "replay.fail", room).await?,
-        }
+        let (action, subject) = match (duration_ms, missing_parts) {
+            (Some(duration), 0) => ("replay.ready", room.with(json!({ "duration_ms": duration }))),
+            (Some(duration), missing) => {
+                ("replay.ready", room.with(json!({ "duration_ms": duration, "missing_parts": missing })))
+            }
+            (None, 0) => ("replay.fail", room),
+            (None, missing) => ("replay.fail", room.with(json!({ "missing_parts": missing }))),
+        };
+        record(&mut tx, None, action, subject).await?;
         self.commit_replays(tx, &[broadcast.room_id]).await
     }
 
