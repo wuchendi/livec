@@ -26,10 +26,12 @@ pub struct Metrics {
     online: Gauge<i64, AtomicI64>,
     playback: Family<Label, Counter<f64, AtomicU64>>,
     first_picture: Histogram,
+    refresh: Histogram,
 }
 
-impl Default for Metrics {
-    fn default() -> Self {
+impl Metrics {
+    /// `refresh` holds the times that the store measures.
+    pub fn new(refresh: Histogram) -> Self {
         let requests: Histograms =
             Family::new_with_constructor(|| Histogram::new([0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0]));
         let metrics = Self {
@@ -39,12 +41,11 @@ impl Default for Metrics {
             online: Gauge::default(),
             playback: Family::default(),
             first_picture: Histogram::new([0.25, 0.5, 1.0, 2.0, 3.0, 5.0, 8.0, 15.0, 30.0]),
+            refresh,
         };
         metrics.registered()
     }
-}
 
-impl Metrics {
     fn registered(mut self) -> Self {
         let registry = &mut self.registry;
         registry.register("request_seconds", "Time to answer a request, by kind of status", self.requests.clone());
@@ -52,6 +53,7 @@ impl Metrics {
         registry.register("people_online", "People in rooms, without the owners", self.online.clone());
         registry.register("playback_seconds", "Time that players report, playing or stalled", self.playback.clone());
         registry.register("first_picture_seconds", "Time until players show a picture", self.first_picture.clone());
+        registry.register("refresh_seconds", "Time to read the rooms into memory", self.refresh.clone());
         self
     }
 

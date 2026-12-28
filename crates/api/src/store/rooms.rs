@@ -82,11 +82,11 @@ impl Store {
 
     /// Lists up to `limit` rooms that fit, live rooms first, then other active ones.
     pub fn rooms(&self, limit: usize, fits: impl Fn(&Room) -> bool) -> Vec<Room> {
-        self.memory().list.iter().filter(|room| fits(room)).take(limit).cloned().collect()
+        self.memory().iter().filter(|room| fits(room)).take(limit).cloned().collect()
     }
 
     pub fn room(&self, id: Uuid) -> Option<Room> {
-        self.memory().list.iter().find(|room| room.id == id).cloned()
+        self.memory().iter().find(|room| room.id == id).cloned()
     }
 
     pub async fn create_room(&self, owner: Uuid, name: &str, mode: Mode, description: &str, by: Option<&User>) -> Result<Uuid> {

@@ -183,7 +183,7 @@ pub async fn get(user: User, State(app): AppState, Path(id): Path<Uuid>) -> Resu
 pub async fn recordings(_: User, State(app): AppState, Path(id): Path<Uuid>) -> Result<Json<Vec<Value>>, ApiError> {
     app.store.room(id).ok_or(ApiError::NO_ROOM)?;
     let expires = unix_now() + FILES_SECONDS;
-    let recordings = app.store.recordings(id).into_iter().map(|r| {
+    let recordings = app.store.recordings(id).await?.into_iter().map(|r| {
         let url = r.duration_ms.map(|_| app.signer.playlist("replay", r.id, expires));
         json!({ "id": r.id, "started_ms": r.started_ms, "duration_ms": r.duration_ms, "url": url })
     });

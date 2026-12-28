@@ -92,13 +92,13 @@ pub struct App {
 impl App {
     pub fn new(store: Store, stage: LiveKit, config: Config) -> Self {
         Self {
+            metrics: Metrics::new(store.refresh_seconds.clone()),
             store,
             stage,
             signer: PlaybackSigner::new(&config.playback_secret),
             wake: Arc::new(Notify::new()),
             stop: CancellationToken::new(),
             changes: TaskTracker::new(),
-            metrics: Metrics::default(),
             presence: Presence::default(),
             stage_url: config.stage_url,
             stage_verifier: config.stage_verifier,
