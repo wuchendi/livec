@@ -20,7 +20,7 @@ use crate::{
     accounts::{Role, User},
     credential::unix_now,
     limits::MAX_PAUSE,
-    store::{Changed, Room, RoomEdit, Subject},
+    store::{Changed, EndReason, Mode, Room, RoomEdit, Status, Subject},
 };
 
 /// Rooms on the start page.
@@ -34,14 +34,14 @@ const FILES_SECONDS: u64 = 12 * 3600;
 pub struct RoomSummary {
     id: Uuid,
     name: String,
-    mode: String,
+    mode: Mode,
     description: String,
     /// How long people wait between two messages.
     chat_pause_seconds: i32,
     /// People in the room, without the owner.
     online: usize,
-    status: Option<String>,
-    end_reason: Option<String>,
+    status: Option<Status>,
+    end_reason: Option<EndReason>,
     live_ms: Option<i64>,
     can_manage: bool,
     /// Username, for those who manage the room.
@@ -101,22 +101,6 @@ pub async fn list(
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Mode {
-    Standard,
-    Cohost,
-}
-
-impl Mode {
-    fn name(&self) -> &'static str {
-        match self {
-            Self::Standard => "standard",
-            Self::Cohost => "cohost",
-        }
-    }
-}
-
-#[derive(Deserialize)]
 pub struct NewRoom {
     name: String,
     mode: Mode,
@@ -129,7 +113,7 @@ pub async fn create(
     State(app): AppState,
     Json(room): Json<NewRoom>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-    let (name, mode) = (valid_name(&room.name)?, room.mode.name());
+    let (name, mode) = (valid_name(&room.name)?, room.mode);
     let description = valid_description(&room.description)?;
     let id = app.store.create_room(user.id, name, mode, description).await?;
     app.audit(&user, "room.create", Subject::room(id).with(json!({ "name": name, "mode": mode }))).await;
@@ -152,7 +136,7 @@ pub async fn update(
 ) -> Result<StatusCode, ApiError> {
     let edit = RoomEdit {
         name: change.name.as_deref().map(valid_name).transpose()?,
-        mode: change.mode.as_ref().map(Mode::name),
+        mode: change.mode,
         description: change.description.as_deref().map(valid_description).transpose()?,
         chat_pause_seconds: change.chat_pause_seconds,
     };

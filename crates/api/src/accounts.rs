@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::{
     credential::hash,
-    store::{Ended, Store},
+    store::{EndReason, Ended, Store, end_broadcasts},
 };
 
 pub const SESSION_DAYS: i32 = 7;
@@ -119,21 +119,20 @@ pub enum SignIn {
 }
 
 /// Ends the broadcasts in the user's rooms.
-async fn end_broadcasts(tx: &mut PgConnection, user: Uuid) -> Result<Vec<Ended>> {
-    let ended = sqlx::query_as(
-        "UPDATE broadcasts b SET status = 'ended', ended_at = now(), end_reason = 'forced', publisher_id = NULL
-         FROM rooms r WHERE r.id = b.room_id AND r.owner_id = $1 AND b.status <> 'ended'
-         RETURNING b.room_id, b.end_reason AS reason, (extract(epoch FROM now() - b.live_at) * 1000)::bigint AS duration_ms",
+async fn end_broadcasts_of(tx: &mut PgConnection, user: Uuid) -> Result<Vec<Ended>> {
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT b.id FROM broadcasts b JOIN rooms r ON r.id = b.room_id
+         WHERE r.owner_id = $1 AND b.status <> 'ended' FOR UPDATE OF b",
     )
     .bind(user)
-    .fetch_all(tx)
+    .fetch_all(&mut *tx)
     .await?;
-    Ok(ended)
+    Ok(end_broadcasts(tx, &ids, EndReason::Forced).await?)
 }
 
 /// Ends the broadcasts in the user's rooms and takes the user off every stage.
 async fn expel(tx: &mut PgConnection, user: Uuid) -> Result<Vec<Ended>> {
-    let ended = end_broadcasts(&mut *tx, user).await?;
+    let ended = end_broadcasts_of(&mut *tx, user).await?;
     sqlx::query("UPDATE stage_members SET status = 'removed' WHERE user_id = $1 AND status IN ('requested', 'accepted')")
         .bind(user)
         .execute(tx)
@@ -196,7 +195,7 @@ impl Store {
             sqlx::query("DELETE FROM sessions WHERE user_id = $1").bind(id).execute(&mut *tx).await?;
         }
         let is_demoted = role == Some(Role::Viewer) && changed.as_ref().is_some_and(|(_, old)| *old != Role::Viewer);
-        let ended = if is_demoted { end_broadcasts(&mut tx, id).await? } else { vec![] };
+        let ended = if is_demoted { end_broadcasts_of(&mut tx, id).await? } else { vec![] };
         tx.commit().await?;
         self.forget_users();
         if !ended.is_empty() {

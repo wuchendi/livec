@@ -32,8 +32,8 @@ pub fn internal_router(app: Arc<App>) -> Router {
 
 async fn metrics(State(app): AppState) -> Result<String, StatusCode> {
     let mut broadcasts = HashMap::new();
-    for room in app.store.rooms(usize::MAX, Room::is_active) {
-        *broadcasts.entry(room.status.unwrap_or_default()).or_default() += 1;
+    for status in app.store.rooms(usize::MAX, Room::is_active).into_iter().filter_map(|room| room.status) {
+        *broadcasts.entry(status).or_default() += 1;
     }
     let online = app.presence.count().values().sum();
     app.metrics.render(&broadcasts, online).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)

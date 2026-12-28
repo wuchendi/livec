@@ -1,16 +1,27 @@
 //! Rooms and their latest broadcast.
 
+use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use super::{Result, Store};
+use super::{EndReason, Result, Status, Store};
 use crate::credential::hash;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(type_name = "text", rename_all = "snake_case")]
+pub enum Mode {
+    /// One publisher.
+    Standard,
+    /// A stage for the streamer and guests.
+    Cohost,
+}
 
 #[derive(Clone, Debug, sqlx::FromRow)]
 pub struct Room {
     pub id: Uuid,
     pub name: String,
-    pub mode: String,
+    pub mode: Mode,
     pub description: String,
     pub chat_pause_seconds: i32,
     pub owner_id: Option<Uuid>,
@@ -18,8 +29,8 @@ pub struct Room {
     pub owner: Option<String>,
     /// The latest broadcast, like the fields below.
     pub broadcast_id: Option<Uuid>,
-    pub status: Option<String>,
-    pub end_reason: Option<String>,
+    pub status: Option<Status>,
+    pub end_reason: Option<EndReason>,
     /// When it first went live.
     pub live_ms: Option<i64>,
 }
@@ -27,12 +38,12 @@ pub struct Room {
 impl Room {
     /// The latest broadcast has not ended.
     pub fn is_active(&self) -> bool {
-        self.status.as_deref().is_some_and(|status| status != "ended")
+        self.status.is_some_and(|status| status != Status::Ended)
     }
 
     /// The active co-host broadcast.
     pub fn stage(&self) -> Option<Uuid> {
-        self.broadcast_id.filter(|_| self.mode == "cohost" && self.is_active())
+        self.broadcast_id.filter(|_| self.mode == Mode::Cohost && self.is_active())
     }
 }
 
@@ -40,7 +51,7 @@ impl Room {
 #[derive(Clone, Copy, Default)]
 pub struct RoomEdit<'a> {
     pub name: Option<&'a str>,
-    pub mode: Option<&'a str>,
+    pub mode: Option<Mode>,
     pub description: Option<&'a str>,
     pub chat_pause_seconds: Option<i32>,
 }
@@ -77,7 +88,7 @@ impl Store {
         self.memory().list.iter().find(|room| room.id == id).cloned()
     }
 
-    pub async fn create_room(&self, owner: Uuid, name: &str, mode: &str, description: &str) -> Result<Uuid> {
+    pub async fn create_room(&self, owner: Uuid, name: &str, mode: Mode, description: &str) -> Result<Uuid> {
         let id = Uuid::new_v4();
         sqlx::query("INSERT INTO rooms (id, name, mode, owner_id, description) VALUES ($1, $2, $3, $4, $5)")
             .bind(id)
@@ -140,7 +151,7 @@ impl Store {
 }
 
 /// Keeps broadcasts from starting until the transaction ends. Returns the mode of the room.
-async fn lock_room(tx: &mut PgConnection, room: Uuid) -> Result<Option<String>> {
+async fn lock_room(tx: &mut PgConnection, room: Uuid) -> Result<Option<Mode>> {
     sqlx::query_scalar("SELECT mode FROM rooms WHERE id = $1 AND deleted_at IS NULL FOR UPDATE")
         .bind(room)
         .fetch_optional(tx)
