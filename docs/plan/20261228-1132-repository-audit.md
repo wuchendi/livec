@@ -77,4 +77,4 @@ Not included: R6, which depends on the choice of a CDN; the load, soak and devic
 
 ## Annotations
 
-- The product owner approved this scope, including the exception for the label `ai-agent`. Every merge into `main` needs a separate approval.
+- The product owner approved this scope, including the exception for the label `ai-agent`. Reviewed work may be merged into the local `main` without asking; pushing and changing the development site need a separate approval.
