@@ -45,7 +45,7 @@ export const call = (page, method, path, body) => page.evaluate(async ([method, 
 
 export async function fillSignIn(page, username, password) {
   await page.getByLabel('用户名').fill(username);
-  await page.getByLabel('密码').fill(password);
+  await page.getByLabel('密码', { exact: true }).fill(password);
   await button(page, '登录').click();
 }
 export async function signIn(page, path, username = ADMIN, password = ADMIN_PASSWORD) {

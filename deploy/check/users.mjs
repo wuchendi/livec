@@ -4,7 +4,7 @@ const RUN = `check-${Date.now()}`, STREAMER = `${RUN}-s`, VIEWER = `${RUN}-v`, P
 const addUser = async (page, name, role) => {
   await button(page, '新建用户').click();
   await page.getByLabel('用户名').fill(name);
-  await page.getByLabel('密码').fill(PASSWORD);
+  await page.getByLabel('密码', { exact: true }).fill(PASSWORD);
   await page.getByRole('combobox').click();
   await page.getByRole('option', { name: role }).click();
   await button(page, '创建').click();

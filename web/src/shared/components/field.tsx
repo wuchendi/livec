@@ -1,6 +1,7 @@
 import type { ComponentProps } from 'react'
 import { Input } from './ui/input'
 import { Label } from './ui/label'
+import { PasswordInput } from './ui/password-input'
 import {
   Select,
   SelectContent,
@@ -17,7 +18,11 @@ interface FieldProps extends ComponentProps<typeof Input> {
 export const Field = ({ label, ...input }: FieldProps) => (
   <div className="space-y-2">
     <Label htmlFor={input.id}>{label}</Label>
-    <Input {...input} />
+    {input.type === 'password' ? (
+      <PasswordInput {...input} />
+    ) : (
+      <Input {...input} />
+    )}
   </div>
 )
 
