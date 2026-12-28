@@ -1,4 +1,9 @@
-use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    net::SocketAddr,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use anyhow::Context;
 use clap::Parser;
@@ -20,6 +25,8 @@ use tracing_subscriber::EnvFilter;
 const STOP_WITHIN: Duration = Duration::from_secs(15);
 /// A broadcast takes about 1.8 GB per hour and is only copied, so 24 h (43 GB) fit at 24 MB/s.
 const CONVERT_WITHIN: Duration = Duration::from_secs(30 * 60);
+/// Spares the disk from copying the good parts of a long broadcast again and again.
+const RETRY_AFTER: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Parser)]
 #[command(version, about = "livec API server")]
@@ -121,6 +128,8 @@ async fn main() -> anyhow::Result<()> {
         ffmpeg: "ffmpeg".into(),
         keep_days: config.recording_days,
         time_limit: CONVERT_WITHIN,
+        retry_after: RETRY_AFTER,
+        failures: Mutex::default(),
     };
     let reconciler = Reconciler::new(store, Srs::new(config.srs_url)?, stage, config.srs_rtmp_url);
     let stop = app.stop.clone();

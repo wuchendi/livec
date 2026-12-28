@@ -4,9 +4,11 @@
 //! `ready/<broadcast>` with one HLS playlist.
 
 use std::{
+    collections::HashMap,
     fmt::Display,
     path::{Path, PathBuf},
-    time::{Duration, SystemTime},
+    sync::{Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant, SystemTime},
 };
 
 use tokio::{
@@ -25,6 +27,8 @@ const ABANDONED_AFTER: Duration = Duration::from_secs(60);
 /// Clocks of the database and the media server may differ by this much.
 const CLOCK_SKEW_MS: i64 = 2000;
 const GIVE_UP_AFTER_SECONDS: i64 = 3600;
+/// The size of an MPEG-TS packet.
+const PACKET: u64 = 188;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RecorderError {
@@ -32,6 +36,8 @@ pub enum RecorderError {
     Database(#[from] sqlx::Error),
     #[error(transparent)]
     Io(#[from] io::Error),
+    #[error("a recorded file could not be converted")]
+    FailedPart,
 }
 
 pub struct Recorder {
@@ -41,12 +47,24 @@ pub struct Recorder {
     pub keep_days: u16,
     /// For the conversion of one file.
     pub time_limit: Duration,
+    /// Pause after a failed attempt for the same broadcast.
+    pub retry_after: Duration,
+    /// When the last attempt failed, for each broadcast that pauses.
+    pub failures: Mutex<HashMap<Uuid, Instant>>,
 }
 
 struct Part {
     path: PathBuf,
     started_ms: i64,
     is_open: bool,
+}
+
+enum Conversion {
+    /// Without segments, the file has nothing playable.
+    Done(Vec<Segment>),
+    Failed,
+    /// Because of `stop`, or because the file is gone.
+    CutOff,
 }
 
 struct Segment {
@@ -80,15 +98,28 @@ impl Recorder {
         if let Err(error) = self.remove_leftovers().await {
             tracing::warn!(%error, "leftovers of deleted rooms not removed");
         }
-        for broadcast in self.store.unrecorded_broadcasts().await? {
+        let broadcasts = self.store.unrecorded_broadcasts().await?;
+        self.failures().retain(|id, failed_at| failed_at.elapsed() < self.retry_after && broadcasts.iter().any(|b| b.id == *id));
+        for broadcast in broadcasts {
             if stop.is_cancelled() {
                 break;
             }
+            if self.failures().contains_key(&broadcast.id) {
+                continue;
+            }
             if let Err(error) = self.prepare(&broadcast, stop).await {
                 tracing::warn!(%error, broadcast = %broadcast.id, "replay not prepared");
+                // Its files would take space during the pause
+                let work = self.ready(broadcast.id).with_extension("tmp");
+                succeeded(&remove_directory(&work).await, work.display());
+                self.failures().insert(broadcast.id, Instant::now());
             }
         }
         Ok(())
+    }
+
+    fn failures(&self) -> MutexGuard<'_, HashMap<Uuid, Instant>> {
+        self.failures.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Deletes what is no longer needed, and tells whether all of it is gone. After `stop` it only finishes the recording
@@ -141,6 +172,7 @@ impl Recorder {
         if parts.iter().any(|p| p.is_open) {
             return Ok(());
         }
+        let is_late = broadcast.seconds_since_end > GIVE_UP_AFTER_SECONDS;
         let target = self.ready(broadcast.id);
         let work = target.with_extension("tmp");
         // An earlier attempt may have left both
@@ -150,24 +182,32 @@ impl Recorder {
 
         let mut converted = Vec::new();
         let mut playlists = Vec::new();
+        let mut missing_parts = 0;
         for (index, part) in parts.iter().enumerate() {
-            let Some(segments) = self.convert(&part.path, &work, index, stop).await? else { return Ok(()) };
-            if segments.is_empty() {
-                tracing::warn!(file = %part.path.display(), "recorded file is not usable");
-                continue;
+            match self.convert(&part.path, &work, index, stop).await? {
+                Conversion::CutOff => return Ok(()),
+                Conversion::Failed if !is_late => return Err(RecorderError::FailedPart),
+                Conversion::Failed => missing_parts += 1,
+                Conversion::Done(segments) if segments.is_empty() => {
+                    tracing::warn!(file = %part.path.display(), "recorded file has nothing playable");
+                }
+                Conversion::Done(segments) => {
+                    converted.push(&part.path);
+                    playlists.push(segments);
+                    continue;
+                }
             }
-            converted.push(&part.path);
-            playlists.push(segments);
+            remove_output(&work, index).await?;
         }
         if playlists.is_empty() {
             remove_directory(&work).await?;
-            if broadcast.seconds_since_end > GIVE_UP_AFTER_SECONDS {
+            if is_late {
                 // The files may be missing because the room was deleted a moment ago
                 if self.store.raw_rooms(&[broadcast.room_id]).await?.iter().any(|room| room.is_deleted) {
                     return Ok(());
                 }
                 tracing::warn!(broadcast = %broadcast.id, "broadcast has no recording");
-                self.store.save_recording(broadcast, None).await?;
+                self.store.save_recording(broadcast, None, missing_parts).await?;
             }
             return Ok(());
         }
@@ -175,23 +215,22 @@ impl Recorder {
         fs::rename(&work, &target).await?;
 
         let seconds: f64 = playlists.iter().flatten().map(|s| s.seconds).sum();
-        self.store.save_recording(broadcast, Some(milliseconds(seconds))).await?;
+        self.store.save_recording(broadcast, Some(milliseconds(seconds)), missing_parts).await?;
         for path in converted {
             unless_missing(fs::remove_file(path).await)?;
         }
-        tracing::info!(broadcast = %broadcast.id, parts = playlists.len(), seconds, "replay ready");
+        tracing::info!(broadcast = %broadcast.id, parts = playlists.len(), missing_parts, seconds, "replay ready");
         Ok(())
     }
 
-    /// Cuts one file into HLS segments without re-encoding. Returns no segments when the file is not usable, and `None` when
-    /// the attempt must end: because of `stop`, or because the file is gone.
+    /// Cuts one file into HLS segments without re-encoding.
     async fn convert(
         &self,
         input: &Path,
         output: &Path,
         index: usize,
         stop: &CancellationToken,
-    ) -> Result<Option<Vec<Segment>>, RecorderError> {
+    ) -> Result<Conversion, RecorderError> {
         let playlist = output.join(format!("{index}.m3u8"));
         let conversion = Command::new(&self.ffmpeg)
             // A crash cuts the last packet of a file; discarding it saves the rest
@@ -203,24 +242,21 @@ impl Recorder {
             .arg(&playlist)
             .kill_on_drop(true)
             .output();
-        let failure = match stop.run_until_cancelled(timeout(self.time_limit, conversion)).await {
-            None => return Ok(None),
-            Some(Err(_)) => Some("time limit reached".into()),
-            Some(Ok(result)) => {
-                let result = result?;
-                (!result.status.success()).then(|| String::from_utf8_lossy(&result.stderr).into_owned())
-            }
+        let result = match stop.run_until_cancelled(timeout(self.time_limit, conversion)).await {
+            None => return Ok(Conversion::CutOff),
+            Some(Err(_)) => Err("time limit reached".into()),
+            Some(Ok(Err(error))) => Err(error.to_string()),
+            Some(Ok(Ok(result))) if result.status.success() => read_output(&playlist).await?,
+            Some(Ok(Ok(result))) => Err(String::from_utf8_lossy(&result.stderr).into_owned()),
         };
-        if let Some(message) = failure {
-            if !fs::try_exists(input).await? {
-                return Ok(None);
+        match result {
+            Ok(segments) => Ok(Conversion::Done(segments)),
+            Err(_) if !fs::try_exists(input).await? => Ok(Conversion::CutOff),
+            Err(message) => {
+                tracing::warn!(file = %input.display(), message, "FFmpeg failed");
+                Ok(Conversion::Failed)
             }
-            tracing::warn!(file = %input.display(), message, "FFmpeg failed");
-            return Ok(Some(Vec::new()));
         }
-        let segments = read_segments(&fs::read_to_string(&playlist).await?);
-        fs::remove_file(playlist).await?;
-        Ok(Some(segments))
     }
 
     /// Deletes recorded files of deleted rooms, and files that no replay used within the retention period, except in rooms
@@ -298,6 +334,33 @@ async fn read_parts(directory: &Path) -> Result<Vec<Part>, RecorderError> {
     Ok(parts)
 }
 
+/// Takes the segments of one part from its playlist, or tells what is cut off: FFmpeg reports no error when the disk is full.
+async fn read_output(playlist: &Path) -> io::Result<Result<Vec<Segment>, String>> {
+    let text = match fs::read_to_string(playlist).await {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Ok(Vec::new())),
+        text => text?,
+    };
+    if !text.trim_end().ends_with("#EXT-X-ENDLIST") {
+        return Ok(Err("the playlist is cut off".into()));
+    }
+    let mut segments = Vec::new();
+    for segment in read_segments(&text) {
+        let name = &segment.lines[1];
+        let size = match fs::metadata(playlist.with_file_name(name)).await {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            file => Some(file?.len()),
+        };
+        match size {
+            // The input has codec headers but no frames. On a full disk the playlist would be cut off too
+            Some(0) if segment.seconds == 0.0 => {}
+            Some(size) if size > 0 && size.is_multiple_of(PACKET) => segments.push(segment),
+            _ => return Ok(Err(format!("segment {name} is cut off"))),
+        }
+    }
+    fs::remove_file(playlist).await?;
+    Ok(Ok(segments))
+}
+
 fn read_segments(playlist: &str) -> Vec<Segment> {
     let lines: Vec<&str> = playlist.lines().collect();
     let segments = lines.windows(2).filter_map(|pair| {
@@ -341,6 +404,16 @@ async fn file_names(directory: &Path) -> io::Result<Vec<String>> {
         names.extend(entry.file_name().into_string());
     }
     Ok(names)
+}
+
+/// Removes what FFmpeg wrote for the part with the given index.
+async fn remove_output(work: &Path, index: usize) -> io::Result<()> {
+    for name in file_names(work).await? {
+        if name.split(['-', '.']).next() == Some(index.to_string().as_str()) {
+            fs::remove_file(work.join(name)).await?;
+        }
+    }
+    Ok(())
 }
 
 async fn remove_directory(directory: &Path) -> io::Result<()> {
