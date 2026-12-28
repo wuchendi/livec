@@ -218,6 +218,11 @@ impl Setup {
         self.dir.path().join(format!("ready/{}/{file}", self.broadcast))
     }
 
+    /// The text of the recorded file that a published segment was made from.
+    fn text(&self, segment: &str) -> String {
+        fs::read_to_string(self.ready(segment)).unwrap().trim_end().into()
+    }
+
     /// Audit entries about replays, oldest first.
     async fn audited(&self) -> Vec<(String, Option<Value>)> {
         let (entries, _) = self.recorder.store.audit_log(1, Some("replay"), None).await.unwrap();
@@ -245,7 +250,7 @@ async fn joins_all_parts_in_order(pool: PgPool) {
     let playlist = fs::read_to_string(s.ready("index.m3u8")).unwrap();
     assert!(playlist.contains("0-00000.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:2.500000,\n1-00000.ts\n#EXT-X-ENDLIST"), "{playlist}");
     assert!(playlist.contains("#EXT-X-TARGETDURATION:3\n"));
-    assert_eq!(fs::read_to_string(s.ready("0-00000.ts")).unwrap(), "first");
+    assert_eq!(s.text("0-00000.ts"), "first");
     assert!(!first.exists() && !second.exists());
     assert!(earlier.exists(), "files of other broadcasts stay");
 }
@@ -274,17 +279,34 @@ async fn repeats_a_failed_part(pool: PgPool) {
     fs::write(&parts[1], "second").unwrap();
     s.round().await;
     assert_eq!(s.durations().await, [Some(7500)]);
-    let contents = [0, 1, 2].map(|index| fs::read_to_string(s.ready(&format!("{index}-00000.ts"))).unwrap());
-    assert_eq!(contents, ["first", "second", "third"]);
+    assert_eq!(["0-00000.ts", "1-00000.ts", "2-00000.ts"].map(|file| s.text(file)), ["first", "second", "third"]);
     assert!(parts.iter().all(|part| !part.exists()));
     assert_eq!(s.audited().await, [("replay.ready".into(), Some(json!({ "duration_ms": 7500 })))]);
+}
+
+#[sqlx::test]
+async fn repeats_a_part_that_did_not_fit_on_the_disk(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    let part = s.record(90, 50, "", "");
+    s.record(40, 1, "", "second");
+    for cut in ["empty playlist", "cut playlist", "empty segment", "cut segment", "missing segment"] {
+        fs::write(&part, cut).unwrap();
+        s.prepare().await;
+        assert!(fs::read_dir(s.dir.path().join("ready")).unwrap().next().is_none(), "{cut}");
+        s.assert_waiting().await;
+    }
+    fs::write(&part, "first").unwrap();
+    s.prepare().await;
+    assert_eq!(s.durations().await, [Some(5000)]);
+    assert_eq!(["0-00000.ts", "1-00000.ts"].map(|file| s.text(file)), ["first", "second"]);
+    assert!(!part.exists());
 }
 
 #[sqlx::test]
 async fn gives_up_a_failed_part_after_an_hour(pool: PgPool) {
     let s = Setup::new(pool).await;
     s.begin_earlier().await;
-    let broken = [s.record(7290, 7250, "", "broken"), s.record(7200, 7150, "", "broken")];
+    let broken = [s.record(7290, 7250, "", "broken"), s.record(7200, 7150, "", "cut segment")];
     let good = s.record(7100, 7000, "", "good");
     s.round().await;
     s.assert_waiting().await;
@@ -400,12 +422,12 @@ async fn repeats_when_ffmpeg_cannot_be_started(pool: PgPool) {
 #[sqlx::test]
 async fn leaves_out_parts_with_nothing_playable(pool: PgPool) {
     let s = Setup::new(pool).await;
-    let empty = [s.record(90, 60, "", "no segments"), s.record(50, 30, "", "no playlist")];
+    let empty = [s.record(90, 80, "", "no segments"), s.record(70, 60, "", "no playlist"), s.record(50, 30, "", "no frames")];
     s.record(20, 1, "", "good");
     s.round().await;
     assert_eq!(s.durations().await, [Some(2500)]);
     assert!(empty.iter().all(|part| part.exists()));
-    assert_eq!(s.published(), ["2-00000.ts", "index.m3u8"]);
+    assert_eq!(s.published(), ["3-00000.ts", "index.m3u8"]);
     assert_eq!(s.audited().await, [("replay.ready".into(), Some(json!({ "duration_ms": 2500 })))]);
 }
 

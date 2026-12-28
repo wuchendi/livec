@@ -74,13 +74,8 @@ impl Store {
         .await
     }
 
-    /// Without a duration, the broadcast has no usable recording.
-    pub async fn save_recording(&self, broadcast: &UnrecordedBroadcast, duration_ms: Option<i64>) -> Result<()> {
-        self.save_incomplete_recording(broadcast, duration_ms, 0).await
-    }
-
-    /// Like `save_recording`, with the number of parts that could not be converted.
-    pub async fn save_incomplete_recording(
+    /// Without a duration, the broadcast has no usable recording. `missing_parts` could not be converted.
+    pub async fn save_recording(
         &self,
         broadcast: &UnrecordedBroadcast,
         duration_ms: Option<i64>,

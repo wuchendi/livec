@@ -27,6 +27,8 @@ const ABANDONED_AFTER: Duration = Duration::from_secs(60);
 /// Clocks of the database and the media server may differ by this much.
 const CLOCK_SKEW_MS: i64 = 2000;
 const GIVE_UP_AFTER_SECONDS: i64 = 3600;
+/// The size of an MPEG-TS packet.
+const PACKET: u64 = 188;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RecorderError {
@@ -205,7 +207,7 @@ impl Recorder {
                     return Ok(());
                 }
                 tracing::warn!(broadcast = %broadcast.id, "broadcast has no recording");
-                self.store.save_incomplete_recording(broadcast, None, missing_parts).await?;
+                self.store.save_recording(broadcast, None, missing_parts).await?;
             }
             return Ok(());
         }
@@ -213,7 +215,7 @@ impl Recorder {
         fs::rename(&work, &target).await?;
 
         let seconds: f64 = playlists.iter().flatten().map(|s| s.seconds).sum();
-        self.store.save_incomplete_recording(broadcast, Some(milliseconds(seconds)), missing_parts).await?;
+        self.store.save_recording(broadcast, Some(milliseconds(seconds)), missing_parts).await?;
         for path in converted {
             unless_missing(fs::remove_file(path).await)?;
         }
@@ -240,25 +242,21 @@ impl Recorder {
             .arg(&playlist)
             .kill_on_drop(true)
             .output();
-        let failure = match stop.run_until_cancelled(timeout(self.time_limit, conversion)).await {
+        let result = match stop.run_until_cancelled(timeout(self.time_limit, conversion)).await {
             None => return Ok(Conversion::CutOff),
-            Some(Err(_)) => Some("time limit reached".into()),
-            Some(Ok(Err(error))) => Some(error.to_string()),
-            Some(Ok(Ok(result))) => (!result.status.success()).then(|| String::from_utf8_lossy(&result.stderr).into_owned()),
+            Some(Err(_)) => Err("time limit reached".into()),
+            Some(Ok(Err(error))) => Err(error.to_string()),
+            Some(Ok(Ok(result))) if result.status.success() => read_output(&playlist).await?,
+            Some(Ok(Ok(result))) => Err(String::from_utf8_lossy(&result.stderr).into_owned()),
         };
-        if let Some(message) = failure {
-            if !fs::try_exists(input).await? {
-                return Ok(Conversion::CutOff);
+        match result {
+            Ok(segments) => Ok(Conversion::Done(segments)),
+            Err(_) if !fs::try_exists(input).await? => Ok(Conversion::CutOff),
+            Err(message) => {
+                tracing::warn!(file = %input.display(), message, "FFmpeg failed");
+                Ok(Conversion::Failed)
             }
-            tracing::warn!(file = %input.display(), message, "FFmpeg failed");
-            return Ok(Conversion::Failed);
         }
-        let segments = match fs::read_to_string(&playlist).await {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Conversion::Done(Vec::new())),
-            text => read_segments(&text?),
-        };
-        fs::remove_file(playlist).await?;
-        Ok(Conversion::Done(segments))
     }
 
     /// Deletes recorded files of deleted rooms, and files that no replay used within the retention period, except in rooms
@@ -334,6 +332,33 @@ async fn read_parts(directory: &Path) -> Result<Vec<Part>, RecorderError> {
     }
     parts.sort_by_key(|p| p.started_ms);
     Ok(parts)
+}
+
+/// Takes the segments of one part from its playlist, or tells what is cut off: FFmpeg reports no error when the disk is full.
+async fn read_output(playlist: &Path) -> io::Result<Result<Vec<Segment>, String>> {
+    let text = match fs::read_to_string(playlist).await {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Ok(Vec::new())),
+        text => text?,
+    };
+    if !text.trim_end().ends_with("#EXT-X-ENDLIST") {
+        return Ok(Err("the playlist is cut off".into()));
+    }
+    let mut segments = Vec::new();
+    for segment in read_segments(&text) {
+        let name = &segment.lines[1];
+        let size = match fs::metadata(playlist.with_file_name(name)).await {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            file => Some(file?.len()),
+        };
+        match size {
+            // The input has codec headers but no frames. On a full disk the playlist would be cut off too
+            Some(0) if segment.seconds == 0.0 => {}
+            Some(size) if size > 0 && size.is_multiple_of(PACKET) => segments.push(segment),
+            _ => return Ok(Err(format!("segment {name} is cut off"))),
+        }
+    }
+    fs::remove_file(playlist).await?;
+    Ok(Ok(segments))
 }
 
 fn read_segments(playlist: &str) -> Vec<Segment> {
