@@ -7,10 +7,11 @@ use std::{
 };
 
 use axum::{
+    Router,
     body::{Body, to_bytes},
     http::{Request, StatusCode, request::Builder},
 };
-use futures_util::StreamExt;
+use futures_util::{FutureExt, StreamExt};
 use livec_api::{
     accounts::Role,
     credential::{hash, unix_now},
@@ -23,6 +24,11 @@ use livec_api::{
 use livekit_api::access_token::TokenVerifier;
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    time::{sleep, timeout},
+};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -622,8 +628,10 @@ async fn callbacks_check_secret_and_playback_signature(pool: PgPool) {
     let owner = add_user(&app, "owner", Role::Streamer).await;
     let room = app.store.create_room(owner, "room", "standard", "").await.unwrap();
     app.store.create_broadcast(room).await.unwrap();
-    let query = app.signer.query(room, unix_now() + 60);
+    let expires = unix_now() + 60;
+    let query = app.signer.query(room, expires);
     let old = app.signer.query(room, unix_now() - 1);
+    let [live, replay] = ["live", "replay"].map(|kind| app.signer.playlist(kind, room, expires));
     let store = app.store.clone();
     let router = internal_router(app);
     let call = async |secret: &str, action: &str, param: String| {
@@ -640,6 +648,24 @@ async fn callbacks_check_secret_and_playback_signature(pool: PgPool) {
     assert_eq!(call("hook", "on_play", format!("app=live&stream={room}&{query}")).await.1, Some(0));
     assert_eq!(call("hook", "on_play", format!("?{old}")).await.1, Some(1));
     assert_eq!(call("hook", "on_play", String::new()).await.1, Some(1));
+    let signature = |playlist: &str| playlist.split('/').nth(4).unwrap().to_owned();
+    for playlist in [&live, &replay] {
+        let param = format!("?exp={expires}&sig={}", signature(playlist));
+        assert_eq!(call("hook", "on_play", param).await.1, Some(1), "{playlist}");
+    }
+
+    let file = async |kind: &str, signature: &str| {
+        let path = format!("/{kind}/{room}/{expires}/{signature}/index.m3u8");
+        let request = Request::get("/authorize/files").header("x-forwarded-uri", path).body(Body::empty()).unwrap();
+        router.clone().oneshot(request).await.unwrap().status()
+    };
+    let (flv, live, replay) = (query.split_once("sig=").unwrap().1, signature(&live), signature(&replay));
+    for (kind, right, wrong) in [("live", &live, &replay), ("replay", &replay, &live)] {
+        assert_eq!(file(kind, right).await, StatusCode::NO_CONTENT, "{kind}");
+        assert_eq!(file(kind, wrong).await, StatusCode::UNAUTHORIZED, "{kind} with the signature of the other");
+        assert_eq!(file(kind, flv).await, StatusCode::UNAUTHORIZED, "{kind} with the signature of FLV");
+    }
+
     assert_eq!(call("hook", "on_publish", "?key=".into()).await.1, Some(1), "a room without a key");
     store.set_stream_key(room, "key").await.unwrap();
     assert_eq!(call("hook", "on_publish", "?key=wrong".into()).await.1, Some(1));
@@ -808,6 +834,28 @@ async fn absent_guest_frees_the_seat(pool: PgPool) {
     assert_eq!(s.seat(guest).await, "left");
     let left = json!([null, "stage.leave", "room", { "guest": "guest", "status": "left" }]);
     assert_eq!(audit(&s.store, &["actor", "action", "room", "detail"]).await.last(), Some(&left));
+}
+
+#[sqlx::test]
+async fn requests_for_a_seat_are_limited(pool: PgPool) {
+    let app = app(pool).await;
+    let owner = add_user(&app, "owner", Role::Streamer).await;
+    for name in ["ann", "bob"] {
+        add_user(&app, name, Role::Viewer).await;
+    }
+    let room = app.store.create_room(owner, "room", "cohost", "").await.unwrap();
+    app.store.create_broadcast(room).await.unwrap();
+    let seat = format!("/api/rooms/{room}/stage/seat");
+    for _ in 0..5 {
+        assert_eq!(send(&app, "POST", &seat, "ann", json!({})).await.0, StatusCode::NO_CONTENT);
+        assert_eq!(send(&app, "DELETE", &seat, "ann", json!({})).await.0, StatusCode::NO_CONTENT);
+    }
+    let entries = audit(&app.store, &[]).await.len();
+    let refused = (StatusCode::TOO_MANY_REQUESTS, json!({ "error": "too_many_requests" }));
+    assert_eq!(send(&app, "POST", &seat, "ann", json!({})).await, refused);
+    assert_eq!(send(&app, "DELETE", &seat, "ann", json!({})).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(audit(&app.store, &[]).await.len(), entries);
+    assert_eq!(send(&app, "POST", &seat, "bob", json!({})).await.0, StatusCode::NO_CONTENT);
 }
 
 #[sqlx::test]
@@ -1209,6 +1257,69 @@ async fn bans_and_deletions_end_what_a_user_does(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn taking_the_streamer_role_away_ends_the_broadcast(pool: PgPool) {
+    let app = app(pool).await;
+    add_user(&app, "adm", Role::Admin).await;
+    let host = add_user(&app, "host", Role::Streamer).await;
+    let stage = app.store.create_room(host, "stage", "cohost", "").await.unwrap();
+    let show = app.store.create_broadcast(stage).await.unwrap().unwrap();
+
+    for (name, role, old) in [("ann", Role::Streamer, "streamer"), ("bob", Role::Admin, "admin")] {
+        let user = add_user(&app, name, role).await;
+        let own = app.store.create_room(user, name, "standard", "").await.unwrap();
+        app.store.set_stream_key(own, "key").await.unwrap();
+        let broadcast = app.store.create_broadcast(own).await.unwrap().unwrap();
+        assert!(app.store.accept_publisher(own, "c1", KEY).await.unwrap());
+        assert!(app.store.picture_seen(broadcast, "c1").await.unwrap());
+        app.store.request_seat(show, user).await.unwrap();
+        let member = app.store.seat(show, user).await.unwrap().unwrap().id;
+        assert_eq!(app.store.accept_member(show, member).await.unwrap(), Accepted::Yes);
+
+        let path = format!("/api/users/{user}");
+        assert_eq!(send(&app, "PATCH", &path, "adm", json!({ "role": "viewer" })).await.0, StatusCode::NO_CONTENT);
+        let ended = app.store.room(own).unwrap();
+        assert_eq!((ended.status.as_deref(), ended.end_reason.as_deref()), (Some("ended"), Some("forced")), "{old}");
+        assert!(!app.store.accept_publisher(own, "c2", KEY).await.unwrap(), "the key is no longer accepted");
+        assert_eq!(app.store.messages(own).await.unwrap().last().unwrap().kind, "ended");
+        assert!(app.wake.notified().now_or_never().is_some());
+
+        let entries = audit(&app.store, &["actor", "action", "room", "detail"]).await;
+        let (update, end) = (&entries[entries.len() - 2], &entries[entries.len() - 1]);
+        let detail = json!({ "user": name, "changes": { "role": [old, "viewer"] }, "is_password_reset": false });
+        assert_eq!(update, &json!(["adm", "user.update", null, detail]));
+        assert_eq!((&end[0], &end[1], &end[2]), (&json!("adm"), &json!("broadcast.end"), &json!(name)));
+        assert_eq!(end[3]["reason"], "forced");
+
+        // Viewers may be guests
+        let seat = send(&app, "GET", &format!("/api/rooms/{stage}/stage/seat"), name, json!({})).await.1;
+        assert_eq!(seat["status"], "accepted");
+        assert_eq!(app.store.room(stage).unwrap().status.as_deref(), Some("ready"));
+    }
+}
+
+#[sqlx::test]
+async fn other_changes_of_a_user_end_nothing(pool: PgPool) {
+    let app = app(pool).await;
+    add_user(&app, "adm", Role::Admin).await;
+    let ann = add_user(&app, "ann", Role::Streamer).await;
+    let own = app.store.create_room(ann, "own", "standard", "").await.unwrap();
+    app.store.set_stream_key(own, "key").await.unwrap();
+    app.store.create_broadcast(own).await.unwrap();
+    let path = format!("/api/users/{ann}");
+    for change in [
+        json!({ "role": "streamer" }),
+        json!({ "role": "admin" }),
+        json!({ "role": "streamer" }),
+        json!({ "password": "long password" }),
+    ] {
+        assert_eq!(send(&app, "PATCH", &path, "adm", change.clone()).await.0, StatusCode::NO_CONTENT);
+        assert_eq!(app.store.room(own).unwrap().status.as_deref(), Some("ready"), "{change}");
+        assert!(app.store.accept_publisher(own, "c1", KEY).await.unwrap(), "{change}");
+    }
+    assert!(!audit(&app.store, &["action"]).await.contains(&json!(["broadcast.end"])));
+}
+
+#[sqlx::test]
 async fn the_owner_learns_who_ended_the_broadcast(pool: PgPool) {
     let app = app(pool).await;
     add_user(&app, "adm", Role::Admin).await;
@@ -1344,4 +1455,121 @@ async fn stopping_ends_open_chats(pool: PgPool) {
     app.stop.cancel();
     let end = tokio::time::timeout(Duration::from_secs(5), follower.0.next()).await.unwrap();
     assert!(end.is_none());
+}
+
+/// Serves the router and sends a request over a connection of its own.
+async fn connect(router: Router, method: &str, path: &str, token: &str, body: &Value) -> TcpStream {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut stream = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+    tokio::spawn(async { axum::serve(listener, router).await });
+    let body = body.to_string();
+    let request = format!(
+        "{method} {path} HTTP/1.1\r\nhost: livec\r\norigin: https://livec\r\ncookie: __Host-livec={token}\r\n\
+         content-type: application/json\r\ncontent-length: {}\r\nx-real-ip: 192.0.2.1\r\nuser-agent: Browser\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    stream
+}
+
+/// Waits until the query gives true.
+async fn until(pool: &PgPool, query: &'static str) {
+    let check = async {
+        while !sqlx::query_scalar::<_, bool>(query).fetch_one(pool).await.unwrap() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    };
+    timeout(Duration::from_secs(5), check).await.unwrap();
+}
+
+/// Ends the connection before the answer and waits until the server has noticed.
+async fn hang_up(mut stream: TcpStream) {
+    stream.shutdown().await.unwrap();
+    let mut answer = vec![];
+    timeout(Duration::from_secs(5), stream.read_to_end(&mut answer)).await.unwrap().unwrap();
+    assert!(answer.is_empty(), "{}", String::from_utf8_lossy(&answer));
+}
+
+async fn finish_changes(app: &App) {
+    app.changes.close();
+    timeout(Duration::from_secs(5), app.changes.wait()).await.unwrap();
+}
+
+const AUDIT_IS_STUCK: &str = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation = 'audit_log'::regclass AND NOT granted
+    AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))";
+
+#[sqlx::test]
+async fn a_change_is_recorded_without_its_client(pool: PgPool) {
+    let app = app(pool).await;
+    add_user(&app, "adm", Role::Admin).await;
+    let ann = add_user(&app, "ann", Role::Viewer).await;
+    let mut lock = app.store.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE audit_log IN EXCLUSIVE MODE").execute(&mut *lock).await.unwrap();
+
+    let stream = connect(public_router(app.clone()), "PUT", &format!("/api/users/{ann}/ban"), "adm", &json!({})).await;
+    until(&app.store.pool, AUDIT_IS_STUCK).await;
+    hang_up(stream).await;
+    lock.rollback().await.unwrap();
+    finish_changes(&app).await;
+
+    let entries = audit(&app.store, &["actor", "action", "ip", "user_agent"]).await;
+    assert_eq!(entries, [json!(["adm", "user.ban", "192.0.2.1", "Browser"])]);
+    assert!(audit(&app.store, &["request_id"]).await[0][0].is_string());
+}
+
+#[sqlx::test]
+async fn a_change_takes_effect_without_its_client(pool: PgPool) {
+    let app = app(pool).await;
+    add_user(&app, "adm", Role::Admin).await;
+    let ann = add_user(&app, "ann", Role::Streamer).await;
+    let room = app.store.create_room(ann, "a", "standard", "").await.unwrap();
+    app.store.set_stream_key(room, "key").await.unwrap();
+    let broadcast = app.store.create_broadcast(room).await.unwrap().unwrap();
+    app.store.accept_publisher(room, "c1", KEY).await.unwrap();
+    app.store.picture_seen(broadcast, "c1").await.unwrap();
+    assert_eq!(send(&app, "GET", "/api/me", "ann", json!({})).await.0, StatusCode::OK);
+    sqlx::raw_sql(
+        "CREATE FUNCTION wait() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(1); RETURN NULL; END $$;
+         CREATE CONSTRAINT TRIGGER slow_commit AFTER UPDATE ON users DEFERRABLE INITIALLY DEFERRED
+             FOR EACH ROW EXECUTE FUNCTION wait();",
+    )
+    .execute(&app.store.pool)
+    .await
+    .unwrap();
+
+    let stream = connect(public_router(app.clone()), "PUT", &format!("/api/users/{ann}/ban"), "adm", &json!({})).await;
+    let is_committing =
+        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event = 'PgSleep')";
+    until(&app.store.pool, is_committing).await;
+    hang_up(stream).await;
+    finish_changes(&app).await;
+
+    assert_eq!(send(&app, "GET", "/api/me", "ann", json!({})).await.0, StatusCode::UNAUTHORIZED);
+    let entries = audit(&app.store, &["actor", "action"]).await;
+    assert!(entries.ends_with(&[json!(["adm", "user.ban"]), json!(["adm", "broadcast.end"])]), "{entries:?}");
+    let marks = app.store.messages(room).await.unwrap();
+    assert_eq!(marks.iter().map(|m| m.kind.as_str()).collect::<Vec<_>>(), ["live", "ended"]);
+    assert!(app.wake.notified().now_or_never().is_some());
+}
+
+#[sqlx::test]
+async fn a_callback_finishes_without_the_media_server(pool: PgPool) {
+    let app = app(pool).await;
+    let ann = add_user(&app, "ann", Role::Streamer).await;
+    let room = app.store.create_room(ann, "a", "standard", "").await.unwrap();
+    app.store.set_stream_key(room, "key").await.unwrap();
+    app.store.create_broadcast(room).await.unwrap().unwrap();
+    let mut lock = app.store.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE audit_log IN EXCLUSIVE MODE").execute(&mut *lock).await.unwrap();
+
+    let hook = json!({ "action": "on_publish", "client_id": "c1", "app": "live", "stream": room, "param": "?key=key" });
+    let stream = connect(internal_router(app.clone()), "POST", "/hooks/srs?secret=hook", "", &hook).await;
+    until(&app.store.pool, AUDIT_IS_STUCK).await;
+    hang_up(stream).await;
+    lock.rollback().await.unwrap();
+    finish_changes(&app).await;
+
+    let entries = audit(&app.store, &["actor", "action", "ip", "user_agent", "request_id"]).await;
+    assert_eq!(entries, [json!([null, "broadcast.connect", null, null, null])]);
+    assert!(app.wake.notified().now_or_never().is_some());
 }

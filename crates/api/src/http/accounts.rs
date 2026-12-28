@@ -68,6 +68,10 @@ impl App {
     /// Records what an admin did to a user, and the broadcasts that it ended.
     async fn audit_removal(&self, admin: &User, action: &str, username: &str, ended: &[Ended]) {
         self.audit(admin, action, Subject::detail(json!({ "user": username }))).await;
+        self.audit_ends(admin, ended).await;
+    }
+
+    async fn audit_ends(&self, admin: &User, ended: &[Ended]) {
         for broadcast in ended {
             self.audit(admin, "broadcast.end", Subject::ended(broadcast)).await;
         }
@@ -171,13 +175,18 @@ pub async fn update_user(
     }
     let password = change.password.as_deref();
     password.map(check_password).transpose()?;
-    let (username, old_role) = app.store.update_user(id, change.role, password).await?.ok_or(ApiError::NO_USER)?;
+    let changed = app.store.update_user(id, change.role, password).await?;
+    let (username, old_role, ended) = changed.ok_or(ApiError::NO_USER)?;
+    if !ended.is_empty() {
+        app.wake.notify_one();
+    }
     let new_role = change.role.filter(|role| *role != old_role);
     if new_role.is_some() || password.is_some() {
         let changes = new_role.map(|role| json!({ "role": [old_role, role] }));
         let detail = json!({ "user": username, "changes": changes, "is_password_reset": password.is_some() });
         app.audit(&admin, "user.update", Subject::detail(detail)).await;
     }
+    app.audit_ends(&admin, &ended).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
