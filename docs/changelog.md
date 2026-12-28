@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-28 01:34 [progress]
+
+A streamer can have only one active broadcast over all own rooms (ROOM-4). The database enforces it, and it counts for the owner of the room even when an admin starts the broadcast. This completes 20261225-0607-backend-core.
+
 ## 2026-12-25 14:10 [progress]
 
 Hardened the platform. The session is in a cookie that scripts cannot read, and changes from other sites are refused. There is no default admin password any more, and new passwords need 10 characters. Every HLS file needs a signature. A Caddy front replaces the replay server and sets the security headers. The service, SRS and the front run without root. CI runs the tests, the core and recording checks, and the dependency and secret scans.

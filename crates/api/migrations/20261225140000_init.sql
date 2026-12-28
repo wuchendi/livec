@@ -32,6 +32,8 @@ CREATE INDEX rooms_owner ON rooms (owner_id);
 CREATE TABLE broadcasts (
     id uuid PRIMARY KEY,
     room_id uuid NOT NULL REFERENCES rooms (id),
+    -- A copy of the room's owner, for the limit of one active broadcast
+    owner_id uuid REFERENCES users (id) ON DELETE SET NULL,
     status text NOT NULL DEFAULT 'ready' CHECK (status IN ('ready', 'live', 'interrupted', 'ended')),
     publisher_id text,
     publisher_at timestamptz,
@@ -44,6 +46,8 @@ CREATE TABLE broadcasts (
     end_reason text CHECK (end_reason IN ('stopped', 'forced', 'never_started', 'publisher_lost'))
 );
 CREATE UNIQUE INDEX broadcasts_one_active ON broadcasts (room_id) WHERE status <> 'ended';
+CREATE UNIQUE INDEX broadcasts_one_active_per_owner ON broadcasts (owner_id) WHERE status <> 'ended';
+CREATE INDEX broadcasts_owner ON broadcasts (owner_id);
 CREATE INDEX broadcasts_latest ON broadcasts (room_id, created_at DESC);
 
 -- Single-use credentials for publishing from a browser

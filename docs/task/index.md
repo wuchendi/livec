@@ -34,7 +34,7 @@ Each task is a single line linking to its detail file. All detailed information 
 ## Tasks
 
 - [-] [**20261225-0222-media-link-validation Validate standard and co-host media links**](20261225-0222-media-link-validation.md) `P1`
-- [-] [**20261225-0607-backend-core Build the backend core**](20261225-0607-backend-core.md) `P1`
+- [x] [**20261225-0607-backend-core Build the backend core**](20261225-0607-backend-core.md) `P1`
 - [d] [**20261225-0638-cohost-core Add co-hosting to the core flow**](20261225-0638-cohost-core.md) `P1`
 - [d] [**20261225-0703-web-rooms-playback Add the web app with room management and resilient playback**](20261225-0703-web-rooms-playback.md) `P1`
 - [d] [**20261225-0735-recording-replay Record broadcasts and offer replays**](20261225-0735-recording-replay.md) `P1`

@@ -25,12 +25,12 @@ pub enum PublishCredential<'a> {
 }
 
 impl Store {
-    /// Returns `None` when the room does not exist or already has an active broadcast.
+    /// Returns `None` when the room does not exist, or it or another room of its owner has an active broadcast.
     pub async fn create_broadcast(&self, room: Uuid) -> Result<Option<Uuid>> {
         // The row lock waits for a concurrent change of the room
         let created = sqlx::query_scalar(
-            "INSERT INTO broadcasts (id, room_id) SELECT $1, id FROM rooms WHERE id = $2 AND deleted_at IS NULL FOR SHARE
-             ON CONFLICT (room_id) WHERE status <> 'ended' DO NOTHING RETURNING id",
+            "INSERT INTO broadcasts (id, room_id, owner_id) SELECT $1, id, owner_id FROM rooms WHERE id = $2 AND deleted_at IS NULL FOR SHARE
+             ON CONFLICT DO NOTHING RETURNING id",
         )
         .bind(Uuid::new_v4())
         .bind(room)

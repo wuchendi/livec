@@ -274,6 +274,33 @@ async fn a_room_has_one_active_broadcast(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn an_owner_has_one_active_broadcast_over_all_rooms(pool: PgPool) {
+    let app = app(pool).await;
+    let ann = add_user(&app, "ann", Role::Streamer).await;
+    let bob = add_user(&app, "bob", Role::Streamer).await;
+    add_user(&app, "adm", Role::Admin).await;
+    let (a, b) =
+        (app.store.create_room(ann, "a", "standard").await.unwrap(), app.store.create_room(ann, "b", "cohost").await.unwrap());
+    let other = app.store.create_room(bob, "c", "standard").await.unwrap();
+    let call = async |method: &str, room: Uuid, token: &str| {
+        send(&app, method, &format!("/api/rooms/{room}/broadcast"), token, json!({})).await
+    };
+
+    let results = tokio::join!(call("POST", a, "ann"), call("POST", b, "ann"));
+    let codes = [results.0.0, results.1.0];
+    assert!(codes.contains(&StatusCode::CREATED) && codes.contains(&StatusCode::CONFLICT), "{codes:?}");
+    let (busy, idle) = if codes[0] == StatusCode::CREATED { (a, b) } else { (b, a) };
+    assert_eq!(call("POST", busy, "ann").await.1["error"], "broadcast_active");
+    assert_eq!(call("POST", idle, "ann").await.1["error"], "other_broadcast_active");
+    // The owner counts, not who starts it
+    assert_eq!(call("POST", idle, "adm").await.1["error"], "other_broadcast_active");
+    assert_eq!(call("POST", other, "bob").await.0, StatusCode::CREATED);
+
+    assert_eq!(call("DELETE", busy, "ann").await.0, StatusCode::NO_CONTENT);
+    assert_eq!(call("POST", idle, "ann").await.0, StatusCode::CREATED);
+}
+
+#[sqlx::test]
 async fn publish_credentials_are_checked(pool: PgPool) {
     let s = Setup::new(pool).await;
     let accept = |client, credential| s.store.accept_publisher(s.room, client, credential);
@@ -905,7 +932,8 @@ async fn chat_reaches_everybody_and_is_moderated(pool: PgPool) {
     let ann = add_user(&app, "ann", Role::Streamer).await;
     let vic = add_user(&app, "vic", Role::Viewer).await;
     let id = app.store.create_room(ann, "a", "standard").await.unwrap();
-    let other = app.store.create_room(ann, "other", "standard").await.unwrap();
+    let bob = add_user(&app, "bob", Role::Streamer).await;
+    let other = app.store.create_room(bob, "other", "standard").await.unwrap();
     app.store.create_broadcast(other).await.unwrap();
     let room = format!("/api/rooms/{id}");
     let messages = format!("{room}/messages");
@@ -942,7 +970,7 @@ async fn chat_reaches_everybody_and_is_moderated(pool: PgPool) {
     // Only through the room it belongs to
     let message = event["message"]["id"].as_i64().unwrap();
     let elsewhere = format!("/api/rooms/{other}/messages/{message}");
-    assert_eq!(send(&app, "DELETE", &elsewhere, "ann", json!({})).await.0, StatusCode::CONFLICT);
+    assert_eq!(send(&app, "DELETE", &elsewhere, "bob", json!({})).await.0, StatusCode::CONFLICT);
     assert_eq!(send(&app, "DELETE", &format!("{messages}/{message}"), "ann", json!({})).await.0, StatusCode::NO_CONTENT);
     assert_eq!(follower.next().await, json!({ "type": "delete", "id": message }));
 

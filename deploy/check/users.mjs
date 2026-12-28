@@ -24,6 +24,13 @@ try {
   await button(streamer, '开始直播').click();
   await check('streamer starts the own room', button(streamer, '结束直播').waitFor());
 
+  await link(streamer, '主播台').click();
+  const second = await createRoom(streamer, RUN);
+  await button(streamer, '开始直播').click();
+  await check('streamer cannot start a second broadcast', shows(streamer, '主播的另一个房间还在直播'));
+  await call(streamer, 'DELETE', `/rooms/${second}`);
+  await streamer.goto(`${SITE}/studio/${room}`);
+
   await signIn(viewer, `/rooms/${room}`, VIEWER, PASSWORD);
   await check('viewer opens the room', shows(viewer, '主播正在准备'));
   await check('viewer has no studio', gone(link(viewer, '主播台')));

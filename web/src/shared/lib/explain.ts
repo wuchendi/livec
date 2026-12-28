@@ -11,6 +11,7 @@ const MESSAGES: Record<string, string> = {
   user_not_found: '用户不存在或已删除',
   no_broadcast: '直播已经结束',
   broadcast_active: '房间正在直播，请先结束直播',
+  other_broadcast_active: '主播的另一个房间还在直播，请先结束那一场',
   invalid_name: '名称需要 1 到 100 个字',
   stage_full: '台上最多 4 人，请先让一位嘉宾下台',
   request_gone: '对方已经取消申请或下台',

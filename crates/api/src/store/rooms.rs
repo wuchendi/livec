@@ -23,9 +23,14 @@ pub struct Room {
 }
 
 impl Room {
+    /// The latest broadcast has not ended.
+    pub fn is_active(&self) -> bool {
+        self.status.as_deref().is_some_and(|status| status != "ended")
+    }
+
     /// The active co-host broadcast.
     pub fn stage(&self) -> Option<Uuid> {
-        self.broadcast_id.filter(|_| self.mode == "cohost" && self.status.as_deref() != Some("ended"))
+        self.broadcast_id.filter(|_| self.mode == "cohost" && self.is_active())
     }
 }
 

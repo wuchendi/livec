@@ -12,7 +12,10 @@ use super::{AppState, auth::Host, error::ApiError};
 use crate::{credential::random_secret, store::Subject};
 
 pub async fn start(Host(user): Host, State(app): AppState, Path(id): Path<Uuid>) -> Result<StatusCode, ApiError> {
-    app.store.create_broadcast(id).await?.ok_or(ApiError::conflict("broadcast_active"))?;
+    if app.store.create_broadcast(id).await?.is_none() {
+        let room = app.store.room(id).ok_or(ApiError::NO_ROOM)?;
+        return Err(ApiError::conflict(if room.is_active() { "broadcast_active" } else { "other_broadcast_active" }));
+    }
     app.audit(&user, "broadcast.start", Subject::room(id)).await;
     Ok(StatusCode::CREATED)
 }
