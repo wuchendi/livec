@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::{
     credential::hash,
-    store::{Ended, Store},
+    store::{EndReason, Ended, Store, end_broadcasts},
 };
 
 pub const SESSION_DAYS: i32 = 7;
@@ -118,16 +118,21 @@ pub enum SignIn {
     Unknown,
 }
 
-/// Ends the broadcasts in the user's rooms and takes the user off every stage.
-async fn expel(tx: &mut PgConnection, user: Uuid) -> Result<Vec<Ended>> {
-    let ended = sqlx::query_as(
-        "UPDATE broadcasts b SET status = 'ended', ended_at = now(), end_reason = 'forced', publisher_id = NULL
-         FROM rooms r WHERE r.id = b.room_id AND r.owner_id = $1 AND b.status <> 'ended'
-         RETURNING b.room_id, b.end_reason AS reason, (extract(epoch FROM now() - b.live_at) * 1000)::bigint AS duration_ms",
+/// Ends the broadcasts in the user's rooms.
+async fn end_broadcasts_of(tx: &mut PgConnection, user: Uuid) -> Result<Vec<Ended>> {
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT b.id FROM broadcasts b JOIN rooms r ON r.id = b.room_id
+         WHERE r.owner_id = $1 AND b.status <> 'ended' FOR UPDATE OF b",
     )
     .bind(user)
     .fetch_all(&mut *tx)
     .await?;
+    Ok(end_broadcasts(tx, &ids, EndReason::Forced).await?)
+}
+
+/// Ends the broadcasts in the user's rooms and takes the user off every stage.
+async fn expel(tx: &mut PgConnection, user: Uuid) -> Result<Vec<Ended>> {
+    let ended = end_broadcasts_of(&mut *tx, user).await?;
     sqlx::query("UPDATE stage_members SET status = 'removed' WHERE user_id = $1 AND status IN ('requested', 'accepted')")
         .bind(user)
         .execute(tx)
@@ -163,14 +168,20 @@ impl Store {
         Ok(users.fetch_all(&self.pool).await?)
     }
 
-    /// Changes what is given and tells the username and the previous role. A new password ends the user's sessions.
-    pub async fn update_user(&self, id: Uuid, role: Option<Role>, password: Option<&str>) -> Result<Option<(String, Role)>> {
+    /// Changes what is given and tells the username, the previous role and the ended broadcasts. A new password ends the
+    /// user's sessions, and becoming a viewer ends the user's broadcasts.
+    pub async fn update_user(
+        &self,
+        id: Uuid,
+        role: Option<Role>,
+        password: Option<&str>,
+    ) -> Result<Option<(String, Role, Vec<Ended>)>> {
         let password_hash = match password {
             Some(password) => Some(hash_password(password).await?),
             None => None,
         };
         let mut tx = self.pool.begin().await?;
-        let changed = sqlx::query_as(
+        let changed: Option<(String, Role)> = sqlx::query_as(
             "WITH old AS (SELECT id, role FROM users WHERE id = $1 FOR UPDATE)
              UPDATE users u SET role = COALESCE($2, u.role), password_hash = COALESCE($3, u.password_hash)
              FROM old WHERE u.id = old.id RETURNING u.username, old.role",
@@ -183,9 +194,15 @@ impl Store {
         if password_hash.is_some() {
             sqlx::query("DELETE FROM sessions WHERE user_id = $1").bind(id).execute(&mut *tx).await?;
         }
+        let is_demoted = role == Some(Role::Viewer) && changed.as_ref().is_some_and(|(_, old)| *old != Role::Viewer);
+        let ended = if is_demoted { end_broadcasts_of(&mut tx, id).await? } else { vec![] };
         tx.commit().await?;
         self.forget_users();
-        Ok(changed)
+        if !ended.is_empty() {
+            self.after_change().await;
+            self.mark_ends(&ended).await;
+        }
+        Ok(changed.map(|(username, old_role)| (username, old_role, ended)))
     }
 
     /// Deletes a user with all sessions, ends what the user is doing, and tells the username and the ended broadcasts.

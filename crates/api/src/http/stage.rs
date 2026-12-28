@@ -73,7 +73,11 @@ pub async fn mute(
 
 /// Asks the streamer for a seat.
 pub async fn request_seat(user: User, State(app): AppState, Path(id): Path<Uuid>) -> Result<StatusCode, ApiError> {
-    let is_new = app.store.request_seat(app.active_stage(id)?, user.id).await?;
+    let stage = app.active_stage(id)?;
+    if !app.seat_limit.allow(user.id) {
+        return Err(ApiError::too_many("too_many_requests"));
+    }
+    let is_new = app.store.request_seat(stage, user.id).await?;
     if is_new.ok_or(ApiError::conflict("too_many_requests"))? {
         app.audit(&user, "stage.request", Subject::room(id)).await;
     }
