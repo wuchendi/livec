@@ -34,6 +34,7 @@ impl ApiError {
     pub const NO_USER: Self = Self::Refused(StatusCode::NOT_FOUND, "user_not_found");
     pub const NO_BROADCAST: Self = Self::conflict("no_broadcast");
     pub const TIMEOUT: Self = Self::Refused(StatusCode::SERVICE_UNAVAILABLE, "timeout");
+    pub const INTERNAL: Self = Self::Refused(StatusCode::INTERNAL_SERVER_ERROR, "internal");
 
     pub const fn conflict(code: &'static str) -> Self {
         Self::Refused(StatusCode::CONFLICT, code)
