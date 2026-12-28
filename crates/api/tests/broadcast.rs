@@ -7,10 +7,11 @@ use std::{
 };
 
 use axum::{
+    Router,
     body::{Body, to_bytes},
     http::{Request, StatusCode, request::Builder},
 };
-use futures_util::StreamExt;
+use futures_util::{FutureExt, StreamExt};
 use livec_api::{
     accounts::Role,
     credential::{hash, unix_now},
@@ -23,6 +24,11 @@ use livec_api::{
 use livekit_api::access_token::TokenVerifier;
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    time::{sleep, timeout},
+};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -1344,4 +1350,121 @@ async fn stopping_ends_open_chats(pool: PgPool) {
     app.stop.cancel();
     let end = tokio::time::timeout(Duration::from_secs(5), follower.0.next()).await.unwrap();
     assert!(end.is_none());
+}
+
+/// Serves the router and sends a request over a connection of its own.
+async fn connect(router: Router, method: &str, path: &str, token: &str, body: &Value) -> TcpStream {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut stream = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+    tokio::spawn(async { axum::serve(listener, router).await });
+    let body = body.to_string();
+    let request = format!(
+        "{method} {path} HTTP/1.1\r\nhost: livec\r\norigin: https://livec\r\ncookie: __Host-livec={token}\r\n\
+         content-type: application/json\r\ncontent-length: {}\r\nx-real-ip: 192.0.2.1\r\nuser-agent: Browser\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    stream
+}
+
+/// Waits until the query gives true.
+async fn until(pool: &PgPool, query: &'static str) {
+    let check = async {
+        while !sqlx::query_scalar::<_, bool>(query).fetch_one(pool).await.unwrap() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    };
+    timeout(Duration::from_secs(5), check).await.unwrap();
+}
+
+/// Ends the connection before the answer and waits until the server has noticed.
+async fn hang_up(mut stream: TcpStream) {
+    stream.shutdown().await.unwrap();
+    let mut answer = vec![];
+    timeout(Duration::from_secs(5), stream.read_to_end(&mut answer)).await.unwrap().unwrap();
+    assert!(answer.is_empty(), "{}", String::from_utf8_lossy(&answer));
+}
+
+async fn finish_changes(app: &App) {
+    app.changes.close();
+    timeout(Duration::from_secs(5), app.changes.wait()).await.unwrap();
+}
+
+const AUDIT_IS_STUCK: &str = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation = 'audit_log'::regclass AND NOT granted
+    AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))";
+
+#[sqlx::test]
+async fn a_change_is_recorded_without_its_client(pool: PgPool) {
+    let app = app(pool).await;
+    add_user(&app, "adm", Role::Admin).await;
+    let ann = add_user(&app, "ann", Role::Viewer).await;
+    let mut lock = app.store.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE audit_log IN EXCLUSIVE MODE").execute(&mut *lock).await.unwrap();
+
+    let stream = connect(public_router(app.clone()), "PUT", &format!("/api/users/{ann}/ban"), "adm", &json!({})).await;
+    until(&app.store.pool, AUDIT_IS_STUCK).await;
+    hang_up(stream).await;
+    lock.rollback().await.unwrap();
+    finish_changes(&app).await;
+
+    let entries = audit(&app.store, &["actor", "action", "ip", "user_agent"]).await;
+    assert_eq!(entries, [json!(["adm", "user.ban", "192.0.2.1", "Browser"])]);
+    assert!(audit(&app.store, &["request_id"]).await[0][0].is_string());
+}
+
+#[sqlx::test]
+async fn a_change_takes_effect_without_its_client(pool: PgPool) {
+    let app = app(pool).await;
+    add_user(&app, "adm", Role::Admin).await;
+    let ann = add_user(&app, "ann", Role::Streamer).await;
+    let room = app.store.create_room(ann, "a", "standard", "").await.unwrap();
+    app.store.set_stream_key(room, "key").await.unwrap();
+    let broadcast = app.store.create_broadcast(room).await.unwrap().unwrap();
+    app.store.accept_publisher(room, "c1", KEY).await.unwrap();
+    app.store.picture_seen(broadcast, "c1").await.unwrap();
+    assert_eq!(send(&app, "GET", "/api/me", "ann", json!({})).await.0, StatusCode::OK);
+    sqlx::raw_sql(
+        "CREATE FUNCTION wait() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(1); RETURN NULL; END $$;
+         CREATE CONSTRAINT TRIGGER slow_commit AFTER UPDATE ON users DEFERRABLE INITIALLY DEFERRED
+             FOR EACH ROW EXECUTE FUNCTION wait();",
+    )
+    .execute(&app.store.pool)
+    .await
+    .unwrap();
+
+    let stream = connect(public_router(app.clone()), "PUT", &format!("/api/users/{ann}/ban"), "adm", &json!({})).await;
+    let is_committing =
+        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event = 'PgSleep')";
+    until(&app.store.pool, is_committing).await;
+    hang_up(stream).await;
+    finish_changes(&app).await;
+
+    assert_eq!(send(&app, "GET", "/api/me", "ann", json!({})).await.0, StatusCode::UNAUTHORIZED);
+    let entries = audit(&app.store, &["actor", "action"]).await;
+    assert!(entries.ends_with(&[json!(["adm", "user.ban"]), json!(["adm", "broadcast.end"])]), "{entries:?}");
+    let marks = app.store.messages(room).await.unwrap();
+    assert_eq!(marks.iter().map(|m| m.kind.as_str()).collect::<Vec<_>>(), ["live", "ended"]);
+    assert!(app.wake.notified().now_or_never().is_some());
+}
+
+#[sqlx::test]
+async fn a_callback_finishes_without_the_media_server(pool: PgPool) {
+    let app = app(pool).await;
+    let ann = add_user(&app, "ann", Role::Streamer).await;
+    let room = app.store.create_room(ann, "a", "standard", "").await.unwrap();
+    app.store.set_stream_key(room, "key").await.unwrap();
+    app.store.create_broadcast(room).await.unwrap().unwrap();
+    let mut lock = app.store.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE audit_log IN EXCLUSIVE MODE").execute(&mut *lock).await.unwrap();
+
+    let hook = json!({ "action": "on_publish", "client_id": "c1", "app": "live", "stream": room, "param": "?key=key" });
+    let stream = connect(internal_router(app.clone()), "POST", "/hooks/srs?secret=hook", "", &hook).await;
+    until(&app.store.pool, AUDIT_IS_STUCK).await;
+    hang_up(stream).await;
+    lock.rollback().await.unwrap();
+    finish_changes(&app).await;
+
+    let entries = audit(&app.store, &["actor", "action", "ip", "user_agent", "request_id"]).await;
+    assert_eq!(entries, [json!([null, "broadcast.connect", null, null, null])]);
+    assert!(app.wake.notified().now_or_never().is_some());
 }
