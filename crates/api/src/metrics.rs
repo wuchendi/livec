@@ -14,6 +14,8 @@ use prometheus_client::{
     registry::Registry,
 };
 
+use crate::store::Status;
+
 type Label = [(&'static str, &'static str); 1];
 type Histograms = Family<Label, Histogram, fn() -> Histogram>;
 
@@ -72,11 +74,11 @@ impl Metrics {
     }
 
     /// Gives everything as text, with the state of this moment.
-    pub fn render(&self, broadcasts: &HashMap<String, usize>, online: usize) -> Result<String, fmt::Error> {
+    pub fn render(&self, broadcasts: &HashMap<Status, usize>, online: usize) -> Result<String, fmt::Error> {
         let number = |count: usize| i64::try_from(count).unwrap_or(i64::MAX);
-        for status in ["ready", "live", "interrupted"] {
-            let count = broadcasts.get(status).copied().unwrap_or_default();
-            self.broadcasts.get_or_create(&[("status", status)]).set(number(count));
+        for (status, name) in [(Status::Ready, "ready"), (Status::Live, "live"), (Status::Interrupted, "interrupted")] {
+            let count = broadcasts.get(&status).copied().unwrap_or_default();
+            self.broadcasts.get_or_create(&[("status", name)]).set(number(count));
         }
         self.online.set(number(online));
         let mut text = String::new();

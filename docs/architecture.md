@@ -50,7 +50,7 @@ The service is one crate, `livec-api`. Split it when a second consumer needs the
 
 ## Key rules
 
-- **State**: callbacks are hints. Conditional database updates decide every transition, and the reconciler repairs missed ones. A round takes a fixed number of queries.
+- **State**: callbacks are hints. Conditional database updates decide every transition; one function ends broadcasts, and its callers choose and lock them in the same transaction. The reconciler repairs missed transitions. A round takes a fixed number of queries.
 - **Memory copy**: the service keeps all rooms with their latest broadcast and all replays in memory, and reads them again after each of its changes and each round. Sessions are cached for 5 minutes and dropped at once when the user changes. Polling therefore needs no query. This allows **one instance** of the service only.
 - **Changes**: requests that change something finish without their client. Each runs in a task of its own once its body has arrived, so a client that hangs up, or the time limit of 10 s, gives up only the answer. Its log line then has the real status.
 - **Live signal**: the stream in SRS shows that the audience has a picture. In `cohost` mode the streamer must also be present in the LiveKit room.

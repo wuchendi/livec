@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+use serde_json::json;
 use tokio::{sync::Notify, time::timeout};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -14,7 +15,7 @@ use crate::{
     credential::random_secret,
     media::{Delivery, LiveStream, MediaError},
     stage::{HOST, Stage, StageState},
-    store::{ActiveBroadcast, Ended, Store},
+    store::{ActiveBroadcast, Ended, Status, Store},
 };
 
 const INTERVAL: Duration = Duration::from_secs(5);
@@ -99,7 +100,7 @@ impl<D: Delivery, S: Stage> Reconciler<D, S> {
                     tracing::warn!(%error, "removing a person without a seat failed, will retry");
                 }
             }
-            if broadcast.status == "live" && !has_host(state) && self.store.host_lost(broadcast.id).await? {
+            if broadcast.status == Status::Live && !has_host(state) && self.store.host_lost(broadcast.id).await? {
                 tracing::info!(room = %broadcast.room_id, "streamer left the stage");
             }
             let needs_composite = state.composites.is_empty() || broadcast.composite_silent;
@@ -206,7 +207,7 @@ impl<D: Delivery, S: Stage> Reconciler<D, S> {
         self.disconnect_unknown_streams(active, &streams).await?;
         let ended = self.store.end_expired(stages.is_some()).await?;
         for Ended { room_id, reason, .. } in ended {
-            tracing::info!(room = %room_id, reason, "broadcast ended after waiting for its publisher");
+            tracing::info!(room = %room_id, reason = json!(reason).as_str(), "broadcast ended after waiting for its publisher");
         }
         Ok(connecting)
     }
@@ -218,7 +219,7 @@ impl<D: Delivery, S: Stage> Reconciler<D, S> {
         streams: &HashMap<String, LiveStream>,
         on_air: bool,
     ) -> Result<bool, ReconcileError> {
-        let waiting = broadcast.status != "live";
+        let waiting = broadcast.status != Status::Live;
         let Some(client) = &broadcast.publisher_id else { return Ok(waiting && broadcast.is_cohost && on_air) };
         match streams.get(&broadcast.room_id.to_string()).filter(|s| s.client_id == *client) {
             Some(stream) if waiting && stream.has_picture && on_air => {
