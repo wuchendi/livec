@@ -23,6 +23,15 @@ pub struct ExpiredRecording {
     pub is_room_deleted: bool,
 }
 
+/// A room with recorded files.
+#[derive(Debug, sqlx::FromRow)]
+pub struct RawRoom {
+    pub id: Uuid,
+    pub is_deleted: bool,
+    /// Whether a broadcast is not ended or not processed yet.
+    pub is_needed: bool,
+}
+
 #[derive(Clone, Debug, sqlx::FromRow)]
 pub struct Recording {
     pub id: Uuid,
@@ -106,11 +115,30 @@ impl Store {
         self.commit_replays(tx, &[recording.room_id]).await
     }
 
-    /// Returns those of the given rooms that were deleted.
-    pub async fn deleted_rooms(&self, rooms: &[Uuid]) -> Result<Vec<Uuid>> {
-        sqlx::query_scalar("SELECT id FROM rooms WHERE id = ANY ($1) AND deleted_at IS NOT NULL")
-            .bind(rooms)
-            .fetch_all(&self.pool)
-            .await
+    /// Tells what may happen to the recorded files of the given rooms.
+    pub async fn raw_rooms(&self, rooms: &[Uuid]) -> Result<Vec<RawRoom>> {
+        sqlx::query_as(
+            "SELECT r.id, r.deleted_at IS NOT NULL AS is_deleted, EXISTS (
+                 SELECT 1 FROM broadcasts b LEFT JOIN recordings c ON c.broadcast_id = b.id
+                 WHERE b.room_id = r.id
+                     AND (b.status <> 'ended' OR (b.live_at IS NOT NULL AND c.broadcast_id IS NULL))
+             ) AS is_needed
+             FROM rooms r WHERE r.id = ANY ($1)",
+        )
+        .bind(rooms)
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    /// Returns those of the given broadcasts that will never be processed, because their room was deleted before.
+    pub async fn abandoned_broadcasts(&self, broadcasts: &[Uuid]) -> Result<Vec<Uuid>> {
+        sqlx::query_scalar(
+            "SELECT b.id FROM broadcasts b JOIN rooms r ON r.id = b.room_id
+             WHERE b.id = ANY ($1) AND r.deleted_at IS NOT NULL
+                 AND NOT EXISTS (SELECT 1 FROM recordings WHERE broadcast_id = b.id)",
+        )
+        .bind(broadcasts)
+        .fetch_all(&self.pool)
+        .await
     }
 }
