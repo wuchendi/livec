@@ -223,16 +223,36 @@ async fn finish_changes(State(changes): State<TaskTracker>, request: Request, ne
 
 #[cfg(test)]
 mod tests {
-    use std::{fs::read_to_string, sync::Mutex};
+    use std::{
+        io,
+        sync::{Mutex, Once},
+    };
 
     use axum::{body::to_bytes, http::StatusCode};
-    use tempfile::NamedTempFile;
     use tokio::{spawn, task::yield_now, time::sleep};
     use tower::ServiceExt;
 
     use super::*;
 
+    static LOG: Mutex<Vec<u8>> = Mutex::new(vec![]);
+
+    struct LogWriter;
+
+    impl io::Write for LogWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            LOG.lock().unwrap().write(bytes)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The lines of all tests go to `LOG`. Tracing remembers for the whole process whether a log statement has a
+    /// subscriber, so there has to be one before any test reaches the middleware.
     fn router(changes: &TaskTracker, routes: Router) -> Router {
+        static SUBSCRIBE: Once = Once::new();
+        SUBSCRIBE.call_once(|| tracing_subscriber::fmt().with_ansi(false).with_writer(|| LogWriter).init());
         routes.layer(middleware::from_fn_with_state(changes.clone(), finish_changes)).layer(middleware::from_fn(limit_time))
     }
 
@@ -314,21 +334,18 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_change_without_its_client_leaves_a_line() {
-        let file = NamedTempFile::new().unwrap();
-        let log = tracing_subscriber::fmt().with_ansi(false).with_writer(Arc::new(file.reopen().unwrap()));
-        let _log = tracing::subscriber::set_default(log.finish());
-        for (seconds, lines) in [(1, 0), (REQUEST_SECONDS + 5, 1)] {
+        for (id, seconds, lines) in [(1, 1, 0), (2, REQUEST_SECONDS + 5, 1)] {
             let changes = TaskTracker::new();
             let answer = call(router(&changes, slow(seconds).0), Method::PUT);
-            answer.instrument(tracing::error_span!("request", id = 7)).await;
+            answer.instrument(tracing::error_span!("request", id)).await;
             changes.close();
             changes.wait().await;
-            let log = read_to_string(file.path()).unwrap();
-            assert_eq!(log.lines().count(), lines, "{log}");
-        }
-        let log = read_to_string(file.path()).unwrap();
-        for part in ["INFO request{id=7}", "method=PUT", "path=\"/\"", "status=200"] {
-            assert!(log.contains(part), "{part} is missing in {log}");
+            let log = String::from_utf8(LOG.lock().unwrap().clone()).unwrap();
+            let own: Vec<_> = log.lines().filter(|line| line.contains(&format!("request{{id={id}}}"))).collect();
+            assert_eq!(own.len(), lines, "{log}");
+            for part in ["INFO", "method=PUT", "path=\"/\"", "status=200"] {
+                assert!(own.iter().all(|line| line.contains(part)), "{part} is missing in {log}");
+            }
         }
     }
 }
