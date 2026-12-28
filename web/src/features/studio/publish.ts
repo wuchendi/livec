@@ -1,21 +1,25 @@
 import { http } from '@/shared/lib/http'
 
-export type Source = 'camera' | 'screen'
-
 const RETRY_MS = 2000
 const VIDEO_BITRATE = 4_000_000
 
-export function capture(source: Source): Promise<MediaStream> {
-  return source === 'screen'
-    ? navigator.mediaDevices.getDisplayMedia({ video: true, audio: true })
-    : navigator.mediaDevices.getUserMedia({
-        video: {
-          width: { ideal: 1920 },
-          height: { ideal: 1080 },
-          frameRate: { ideal: 30 },
-        },
-        audio: true,
-      })
+export interface Stats {
+  width?: number
+  height?: number
+  fps?: number
+  /** Sent over the current connection. */
+  bytes: number
+}
+
+export interface Publication {
+  /** Changes the picture without a new connection. */
+  replaceVideo: (track: MediaStreamTrack) => Promise<void>
+  stats: () => Promise<Stats | undefined>
+}
+
+interface Connection {
+  peer: RTCPeerConnection
+  video?: RTCRtpSender
 }
 
 /** Opens one WHIP connection. Each one needs a new address, because its credential works once. */
@@ -23,14 +27,16 @@ async function connect(
   roomId: string,
   stream: MediaStream,
   onState: (state: RTCPeerConnectionState) => void,
-): Promise<RTCPeerConnection> {
+): Promise<Connection> {
   const connection = new RTCPeerConnection()
+  let video: RTCRtpSender | undefined
   try {
     for (const track of stream.getTracks()) {
       const { sender } = connection.addTransceiver(track, {
         direction: 'sendonly',
       })
       if (track.kind !== 'video') continue
+      video = sender
       const parameters = sender.getParameters()
       for (const encoding of parameters.encodings)
         encoding.maxBitrate = VIDEO_BITRATE
@@ -51,7 +57,7 @@ async function connect(
       type: 'answer',
       sdp: await answer.text(),
     })
-    return connection
+    return { peer: connection, video }
   } catch (error) {
     connection.close()
     throw error
@@ -67,25 +73,44 @@ export async function publish(
   stream: MediaStream,
   signal: AbortSignal,
   onConnected: (isConnected: boolean) => void,
-): Promise<void> {
-  let connection: RTCPeerConnection | undefined
+): Promise<Publication> {
+  let connection: Connection | undefined
 
   async function open() {
     const opened = (connection = await connect(roomId, stream, (state) => {
       if (signal.aborted) return
       onConnected(state === 'connected')
       if (state === 'failed') {
-        opened.close()
+        opened.peer.close()
         setTimeout(reopen, RETRY_MS)
       }
     }))
-    if (signal.aborted) opened.close()
+    if (signal.aborted) return opened.peer.close()
+    // The camera may have changed while this connection opened
+    const video = stream.getTracks().find((track) => track.kind === 'video')
+    if (video && opened.video?.track !== video)
+      await opened.video?.replaceTrack(video)
   }
 
   function reopen() {
     if (!signal.aborted) open().catch(() => setTimeout(reopen, RETRY_MS))
   }
 
-  signal.addEventListener('abort', () => connection?.close())
+  signal.addEventListener('abort', () => connection?.peer.close())
   await open()
+  return {
+    // A later connection takes the track from the stream
+    replaceVideo: async (track) => connection?.video?.replaceTrack(track),
+    stats: async () => {
+      const report = await connection?.peer.getStats()
+      for (const entry of report?.values() ?? [])
+        if (entry.type === 'outbound-rtp' && entry.kind === 'video')
+          return {
+            width: entry.frameWidth,
+            height: entry.frameHeight,
+            fps: entry.framesPerSecond,
+            bytes: entry.bytesSent,
+          }
+    },
+  }
 }

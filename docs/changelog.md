@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-28 02:22 [progress]
+
+Browser publishing carries the microphone together with a shared screen, works without a microphone, and shows what is sent. On a phone the streamer can switch cameras without interrupting viewers, the screen stays on, and leaving the page pauses publishing until the streamer returns within 30 s. Verified with an emulated phone (`web.sh publish`), not with a real one yet. The front cuts off requests that arrive too slowly.
+
 ## 2026-12-28 01:34 [progress]
 
 A streamer can have only one active broadcast over all own rooms (ROOM-4). The database enforces it, and it counts for the owner of the room even when an admin starts the broadcast. This completes 20261225-0607-backend-core.

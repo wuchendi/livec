@@ -12,6 +12,7 @@ Finish milestones M1a and M1b in [requirements.md](../requirements.md). The auto
 Acceptance criteria:
 
 - A real iPhone plays a standard and a co-host broadcast and a replay.
+- A real iPhone and a real Android phone publish with the camera: switching cameras, locking the screen and returning, and turning the phone during a broadcast.
 - Two people with real microphones talk on a stage without echo. Lip sync is checked by eye with a real camera.
 - OBS publishes over RTMP from outside. This needs a public TCP port; WHIP from real OBS worked.
 - OBS joins a stage (CO-9, CO-10). RTMP through Ingress took about 950 ms to reach a guest, above the 500 ms target for browsers, so NFR-2 needs a target for it. The service has no support for it yet.

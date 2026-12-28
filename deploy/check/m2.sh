@@ -38,7 +38,11 @@ obs "$KEY"; expect "returning publisher resumes" live 6
 docker stop -t 1 "$P-api-1" >/dev/null; docker rm -f "$P-obs" >/dev/null; sleep 1; docker start "$P-api-1" >/dev/null
 expect "missed callback is repaired" interrupted 10
 
-docker stop -t 1 "$P-srs-1" >/dev/null; sleep 34
+docker stop -t 1 "$P-srs-1" >/dev/null
+docker exec "$P-api-1" timeout 20 bash -c 'exec 3<>/dev/tcp/front/8080; printf "GET / HTTP/1.1\r\nHost: x\r\n" >&3; cat <&3' >/dev/null &
+slow=$!
+sleep 34
+wait "$slow" && pass "an unfinished request is cut off" || fail "unfinished request stays open"
 [ "$(status)" = interrupted ] && pass "SRS outage longer than the grace period ends nothing" || fail "SRS outage: $(status)"
 docker start "$P-srs-1" >/dev/null; sleep 2; obs "$KEY"; expect "resumes after the outage" live 10
 

@@ -14,6 +14,7 @@ bash deploy/check/m3-cohost.sh     # co-host show in a browser
 bash deploy/check/m4-recording.sh  # recording and replay
 bash deploy/check/web.sh           # web app in a browser, against the development site
 bash deploy/check/web.sh users     # the same for users and roles
+bash deploy/check/web.sh publish   # the same for publishing from a phone and sharing a screen
 ```
 
 The scripts need Docker, npm and access to the image and npm registries. They publish no host ports. `m2`, `m3` and `m4` use the results of `rust.sh` and `bun run build`.

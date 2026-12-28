@@ -43,3 +43,4 @@ Each plan is a single line linking to its detail file. All detailed information 
 - [d] [**20261225-1202-admin-controls Let admins ban users and stop broadcasts**](20261225-1202-admin-controls.md) `2026-12-25`
 - [x] [**20261225-1320-security-hardening Harden sign-in, playback and deployment**](20261225-1320-security-hardening.md) `2026-12-25`
 - [x] [**20261225-1326-cleanup-and-scaling Remove duplication and leftovers, and serve 500 viewers**](20261225-1326-cleanup-and-scaling.md) `2026-12-25`
+- [x] [**20261228-0216-browser-publishing Make publishing from the browser work for real shows**](20261228-0216-browser-publishing.md) `2026-12-28`

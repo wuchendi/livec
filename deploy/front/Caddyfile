@@ -1,6 +1,14 @@
 {
 	admin off
 	auto_https off
+	# Cuts off clients that send slowly to hold connections. No limit for answers, because live streams and chats stay open
+	servers {
+		timeouts {
+			read_header 10s
+			read_body 30s
+			idle 2m
+		}
+	}
 	log {
 		# Addresses hold keys and signatures
 		format filter {

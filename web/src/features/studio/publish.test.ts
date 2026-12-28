@@ -14,12 +14,34 @@ class FakeConnection {
     connections.push(this)
   }
 
-  addTransceiver = () => ({
-    sender: {
-      getParameters: () => this.parameters,
-      setParameters: async () => {},
-    },
-  })
+  sent: { kind: string }[] = []
+  addTransceiver = (track: { kind: string }) => {
+    const index = this.sent.push(track) - 1
+    return {
+      sender: {
+        getParameters: () => this.parameters,
+        setParameters: async () => {},
+        replaceTrack: async (next: { kind: string }) => {
+          this.sent[index] = next
+        },
+      },
+    }
+  }
+  getStats = async () =>
+    new Map([
+      ['a', { type: 'outbound-rtp', kind: 'audio', bytesSent: 5 }],
+      [
+        'v',
+        {
+          type: 'outbound-rtp',
+          kind: 'video',
+          bytesSent: 1000,
+          frameWidth: 1280,
+          frameHeight: 720,
+          framesPerSecond: 29.7,
+        },
+      ],
+    ])
   setLocalDescription = async () => {}
   setRemoteDescription = async () => {}
   close = () => {
@@ -80,4 +102,26 @@ it('rejects and closes when publishing is refused', async () => {
     publish('r1', stream, new AbortController().signal, onConnected),
   ).rejects.toThrow('403')
   expect(connections[0]!.isClosed).toBe(true)
+})
+
+it('replaces the video of the open connection and reads its statistics', async () => {
+  service()
+  const session = new AbortController()
+  const { replaceVideo, stats } = await publish(
+    'r1',
+    stream,
+    session.signal,
+    onConnected,
+  )
+  const next = { kind: 'video' } as MediaStreamTrack
+  await replaceVideo(next)
+  expect(connections).toHaveLength(1)
+  expect(connections[0]!.sent[0]).toBe(next)
+  expect(await stats()).toEqual({
+    width: 1280,
+    height: 720,
+    fps: 29.7,
+    bytes: 1000,
+  })
+  session.abort()
 })

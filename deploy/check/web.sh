@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs the web app in Chrome against a running site, by default the development site.
-# Usage: web.sh [web|users] [site]. Creates and deletes its own room and users; reads the admin's password from .env.
+# Usage: web.sh [web|users|publish] [site]. Creates and deletes its own room and users; reads the admin's password from .env.
 source "$(dirname "$0")/lib.sh"
 CHECK=${1:-web} P=livec-${1:-web}-check
 export SITE=${2:-https://livec.example.com}

@@ -6,9 +6,9 @@ const started = Date.now(), run = process.argv[1].split('/').pop().replace('.mjs
 const browser = await chromium.connectOverCDP('http://127.0.0.1:9222');
 const shared = browser.contexts()[0], pages = {};
 
-/** Opens a page, in a browser profile of its own when `isolated`. */
-export async function open(who, isolated = false) {
-  const page = await (isolated ? await browser.newContext({ locale: 'zh-CN', ignoreHTTPSErrors: true }) : shared).newPage();
+/** Opens a page, in a browser profile of its own when `isolated`, optionally with settings such as `userAgent`. */
+export async function open(who, isolated = false, settings = {}) {
+  const page = await (isolated ? await browser.newContext({ locale: 'zh-CN', ignoreHTTPSErrors: true, ...settings }) : shared).newPage();
   pages[who] = page;
   page.setDefaultTimeout(15000);
   page.on('pageerror', e => console.log(`page error (${who}):`, e.message));
@@ -51,7 +51,8 @@ export async function fillSignIn(page, username, password) {
 export async function signIn(page, path, username = ADMIN, password = ADMIN_PASSWORD) {
   await page.goto(SITE + path);
   await fillSignIn(page, username, password);
-  await button(page, '我的账号').waitFor();
+  // Phones have the account button in a menu
+  await gone(page.getByLabel('用户名'));
 }
 /** Creates a room on the open studio page and returns its id. */
 export async function createRoom(page, name, mode) {
