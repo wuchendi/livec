@@ -238,10 +238,14 @@ mod tests {
         drop(turn);
         assert!(failing.await.is_err());
         sqlx::query("ALTER TABLE hidden RENAME TO rooms").execute(&store.pool).await.unwrap();
+        // One poll can finish a query, but not one that waits for this lock
+        let mut lock = store.pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE rooms").execute(&mut *lock).await.unwrap();
         assert!(cancelled.as_mut().now_or_never().is_none());
         assert_eq!(loads(&store), before + 2, "the second one is loading");
         drop(cancelled);
         assert_eq!(store.room(room).unwrap().name, "old");
+        lock.rollback().await.unwrap();
         last.await.unwrap();
         assert_eq!(loads(&store), before + 3);
         assert_eq!(store.room(room).unwrap().name, "new");
