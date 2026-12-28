@@ -22,6 +22,16 @@ start() {
   LIVEC_HOOK_SECRET=$(secret) LIVEC_PLAYBACK_SECRET=$(secret) LIVEKIT_API_SECRET=$(secret) LIVEC_ADMIN_PASSWORD=$(secret)
   export LIVEC_HOOK_SECRET LIVEC_PLAYBACK_SECRET LIVEKIT_API_SECRET LIVEC_ADMIN_PASSWORD
   trap stop EXIT
+  # Docker refuses more processors than its host has; LIVEC_CHECK_CPUS simulates a smaller host
+  local cpus=${LIVEC_CHECK_CPUS:-$(docker info --format '{{.NCPU}}')}
+  # Only what the checks start has the label. Egress refuses a composite that costs more processors than it has; the default is 4
+  "${COMPOSE[@]}" config --format json | jq --argjson cpus "$cpus" '{labels: {"ai-agent": "true"}} as $label
+    | .services.egress.environment.EGRESS_CONFIG_BODY as $egress
+    | {services: (.services | map_values($label + if .cpus then {cpus: ([.cpus, $cpus] | min)} else {} end)),
+      volumes: (.volumes | map_values($label)), networks: (.networks | map_values($label))}
+    | if $egress and $cpus < 4 then .services.egress.environment.EGRESS_CONFIG_BODY =
+      $egress + "\ncpu_cost:\n  room_composite_cpu_cost: \($cpus)\n" else . end' >"$OUT/$P-check.json"
+  COMPOSE+=(-f "$OUT/$P-check.json")
   "${COMPOSE[@]}" build --quiet api >/dev/null
   "${COMPOSE[@]}" up -d --quiet-pull "$@" >"$OUT/$P-start.log" 2>&1 || { tail -5 "$OUT/$P-start.log"; exit 1; }
   "${RUN[@]}" -d --network "${P}_default" --name "$P-tools" --entrypoint sleep "$CURL_IMAGE" 600 >/dev/null
