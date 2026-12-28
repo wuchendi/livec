@@ -19,7 +19,10 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::store::{ExpiredRecording, Store, UnrecordedBroadcast};
+use crate::{
+    credential::unix_now,
+    store::{ExpiredRecording, Store, UnrecordedBroadcast},
+};
 
 const INTERVAL: Duration = Duration::from_secs(10);
 /// An unfinished file that did not change for this long was left behind by a crash.
@@ -122,9 +125,35 @@ impl Recorder {
         self.failures.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Deletes what is no longer needed, and tells whether all of it is gone. After `stop` it only finishes the recording
-    /// or room that it is at.
+    /// Measures, deletes what is no longer needed, and tells whether everything succeeded. After `stop` it only finishes the
+    /// recording or room that it is at.
     pub async fn clean(&self, stop: &CancellationToken) -> bool {
+        let measured = self.measure().await;
+        let complete = self.delete_unneeded(stop).await && measured;
+        if complete {
+            self.store.background.cleaned.set(unix_now());
+        }
+        complete
+    }
+
+    /// Counts the waiting replays and reads the free space.
+    async fn measure(&self) -> bool {
+        let background = &self.store.background;
+        let waiting = self.store.unrecorded_broadcasts().await;
+        if let Ok(broadcasts) = &waiting {
+            background.replays_waiting.get_or_create(&[]).set(broadcasts.len() as u64);
+        }
+        let free = free_bytes(&self.directory).await;
+        match &free {
+            Ok(bytes) => {
+                background.free_bytes.get_or_create(&[]).set(*bytes);
+            }
+            Err(_) => background.free_bytes.clear(),
+        }
+        succeeded(&waiting, "number of waiting replays") & succeeded(&free, "free space")
+    }
+
+    async fn delete_unneeded(&self, stop: &CancellationToken) -> bool {
         let expired = self.store.expired_recordings(self.keep_days).await;
         let mut complete = succeeded(&expired, "list of expired recordings");
         for recording in expired.unwrap_or_default() {
@@ -254,6 +283,7 @@ impl Recorder {
             Err(_) if !fs::try_exists(input).await? => Ok(Conversion::CutOff),
             Err(message) => {
                 tracing::warn!(file = %input.display(), message, "FFmpeg failed");
+                self.store.background.replay_failures.inc();
                 Ok(Conversion::Failed)
             }
         }
@@ -313,6 +343,17 @@ fn succeeded<T, E: Display>(result: &Result<T, E>, subject: impl Display) -> boo
         tracing::warn!(%error, %subject, "cleanup incomplete");
     }
     result.is_ok()
+}
+
+/// Gives the space that a user without privileges may still use on the volume of a directory.
+async fn free_bytes(directory: &Path) -> io::Result<u64> {
+    let result = Command::new("df").args(["--output=avail", "-B1"]).arg(directory).output().await?;
+    if !result.status.success() {
+        return Err(io::Error::other(String::from_utf8_lossy(&result.stderr).into_owned()));
+    }
+    // The first line is a heading
+    let text = String::from_utf8_lossy(&result.stdout);
+    text.lines().nth(1).and_then(|line| line.trim().parse().ok()).ok_or_else(|| io::Error::other("unexpected output of df"))
 }
 
 /// Lists the files of a room by start time.

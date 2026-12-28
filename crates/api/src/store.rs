@@ -24,7 +24,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use tokio::sync::OnceCell;
 use uuid::Uuid;
 
-use crate::{accounts::User, chat::Chat};
+use crate::{accounts::User, chat::Chat, metrics::Background};
 
 pub use audit::{AUDIT_PAGE, AuditEntry, Subject};
 pub(crate) use audit::{record, record_by};
@@ -44,6 +44,7 @@ pub struct Store {
     pub pool: PgPool,
     /// Time of each load of the rooms.
     pub refresh_seconds: Histogram,
+    pub background: Background,
     memory: Arc<Memory>,
 }
 
@@ -71,7 +72,7 @@ struct Sessions {
 impl Store {
     pub async fn open(pool: PgPool) -> Result<Self> {
         let refresh_seconds = Histogram::new([0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0]);
-        let store = Self { pool, refresh_seconds, memory: Arc::default() };
+        let store = Self { pool, refresh_seconds, background: Background::default(), memory: Arc::default() };
         store.refresh().await?;
         Ok(store)
     }

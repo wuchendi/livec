@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, reason = "tests stop at the first failure")]
 
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
     sync::Mutex,
@@ -9,6 +10,8 @@ use std::{
 
 use livec_api::{
     accounts::{Role, User},
+    credential::unix_now,
+    metrics::Metrics,
     recorder::Recorder,
     store::{Changed, Mode, PublishCredential, Store},
 };
@@ -208,6 +211,18 @@ impl Setup {
         self.round().await;
         assert!(fs::read_dir(self.dir.path().join("raw")).unwrap().next().is_none());
         assert!(fs::read_dir(self.dir.path().join("ready")).unwrap().next().is_none());
+    }
+
+    /// The value of a measurement without labels in `/metrics`.
+    fn measured(&self, name: &str) -> Option<u64> {
+        let store = &self.recorder.store;
+        let metrics = Metrics::new(store.refresh_seconds.clone(), store.background.clone());
+        let text = metrics.render(&HashMap::new(), 0).unwrap();
+        text.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(' ')?.parse().ok())
+    }
+
+    fn failures(&self) -> Option<u64> {
+        self.measured("livec_replay_failures_total")
     }
 
     async fn durations(&self) -> Vec<Option<i64>> {
@@ -714,4 +729,113 @@ async fn an_attempt_starts_without_the_files_of_an_earlier_one(pool: PgPool) {
     s.record(90, 1, "", "broken");
     s.prepare().await;
     assert!(!s.ready("").exists());
+}
+
+#[sqlx::test]
+async fn only_complete_cleanups_are_measured(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    let measured = &s.recorder.store.background.cleaned;
+    measured.set(1);
+    let blocked = s.add_expired().await;
+    fs::write(&blocked, "").unwrap();
+    assert!(!s.clean().await);
+    s.prepare().await;
+    assert_eq!(measured.get(), 1);
+
+    fs::remove_file(blocked).unwrap();
+    let before = unix_now();
+    assert!(s.clean().await);
+    assert!(measured.get() >= before);
+}
+
+#[sqlx::test]
+async fn cleanups_are_measured_during_a_conversion(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    let slow = s.record(90, 1, "", "slow");
+    let measured = &s.recorder.store.background.cleaned;
+    measured.set(1);
+    let stop = CancellationToken::new();
+    let run = s.run(&stop);
+    let process = slow_process(&slow).await;
+    until(|| measured.get() > 1).await;
+    assert!(process.exists(), "still converting");
+    assert_eq!(s.measured("livec_replays_waiting"), Some(1));
+    stop.cancel();
+    run.await.unwrap();
+    assert_eq!(s.failures(), Some(0), "cut off by the stop");
+}
+
+#[sqlx::test]
+async fn failed_conversions_are_counted(pool: PgPool) {
+    let mut s = Setup::new(pool).await;
+    let part = s.record(90, 1, "", "broken");
+    s.prepare().await;
+    assert_eq!(s.failures(), Some(1), "exit status");
+    fs::write(&part, "cut playlist").unwrap();
+    s.prepare().await;
+    assert_eq!(s.failures(), Some(2), "output");
+
+    s.recorder.ffmpeg = "/missing/ffmpeg".into();
+    s.prepare().await;
+    assert_eq!(s.failures(), Some(3), "start");
+
+    s.recorder.ffmpeg = FAKE_FFMPEG.into();
+    s.recorder.time_limit = Duration::from_millis(200);
+    fs::write(&part, "slow").unwrap();
+    s.prepare().await;
+    assert_eq!(s.failures(), Some(4), "time limit");
+}
+
+#[sqlx::test]
+async fn conversions_without_a_failure_are_not_counted(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    let part = s.record(90, 1, "", "");
+    for content in ["no segments", "no playlist", "no frames"] {
+        fs::write(&part, content).unwrap();
+        s.prepare().await;
+    }
+    assert_eq!(starts(&part), 3);
+
+    fs::write(&part, "broken until deleted").unwrap();
+    let segment = s.dir.path().join(format!("ready/{}.tmp/0-00000.ts", s.broadcast));
+    let delete = async {
+        until(|| segment.exists()).await;
+        fs::remove_file(&part).unwrap();
+    };
+    tokio::join!(s.prepare(), delete);
+    assert_eq!(s.failures(), Some(0));
+}
+
+#[sqlx::test]
+async fn waiting_replays_are_counted(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    let waiting = || s.measured("livec_replays_waiting");
+    s.execute("ALTER TABLE broadcasts RENAME COLUMN live_at TO hidden").await;
+    s.recorder.store.background.cleaned.set(1);
+    assert!(!s.clean().await);
+    assert_eq!(s.recorder.store.background.cleaned.get(), 1);
+    assert_eq!(waiting(), None, "never counted");
+
+    s.execute("ALTER TABLE broadcasts RENAME COLUMN hidden TO live_at").await;
+    assert!(s.clean().await);
+    assert_eq!(waiting(), Some(1));
+    s.record(90, 1, "", "show");
+    s.round().await;
+    assert_eq!(waiting(), Some(0));
+}
+
+#[sqlx::test]
+async fn free_space_is_measured(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    let free = || s.measured("livec_recordings_free_bytes");
+    assert!(s.clean().await);
+    assert!(free().is_some_and(|bytes| bytes > 0));
+
+    s.recorder.store.background.cleaned.set(1);
+    fs::remove_dir_all(s.dir.path()).unwrap();
+    s.execute("INSERT INTO audit_log (action, created_at) VALUES ('old', now() - interval '181 days')").await;
+    assert!(!s.clean().await);
+    assert_eq!(free(), None);
+    assert_eq!(s.recorder.store.background.cleaned.get(), 1);
+    assert_eq!(s.count("SELECT count(*) FROM audit_log WHERE action = 'old'").await, 0, "the round goes on");
 }
