@@ -6,17 +6,10 @@ services:
       SRS_RTC_SERVER_LISTEN: "443"
     ports:
       - "443:443/udp"
-    restart: unless-stopped
-  api:
-    restart: unless-stopped
   front:
     networks: [default, traefik]
-    restart: unless-stopped
-  prometheus:
-    restart: unless-stopped
   grafana:
     networks: [default, traefik]
-    restart: unless-stopped
 
 networks:
   traefik:

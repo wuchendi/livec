@@ -14,6 +14,5 @@ COPY --from=ffmpeg /ffmpeg /usr/local/bin/
 COPY --from=build /livec-api /usr/local/bin/
 # A new volume takes its owner from here
 RUN install -d -o 10001 -g 10001 /recordings
-LABEL ai-agent=true
 USER 10001:10001
 CMD ["livec-api"]
