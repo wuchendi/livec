@@ -45,3 +45,4 @@ Each plan is a single line linking to its detail file. All detailed information 
 - [x] [**20261225-1326-cleanup-and-scaling Remove duplication and leftovers, and serve 500 viewers**](20261225-1326-cleanup-and-scaling.md) `2026-12-25`
 - [x] [**20261228-0216-browser-publishing Make publishing from the browser work for real shows**](20261228-0216-browser-publishing.md) `2026-12-28`
 - [x] [**20261228-0322-audit-and-operations Record more in the audit log, limit sign-in by address, and build for production**](20261228-0322-audit-and-operations.md) `2026-12-28`
+- [x] [**20261228-1020-viewer-experience-and-metrics Improve watching and chatting, stop cleanly, and measure the service**](20261228-1020-viewer-experience-and-metrics.md) `2026-12-28`

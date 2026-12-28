@@ -9,6 +9,7 @@ use std::{
 };
 
 use tokio::{fs, io, process::Command, time::sleep};
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::store::{Store, UnrecordedBroadcast};
@@ -48,12 +49,13 @@ struct Segment {
 }
 
 impl Recorder {
-    pub async fn run(self) {
-        loop {
+    /// Runs until `stop`, but finishes its round.
+    pub async fn run(self, stop: CancellationToken) {
+        while !stop.is_cancelled() {
             if let Err(error) = self.round().await {
                 tracing::warn!(%error, "recorder round incomplete");
             }
-            sleep(INTERVAL).await;
+            stop.run_until_cancelled(sleep(INTERVAL)).await;
         }
     }
 

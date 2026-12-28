@@ -11,6 +11,8 @@ pub struct Room {
     pub id: Uuid,
     pub name: String,
     pub mode: String,
+    pub description: String,
+    pub chat_pause_seconds: i32,
     pub owner_id: Option<Uuid>,
     /// Username of the owner.
     pub owner: Option<String>,
@@ -34,6 +36,15 @@ impl Room {
     }
 }
 
+/// New values; missing ones stay as they are.
+#[derive(Clone, Copy, Default)]
+pub struct RoomEdit<'a> {
+    pub name: Option<&'a str>,
+    pub mode: Option<&'a str>,
+    pub description: Option<&'a str>,
+    pub chat_pause_seconds: Option<i32>,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Changed {
     Yes,
@@ -45,7 +56,8 @@ pub enum Changed {
 impl Store {
     pub(super) async fn load_rooms(&self) -> Result<Vec<Room>> {
         sqlx::query_as(
-            "SELECT r.id, r.name, r.mode, r.owner_id, u.username AS owner, b.id AS broadcast_id, b.status, b.end_reason,
+            "SELECT r.id, r.name, r.mode, r.description, r.chat_pause_seconds, r.owner_id, u.username AS owner,
+                 b.id AS broadcast_id, b.status, b.end_reason,
                  (extract(epoch FROM b.live_at) * 1000)::bigint AS live_ms
              FROM rooms r LEFT JOIN users u ON u.id = r.owner_id
              LEFT JOIN LATERAL (SELECT * FROM broadcasts WHERE room_id = r.id ORDER BY created_at DESC LIMIT 1) b ON true
@@ -65,32 +77,39 @@ impl Store {
         self.memory().list.iter().find(|room| room.id == id).cloned()
     }
 
-    pub async fn create_room(&self, owner: Uuid, name: &str, mode: &str) -> Result<Uuid> {
+    pub async fn create_room(&self, owner: Uuid, name: &str, mode: &str, description: &str) -> Result<Uuid> {
         let id = Uuid::new_v4();
-        sqlx::query("INSERT INTO rooms (id, name, mode, owner_id) VALUES ($1, $2, $3, $4)")
+        sqlx::query("INSERT INTO rooms (id, name, mode, owner_id, description) VALUES ($1, $2, $3, $4, $5)")
             .bind(id)
             .bind(name)
             .bind(mode)
             .bind(owner)
+            .bind(description)
             .execute(&self.pool)
             .await?;
         self.after_change().await;
         Ok(id)
     }
 
-    /// Changes the given fields. The mode cannot change during a broadcast.
-    pub async fn update_room(&self, room: Uuid, name: Option<&str>, mode: Option<&str>) -> Result<Changed> {
+    /// The mode cannot change during a broadcast.
+    pub async fn update_room(&self, room: Uuid, edit: RoomEdit<'_>) -> Result<Changed> {
         let mut tx = self.pool.begin().await?;
         let Some(current) = lock_room(&mut tx, room).await? else { return Ok(Changed::NotFound) };
-        if mode.is_some_and(|m| m != current) && has_broadcast(&mut tx, room).await? {
+        if edit.mode.is_some_and(|m| m != current) && has_broadcast(&mut tx, room).await? {
             return Ok(Changed::Busy);
         }
-        sqlx::query("UPDATE rooms SET name = coalesce($2, name), mode = coalesce($3, mode) WHERE id = $1")
-            .bind(room)
-            .bind(name)
-            .bind(mode)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "UPDATE rooms SET name = coalesce($2, name), mode = coalesce($3, mode), description = coalesce($4, description),
+                 chat_pause_seconds = coalesce($5, chat_pause_seconds)
+             WHERE id = $1",
+        )
+        .bind(room)
+        .bind(edit.name)
+        .bind(edit.mode)
+        .bind(edit.description)
+        .bind(edit.chat_pause_seconds)
+        .execute(&mut *tx)
+        .await?;
         tx.commit().await?;
         self.after_change().await;
         Ok(Changed::Yes)

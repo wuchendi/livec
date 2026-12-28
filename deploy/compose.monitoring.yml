@@ -1,0 +1,66 @@
+# Adds Prometheus, which collects measurements, and Grafana, which shows them. Only Grafana may be reachable from outside.
+x-hardened: &hardened
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 256
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "5"
+  labels: &labels
+    ai-agent: "true"
+
+x-health: &health
+  interval: 10s
+  timeout: 3s
+  retries: 3
+  start_period: 60s
+  start_interval: 1s
+
+services:
+  prometheus:
+    <<: *hardened
+    image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus", "--storage.tsdb.retention.time=30d"]
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus:/prometheus
+    healthcheck:
+      <<: *health
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:9090/-/healthy"]
+    mem_limit: 512m
+    cpus: 1
+
+  # Sign in as admin
+  grafana:
+    <<: *hardened
+    image: grafana/grafana:13.4.1@sha256:5733544633c2af3000acf7cb689848aaa9a87f8562d15e3f27b3f0f1341263a7
+    environment:
+      GF_SERVER_HTTP_PORT: "8080"
+      GF_SECURITY_ADMIN_PASSWORD: ${LIVEC_GRAFANA_PASSWORD:?}
+      GF_SECURITY_COOKIE_SECURE: "true"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/provisioning/dashboards/livec.json
+    volumes:
+      - ./monitoring/grafana:/etc/grafana/provisioning:ro
+      - grafana:/var/lib/grafana
+    tmpfs: ["/tmp:mode=1777,size=64m"]
+    healthcheck:
+      <<: *health
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:8080/api/health"]
+    mem_limit: 512m
+    cpus: 1
+    depends_on:
+      prometheus:
+        condition: service_healthy
+
+volumes:
+  prometheus:
+    labels: *labels
+  grafana:
+    labels: *labels

@@ -8,6 +8,7 @@ import {
   useRoomQuery,
   useStartBroadcastMutation,
 } from '@/features/rooms/api'
+import { Online } from '@/features/rooms/online'
 import { StatusBadge } from '@/features/rooms/status-badge'
 import { Guests, HostStage } from '@/features/stage/host-stage'
 import { ConfirmDialog } from '@/shared/components/confirm-dialog'
@@ -59,7 +60,12 @@ export function BroadcastConsole({ roomId }: { roomId: string }) {
     <>
       <PageHeader
         title={room.name}
-        tools={<StatusBadge status={room.status} />}
+        tools={
+          <>
+            <StatusBadge status={room.status} />
+            <Online online={room.online} />
+          </>
+        }
         actions={<Actions room={room} />}
       />
       <PageBody className="mx-auto max-w-3xl space-y-4 pt-4">

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-28 10:45 [progress]
+
+A button turns on the sound of a live stream, and the choice survives interruptions. Shared screens are limited to 1080p. Rooms have a description and show how many people are there. Streamers can make people wait between messages, and everybody can take back own messages. The service finishes its work before it stops. Prometheus and Grafana show broadcasts, people online, stalls, the time to the first picture, requests and the load of the media servers. Verified with a 4K page in Chrome that a shared screen is scaled down; the values of players are from test pictures, not from a real audience.
+
 ## 2026-12-28 03:50 [progress]
 
 People can chat in a room at any time, for example before a broadcast. Messages belong to the room, and starting or ending a broadcast clears nothing; the chat marks both, and every new day.

@@ -29,6 +29,12 @@ const COLUMNS: ShellColumn<Room>[] = [
     core: true,
     cell: (room) => <StatusBadge status={room.status} />,
   },
+  {
+    key: 'online',
+    header: '在线',
+    width: '4.5rem',
+    cell: (room) => room.online,
+  },
 ]
 
 const ADMIN_COLUMNS: ShellColumn<Room>[] = [

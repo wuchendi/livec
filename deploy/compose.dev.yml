@@ -1,4 +1,5 @@
-# Publishes WebRTC on UDP 443, which the public firewall allows, and connects the front to deploy/dev/server.js.
+# Publishes WebRTC on UDP 443, which the public firewall allows, and connects the front and Grafana to
+# deploy/dev/server.js. Needs compose.monitoring.yml.
 services:
   srs:
     environment:
@@ -9,6 +10,11 @@ services:
   api:
     restart: unless-stopped
   front:
+    networks: [default, traefik]
+    restart: unless-stopped
+  prometheus:
+    restart: unless-stopped
+  grafana:
     networks: [default, traefik]
     restart: unless-stopped
 

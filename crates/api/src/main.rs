@@ -1,4 +1,4 @@
-use std::{net::SocketAddr, path::PathBuf, sync::Arc};
+use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::Context;
 use clap::Parser;
@@ -13,8 +13,11 @@ use livec_api::{
 };
 use livekit_api::access_token::TokenVerifier;
 use sqlx::postgres::PgPoolOptions;
-use tokio::net::TcpListener;
+use tokio::{net::TcpListener, time::sleep};
 use tracing_subscriber::EnvFilter;
+
+/// Shorter than `stop_grace_period` in the Compose file.
+const STOP_WITHIN: Duration = Duration::from_secs(15);
 
 #[derive(Parser)]
 #[command(version, about = "livec API server")]
@@ -117,12 +120,31 @@ async fn main() -> anyhow::Result<()> {
         keep_days: config.recording_days,
     };
     let reconciler = Reconciler::new(store, Srs::new(config.srs_url)?, stage, config.srs_rtmp_url);
+    let stop = app.stop.clone();
+    let serve =
+        async |listener, router| axum::serve(listener, router).with_graceful_shutdown(stop.clone().cancelled_owned()).await;
+    let work = async {
+        tokio::try_join!(
+            async { serve(public, public_router(app.clone())).await.context("public server") },
+            async { serve(internal, internal_router(app.clone())).await.context("internal server") },
+            async {
+                tokio::join!(reconciler.run(wake, stop.clone()), recorder.run(stop.clone()));
+                Ok(())
+            },
+        )
+    };
+    let deadline = async {
+        stop_signal().await;
+        tracing::info!("stopping");
+        stop.cancel();
+        sleep(STOP_WITHIN).await;
+    };
     tokio::select! {
-        result = axum::serve(public, public_router(app.clone())) => result.context("public server")?,
-        result = axum::serve(internal, internal_router(app)) => result.context("internal server")?,
-        () = reconciler.run(wake) => {}
-        () = recorder.run() => {}
-        () = stop_signal() => tracing::info!("stopping"),
+        result = work => {
+            result?;
+            tracing::info!("stopped");
+        }
+        () = deadline => tracing::warn!("stopped before everything was finished"),
     }
     Ok(())
 }

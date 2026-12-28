@@ -31,6 +31,8 @@ services:
       dockerfile: deploy/api/Dockerfile
     image: ai-agent/livec-api
     init: true
+    # Finishes running requests first; see STOP_WITHIN in main.rs
+    stop_grace_period: 20s
     environment:
       LIVEC_DATABASE_URL: ${LIVEC_DATABASE_URL:?}
       LIVEC_SRS_URL: http://srs:19850

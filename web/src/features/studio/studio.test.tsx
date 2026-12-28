@@ -86,10 +86,14 @@ it('creates a room and opens it', async () => {
   const router = open('/studio')
   await user.click(await screen.findByRole('button', { name: '新建房间' }))
   await user.type(await screen.findByLabelText('房间名称'), '新节目')
+  await user.type(screen.getByLabelText('简介（选填）'), ' 每周五 ')
   await user.click(screen.getByRole('button', { name: '创建' }))
   await waitFor(() => expect(router.state.location.pathname).toBe('/studio/r2'))
   expect(changes).toEqual([
-    ['POST /api/rooms', { name: '新节目', mode: 'standard' }],
+    [
+      'POST /api/rooms',
+      { name: '新节目', mode: 'standard', description: '每周五' },
+    ],
   ])
 })
 
@@ -103,7 +107,10 @@ it('renames a room', async () => {
   await user.click(screen.getByRole('button', { name: '保存' }))
   await waitFor(() =>
     expect(changes).toEqual([
-      ['PATCH /api/rooms/r1', { name: '早间节目', mode: 'standard' }],
+      [
+        'PATCH /api/rooms/r1',
+        { name: '早间节目', mode: 'standard', description: '' },
+      ],
     ]),
   )
   await waitFor(() => expect(screen.queryByLabelText('房间名称')).toBeNull())

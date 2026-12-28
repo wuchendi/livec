@@ -1,6 +1,7 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import type { Room } from '@/features/rooms/api'
 import { ME, open, ROOM, read, serve } from '@/test/app'
 import type { ChatEvent } from './follow'
 
@@ -22,11 +23,11 @@ let muted: { id: string; username: string }[]
 let refusal: string | undefined
 
 /** Serves the page of a room without a broadcast, with streams that the test controls. */
-function visit(path = '/rooms/r1') {
+function visit(path = '/rooms/r1', change: Partial<Room> = {}) {
   serve((request, body) => {
     const [method] = request.split(' ')
     if (request.endsWith('/mutes')) return [200, muted]
-    if (method === 'GET') return read(request, ROOM)
+    if (method === 'GET') return read(request, { ...ROOM, ...change })
     changes.push([request, body])
     return refusal ? [409, { error: refusal }] : [204]
   })
@@ -155,4 +156,38 @@ test('streamers delete messages and mute people', async () => {
       'DELETE /api/rooms/r1/mutes/u3',
     ]),
   )
+})
+
+test('viewers take back only their own messages', async () => {
+  visit('/rooms/r1', { can_manage: false })
+  await connected()
+  const own = { ...HI, id: 2, user_id: ME.id, username: 'me', text: 'oops' }
+  await connections[0]!.send({ type: 'history', messages: [HI, own] })
+  await user.click(await screen.findByLabelText('管理 me 的消息'))
+  await user.click(await screen.findByRole('menuitem', { name: '撤回消息' }))
+  await waitFor(() =>
+    expect(changes).toEqual([['DELETE /api/rooms/r1/messages/2', undefined]]),
+  )
+  expect(screen.queryByLabelText('管理 ann 的消息')).toBeNull()
+})
+
+test('the host chooses a pause between messages', async () => {
+  visit('/studio/r1', { chat_pause_seconds: 30 })
+  await user.click(
+    await screen.findByRole('button', { name: '慢速模式：30 秒' }),
+  )
+  await user.click(await screen.findByRole('menuitemradio', { name: '1 分钟' }))
+  await waitFor(() =>
+    expect(changes).toEqual([
+      ['PATCH /api/rooms/r1', { chat_pause_seconds: 60 }],
+    ]),
+  )
+})
+
+test('viewers learn about the pause', async () => {
+  visit('/rooms/r1', { can_manage: false, chat_pause_seconds: 30 })
+  await screen.findByText('慢速模式：每 30 秒可发一条')
+  refusal = 'chat_pause'
+  await user.type(await screen.findByLabelText('消息'), 'hi{Enter}')
+  await screen.findByText('房间开了慢速模式，请过一会儿再发')
 })

@@ -38,10 +38,18 @@ for path in "/live/$ROOM/$((expires + 1))/$signature/$segment" "/live/$(cat /pro
 done
 pass "HLS files need a signature, and the media APIs are hidden"
 
+curl_in http://api:8081/metrics | grep -qx 'livec_broadcasts{status="live"} 1' && pass "the service is measured" || fail "metrics"
+curl_in http://srs:9972/metrics | grep -q '^srs_streams.* 1$' && pass "SRS is measured" || fail "metrics of SRS"
+
 docker rm -f "$P-obs" >/dev/null; expect "lost publisher interrupts" interrupted 5
 obs "$KEY"; expect "returning publisher resumes" live 6
 
-docker stop -t 1 "$P-api-1" >/dev/null; docker rm -f "$P-obs" >/dev/null; sleep 1; docker start "$P-api-1" >/dev/null
+docker exec "$P-tools" curl -sN --max-time 30 -H "Cookie: $COOKIE" "http://api:8080/api/rooms/$ROOM/messages" >/dev/null &
+chat=$! before=$SECONDS
+sleep 1; docker stop "$P-api-1" >/dev/null
+wait "$chat" && [ $((SECONDS - before)) -lt 8 ] && docker logs "$P-api-1" 2>&1 | tail -1 | grep -q '"message":"stopped"' \
+  && pass "stopping finishes the work and ends chats" || fail "stopping took $((SECONDS - before)) s"
+docker rm -f "$P-obs" >/dev/null; sleep 1; docker start "$P-api-1" >/dev/null
 expect "missed callback is repaired" interrupted 10
 
 docker stop -t 1 "$P-srs-1" >/dev/null

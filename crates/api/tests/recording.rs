@@ -32,7 +32,7 @@ impl Setup {
         let dir = TempDir::new().unwrap();
         let store = Store::open(pool).await.unwrap();
         let owner = store.create_user("owner", "password", Role::Streamer).await.unwrap().unwrap();
-        let room = store.create_room(owner, "room", "standard").await.unwrap();
+        let room = store.create_room(owner, "room", "standard", "").await.unwrap();
         store.set_stream_key(room, "key").await.unwrap();
         let broadcast = store.create_broadcast(room).await.unwrap().unwrap();
         store.accept_publisher(room, "c", PublishCredential::StreamKey("key")).await.unwrap();

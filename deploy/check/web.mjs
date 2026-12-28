@@ -45,15 +45,21 @@ await button(streamer, '摄像头').click();
 await check('streamer is live', shows(streamer, '观众正在看你的直播', 20));
 await check('viewer plays over FLV', plays(viewer));
 await check('the chat goes on and marks the start', Promise.all([shows(viewer, '几点开始'), shows(viewer, /^直播开始 /)]));
+await button(viewer, '打开声音').waitFor();
+await picture(viewer, 'web-sound');
+await check('sound is off until the viewer turns it on', button(viewer, '打开声音').click().then(() => viewer.waitForFunction(() => !document.querySelector('video').muted)));
 await viewer.waitForTimeout(4000);
 await check('delay is below 3 s', delay(viewer).then(ms => { console.log(`delay ${ms} ms`); if (ms >= 3000) throw new Error('too slow'); }));
 await picture(streamer, 'web-studio');
 await picture(viewer, 'web-watch');
 
+const report = viewer.waitForRequest(/\/playback$/);
 await button(streamer, '停止推流').click();
 await check('viewer sees the interruption', shows(viewer, '主播暂时离开，恢复后'));
+await check('the player reports the quality', report.then(r => console.log(r.postData())));
 await button(streamer, '摄像头').click();
 await check('viewer resumes without action', plays(viewer));
+await check('the sound stays on', viewer.waitForFunction(() => !document.querySelector('video').muted));
 
 await viewer.route(/\.flv\?/, route => route.abort());
 const playlist = viewer.waitForRequest(/\/live\/[^?]*\/index\.m3u8$/);

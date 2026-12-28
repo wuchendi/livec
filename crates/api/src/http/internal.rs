@@ -1,6 +1,6 @@
-//! Endpoints for SRS, LiveKit and the front. They must not be public.
+//! Endpoints for SRS, LiveKit, the front and Prometheus. They must not be public.
 
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use axum::{
     Json, Router,
@@ -16,7 +16,7 @@ use uuid::Uuid;
 use super::{App, AppState, error::ApiError};
 use crate::{
     credential::{hash, unix_now},
-    store::PublishCredential,
+    store::{PublishCredential, Room},
 };
 
 pub fn internal_router(app: Arc<App>) -> Router {
@@ -24,7 +24,17 @@ pub fn internal_router(app: Arc<App>) -> Router {
         .route("/hooks/srs", post(srs_hook))
         .route("/hooks/livekit", post(livekit_hook))
         .route("/authorize/files", get(authorize_files))
+        .route("/metrics", get(metrics))
         .with_state(app)
+}
+
+async fn metrics(State(app): AppState) -> Result<String, StatusCode> {
+    let mut broadcasts = HashMap::new();
+    for room in app.store.rooms(usize::MAX, Room::is_active) {
+        *broadcasts.entry(room.status.unwrap_or_default()).or_default() += 1;
+    }
+    let online = app.presence.count().values().sum();
+    app.metrics.render(&broadcasts, online).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 /// Tells the front whether the path of an HLS file is signed.

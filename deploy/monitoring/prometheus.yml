@@ -1,0 +1,13 @@
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: api
+    static_configs: [{ targets: ["api:8081"] }]
+  - job_name: srs
+    static_configs: [{ targets: ["srs:9972"] }]
+  # Down unless compose.cohost.yml is in use
+  - job_name: livekit
+    static_configs: [{ targets: ["livekit:6789"] }]
+  - job_name: egress
+    static_configs: [{ targets: ["egress:9091"] }]

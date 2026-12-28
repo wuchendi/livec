@@ -16,6 +16,12 @@ const CAMERA = {
   height: { ideal: 1080 },
   frameRate: { ideal: 30 },
 }
+/** Larger screens are scaled down, because the bitrate is too low for them. */
+const SCREEN = {
+  width: { max: 1920 },
+  height: { max: 1080 },
+  frameRate: { max: 30 },
+}
 const MICROPHONE = { audio: { echoCancellation: true } }
 
 /** Phones and tablets. They stop the camera in the background, and iPads call themselves Macs. */
@@ -52,7 +58,7 @@ export async function captureCamera(facing: Facing): Promise<Capture> {
 export async function captureScreen(): Promise<Capture> {
   // First, because browsers allow it only right after a click
   const screen = await navigator.mediaDevices.getDisplayMedia({
-    video: { frameRate: { ideal: 30 } },
+    video: SCREEN,
     audio: true,
   })
   const microphone = await navigator.mediaDevices

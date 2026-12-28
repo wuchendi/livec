@@ -50,6 +50,34 @@ impl<K: Eq + Hash> RateLimiter<K> {
     }
 }
 
+/// The longest pause that `Pace` can keep.
+pub const MAX_PAUSE: Duration = Duration::from_secs(300);
+
+/// Keeps a pause between the events of a key. The pause may change at any time.
+pub struct Pace<K>(Mutex<HashMap<K, Instant>>);
+
+impl<K> Default for Pace<K> {
+    fn default() -> Self {
+        Self(Mutex::default())
+    }
+}
+
+impl<K: Eq + Hash> Pace<K> {
+    pub fn allow(&self, key: K, pause: Duration) -> bool {
+        self.allow_at(key, pause, Instant::now())
+    }
+
+    fn allow_at(&self, key: K, pause: Duration, now: Instant) -> bool {
+        let mut last = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        last.retain(|_, at| now.duration_since(*at) < MAX_PAUSE);
+        if last.get(&key).is_some_and(|at| now.duration_since(*at) < pause) {
+            return false;
+        }
+        last.insert(key, now);
+        true
+    }
+}
+
 /// Allows `limit` open connections per key.
 pub struct ConnectionLimiter<K> {
     limit: usize,
@@ -89,6 +117,19 @@ mod tests {
         limiter.take_back(&"a");
         assert!(limiter.allow_at("a", at(14)));
         assert!(!limiter.allow_at("a", at(14)));
+    }
+
+    #[test]
+    fn keeps_a_pause_that_can_change() {
+        let pace = Pace::default();
+        let start = Instant::now();
+        let allow = |key, pause, at| pace.allow_at(key, Duration::from_secs(pause), start + Duration::from_secs(at));
+        assert!(allow("a", 30, 0));
+        assert!(allow("b", 30, 1));
+        assert!(!allow("a", 30, 29));
+        assert!(allow("a", 10, 29));
+        assert!(!allow("a", 300, 300));
+        assert!(allow("a", 300, 329));
     }
 
     #[test]

@@ -3,11 +3,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 setting() { sed -n "s/^$1=//p" .env; }
-for name in LIVEC_DATABASE_URL LIVEC_ADMIN_PASSWORD LIVEC_SEED_PASSWORD; do
+for name in LIVEC_DATABASE_URL LIVEC_ADMIN_PASSWORD LIVEC_SEED_PASSWORD LIVEC_GRAFANA_PASSWORD; do
   [ -n "$(setting $name)" ] || { echo "set $name in deploy/.env first"; exit 1; }
 done
 POSTGRES=$(bash image.sh postgres)
-COMPOSE=(docker compose -f compose.yml -f compose.dev.yml)
+COMPOSE=(docker compose -f compose.yml -f compose.monitoring.yml -f compose.dev.yml)
 
 # postgres://user:password@host:port/database?options; passed as variables because arguments are visible to others
 url=$(setting LIVEC_DATABASE_URL) && url=${url#*://}
@@ -59,6 +59,6 @@ for name in streamer viewer; do
   PASSWORD=$(setting LIVEC_SEED_PASSWORD) jq -n --arg name "$name" '{username: $name, password: env.PASSWORD, role: $name}' | call "$admin" /users -o /dev/null
 done
 streamer=$(sign_in streamer LIVEC_SEED_PASSWORD)
-call "$streamer" /rooms -o /dev/null <<<'{"name": "示例房间", "mode": "standard"}'
+call "$streamer" /rooms -o /dev/null <<<'{"name": "示例房间", "mode": "standard", "description": "用来试播的房间。\n每周五晚上八点开播。"}'
 call "$streamer" /rooms -o /dev/null <<<'{"name": "连麦示例", "mode": "cohost"}'
 echo "ready: users $(setting LIVEC_ADMIN_USERNAME), streamer and viewer; passwords are in deploy/.env"

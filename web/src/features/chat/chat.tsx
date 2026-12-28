@@ -1,13 +1,16 @@
-import { EllipsisIcon, SendIcon, XIcon } from 'lucide-react'
+import { EllipsisIcon, SendIcon, TimerIcon, XIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Fragment, useLayoutEffect, useRef, useState } from 'react'
 import { useMe } from '@/features/auth/me'
 import type { Room } from '@/features/rooms/api'
+import { useUpdateRoomMutation } from '@/features/rooms/api'
 import { Button } from '@/shared/components/ui/button'
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from '@/shared/components/ui/dropdown-menu'
 import { Input } from '@/shared/components/ui/input'
@@ -19,6 +22,7 @@ import {
   useSendMutation,
 } from './api'
 import type { Message } from './follow'
+import { PAUSES, pauseText } from './pause'
 
 const MARKS = { live: '直播开始', ended: '直播结束' }
 
@@ -32,6 +36,7 @@ const dayOf = (ms: number) =>
 
 /** Fills the height of its container. */
 export function Chat({ room }: { room: Room }) {
+  const me = useMe()
   const { messages, isConnected } = useChat(room.id)
   const send = useSendMutation(room.id)
   const [text, setText] = useState('')
@@ -50,7 +55,18 @@ export function Chat({ room }: { room: Room }) {
       aria-label="聊天"
       className="flex h-full min-h-0 flex-col rounded-lg border"
     >
-      <h2 className="border-b px-3 py-2 text-sm font-medium">聊天</h2>
+      <header className="flex h-10 items-center justify-between border-b px-3">
+        <h2 className="text-sm font-medium">聊天</h2>
+        {room.can_manage ? (
+          <PauseMenu room={room} />
+        ) : (
+          room.chat_pause_seconds > 0 && (
+            <span className="text-xs text-muted-foreground">
+              慢速模式：每 {pauseText(room.chat_pause_seconds)}可发一条
+            </span>
+          )
+        )}
+      </header>
       {room.can_manage && <MutedUsers roomId={room.id} />}
       <ul
         ref={list}
@@ -74,8 +90,8 @@ export function Chat({ room }: { room: Room }) {
                     </span>
                     {message.text}
                   </p>
-                  {room.can_manage && (
-                    <MessageActions roomId={room.id} message={message} />
+                  {(room.can_manage || message.user_id === me.id) && (
+                    <MessageActions room={room} message={message} />
                   )}
                 </li>
               ) : (
@@ -137,17 +153,53 @@ const Divider = ({ children }: { children: ReactNode }) => (
   </li>
 )
 
+/** Lets the host choose how long people wait between two messages. */
+function PauseMenu({ room }: { room: Room }) {
+  const update = useUpdateRoomMutation()
+  const pause = room.chat_pause_seconds
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <Button
+            variant={pause ? 'secondary' : 'ghost'}
+            size="xs"
+            title="限制每个人发消息的间隔，主播不受限制"
+          />
+        }
+      >
+        <TimerIcon />
+        慢速模式{pause > 0 && `：${pauseText(pause)}`}
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuRadioGroup
+          value={pause}
+          onValueChange={(seconds: number) =>
+            update.mutate({ id: room.id, chat_pause_seconds: seconds })
+          }
+        >
+          {PAUSES.map((seconds) => (
+            <DropdownMenuRadioItem key={seconds} value={seconds}>
+              {pauseText(seconds)}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
 interface ActionsProps {
-  roomId: string
+  room: Room
   message: Message
 }
 
-function MessageActions({ roomId, message }: ActionsProps) {
+/** Everybody takes back own messages; hosts also delete others and mute their authors. */
+function MessageActions({ room, message }: ActionsProps) {
   const me = useMe()
-  const { data: muted = [] } = useMutesQuery(roomId)
-  const remove = useDeleteMessageMutation(roomId)
-  const mute = useMuteMutation(roomId)
+  const remove = useDeleteMessageMutation(room.id)
   const { user_id: userId, username } = message
+  const isOwn = userId === me.id
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
@@ -164,19 +216,30 @@ function MessageActions({ roomId, message }: ActionsProps) {
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
         <DropdownMenuItem onClick={() => remove.mutate(message.id)}>
-          删除消息
+          {isOwn ? '撤回消息' : '删除消息'}
         </DropdownMenuItem>
-        {userId &&
-          userId !== me.id &&
-          !muted.some((user) => user.id === userId) && (
-            <DropdownMenuItem
-              onClick={() => mute.mutate({ userId, isMuted: true })}
-            >
-              禁言 {username}
-            </DropdownMenuItem>
-          )}
+        {userId && !isOwn && (
+          <MuteItem roomId={room.id} userId={userId} username={username} />
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
+  )
+}
+
+interface MuteProps {
+  roomId: string
+  userId: string
+  username: string
+}
+
+function MuteItem({ roomId, userId, username }: MuteProps) {
+  const { data: muted = [] } = useMutesQuery(roomId)
+  const mute = useMuteMutation(roomId)
+  if (muted.some((user) => user.id === userId)) return null
+  return (
+    <DropdownMenuItem onClick={() => mute.mutate({ userId, isMuted: true })}>
+      禁言 {username}
+    </DropdownMenuItem>
   )
 }
 

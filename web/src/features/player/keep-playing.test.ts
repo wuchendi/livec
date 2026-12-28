@@ -3,7 +3,12 @@ import { keepPlaying } from './keep-playing'
 
 /** Each connection is recorded with its address, failure callback and whether it is open. */
 let opened: { url: string; fail: () => void; isOpen: boolean }[]
-let video: { currentTime: number; paused: boolean; play: () => Promise<void> }
+let video: {
+  currentTime: number
+  paused: boolean
+  muted: boolean
+  play: () => Promise<void>
+}
 let onPlaying: ReturnType<typeof vi.fn<(isPlaying: boolean) => void>>
 let stop: () => void
 let signature: number
@@ -48,6 +53,7 @@ beforeEach(() => {
   video = {
     currentTime: 0,
     paused: false,
+    muted: true,
     play: () => Promise.reject(new Error('autoplay blocked')),
   }
   onPlaying = vi.fn()
@@ -121,4 +127,21 @@ it('closes everything when stopped', async () => {
   current().fail()
   await pass(30_000)
   expect(opened.map((c) => c.isOpen)).toEqual([false])
+})
+
+it('plays without sound when the browser refuses sound', async () => {
+  video.muted = false
+  video.play = vi.fn(async () => {
+    if (!video.muted) throw new DOMException('', 'NotAllowedError')
+  })
+  await start(['flv'])
+  expect(video.muted).toBe(true)
+  expect(video.play).toHaveBeenCalledTimes(2)
+})
+
+it('keeps the sound when a new connection interrupts playing', async () => {
+  video.muted = false
+  video.play = () => Promise.reject(new DOMException('', 'AbortError'))
+  await start(['flv'])
+  expect(video.muted).toBe(false)
 })

@@ -1,5 +1,6 @@
 import type { Role } from '@/features/auth/me'
 import { ROLE_LABELS } from '@/features/auth/me'
+import { pauseText } from '@/features/chat/pause'
 import type { Mode } from '@/features/rooms/api'
 import { MODE_LABELS } from '@/features/rooms/api'
 import { formatDuration } from '@/shared/lib/format'
@@ -21,7 +22,9 @@ export interface Entry {
     name?: string
     mode?: Mode
     /** Old and new value by field. */
-    changes?: Partial<Record<'name' | 'mode' | 'role', [string, string]>> | null
+    changes?: Partial<
+      Record<keyof typeof FIELDS, [string | number, string | number]>
+    > | null
     guest?: string
     status?: string
     user?: string
@@ -95,7 +98,13 @@ const REASONS: Record<string, string> = {
   expired: '超过保留时间',
 }
 
-const FIELDS = { name: '名称', mode: '模式', role: '身份' }
+const FIELDS = {
+  name: '名称',
+  mode: '模式',
+  role: '身份',
+  description: '简介',
+  chat_pause_seconds: '慢速模式',
+}
 const SOURCES: Record<string, string> = {
   browser: '浏览器',
   software: '推流软件',
@@ -112,9 +121,12 @@ export function detailText({ detail }: Entry): string {
   if (!detail) return '—'
   const changes = Object.entries(detail.changes ?? {}).map(
     ([field, [old, now]]) => {
-      // A name may look like a mode or a role
-      const text = (value: string) =>
-        field === 'name' ? value : (VALUES[value] ?? value)
+      const text = (value: string | number) => {
+        if (typeof value === 'number') return pauseText(value)
+        // Other texts may look like a mode or a role
+        const isKnown = field === 'mode' || field === 'role'
+        return (isKnown && VALUES[value]) || value || '（空）'
+      }
       return `${FIELDS[field as keyof typeof FIELDS]}：${text(old)} → ${text(now)}`
     },
   )

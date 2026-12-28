@@ -23,7 +23,7 @@ use crate::{accounts::User, chat::Chat};
 pub use audit::{AUDIT_PAGE, AuditEntry, Subject};
 pub use broadcasts::{ActiveBroadcast, Ended, PublishCredential};
 pub use recordings::{ExpiredRecording, Recording, UnrecordedBroadcast};
-pub use rooms::{Changed, Room};
+pub use rooms::{Changed, Room, RoomEdit};
 pub use stage::{Accepted, Member};
 
 type Result<T> = std::result::Result<T, sqlx::Error>;

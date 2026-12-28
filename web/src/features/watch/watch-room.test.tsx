@@ -1,5 +1,6 @@
-import { screen } from '@testing-library/react'
+import { fireEvent, screen } from '@testing-library/react'
 import { expect, it } from 'vitest'
+import type { Room } from '@/features/rooms/api'
 import { open, ROOM, read, serve } from '@/test/app'
 
 it.each([
@@ -31,4 +32,31 @@ it('says that a deleted room is gone', async () => {
   expect(
     await screen.findByText('房间不存在或已删除', {}, { timeout: 3000 }),
   ).toBeDefined()
+})
+
+it('turns on the sound and keeps it after an interruption', async () => {
+  let room: Room = { ...ROOM, status: 'live', online: 7 }
+  serve((request) => read(request, room))
+  open('/rooms/r1')
+  const player = () =>
+    screen.findByLabelText<HTMLVideoElement>('直播画面', {}, { timeout: 8000 })
+  const video = await player()
+  expect(screen.getByText('7 人在线')).toBeDefined()
+  expect(video.muted).toBe(true)
+  fireEvent.playing(video)
+  fireEvent.click(await screen.findByRole('button', { name: '打开声音' }))
+  fireEvent.volumeChange(video)
+  expect(video.muted).toBe(false)
+  expect(screen.queryByRole('button', { name: '打开声音' })).toBeNull()
+  room = { ...room, status: 'interrupted' }
+  await screen.findByText(/主播暂时离开，/, {}, { timeout: 8000 })
+  room = { ...room, status: 'live' }
+  expect((await player()).muted).toBe(false)
+}, 20_000)
+
+it('shows the description with its line breaks', async () => {
+  serve((request) => read(request, { ...ROOM, description: '每周五\n八点' }))
+  open('/rooms/r1')
+  const section = await screen.findByRole('region', { name: '简介' })
+  expect(section.textContent).toBe('每周五\n八点')
 })

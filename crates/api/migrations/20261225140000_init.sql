@@ -21,6 +21,9 @@ CREATE TABLE rooms (
     owner_id uuid REFERENCES users (id) ON DELETE SET NULL,
     name text NOT NULL,
     mode text NOT NULL CHECK (mode IN ('standard', 'cohost')),
+    description text NOT NULL,
+    -- How long people wait between two messages; 0 for no pause
+    chat_pause_seconds integer NOT NULL DEFAULT 0 CHECK (chat_pause_seconds BETWEEN 0 AND 300),
     -- Missing until the streamer asks for a key
     stream_key_hash bytea,
     created_at timestamptz NOT NULL DEFAULT now(),

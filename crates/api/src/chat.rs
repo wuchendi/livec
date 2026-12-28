@@ -126,13 +126,17 @@ impl Store {
         Ok(messages)
     }
 
-    /// Deletes a message of the room and tells its author and text.
-    pub async fn delete_message(&self, room: Uuid, id: i64) -> Result<Option<(String, String)>> {
-        sqlx::query_as("DELETE FROM messages WHERE id = $2 AND room_id = $1 AND kind = 'message' RETURNING username, text")
-            .bind(room)
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await
+    /// Deletes a message of the room, or only of `author` when given, and tells who wrote what.
+    pub async fn delete_message(&self, room: Uuid, id: i64, author: Option<Uuid>) -> Result<Option<(String, String)>> {
+        sqlx::query_as(
+            "DELETE FROM messages WHERE id = $2 AND room_id = $1 AND kind = 'message' AND ($3 IS NULL OR user_id = $3)
+             RETURNING username, text",
+        )
+        .bind(room)
+        .bind(id)
+        .bind(author)
+        .fetch_optional(&self.pool)
+        .await
     }
 
     pub async fn delete_old_messages(&self, keep_days: u16) -> Result<()> {

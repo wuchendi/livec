@@ -7,6 +7,7 @@ use std::{
 };
 
 use tokio::{sync::Notify, time::timeout};
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::{
@@ -43,9 +44,9 @@ impl<D: Delivery, S: Stage> Reconciler<D, S> {
         Self { store, media, stage, composite_target, media_recovering: true, stage_recovering: true }
     }
 
-    /// Runs until the task is dropped. `wake` starts a round at once.
-    pub async fn run(mut self, wake: Arc<Notify>) {
-        loop {
+    /// Runs until `stop`, but finishes its round. `wake` starts a round at once.
+    pub async fn run(mut self, wake: Arc<Notify>, stop: CancellationToken) {
+        while !stop.is_cancelled() {
             let pause = match self.round().await {
                 Ok(true) => INTERVAL_WHILE_CONNECTING,
                 Ok(false) => INTERVAL,
@@ -54,7 +55,7 @@ impl<D: Delivery, S: Stage> Reconciler<D, S> {
                     INTERVAL
                 }
             };
-            let _ = timeout(pause, wake.notified()).await;
+            let _ = timeout(pause, stop.run_until_cancelled(wake.notified())).await;
         }
     }
 

@@ -21,6 +21,7 @@ try {
   await check('streamer has no pages for admins', Promise.all(['用户', '房间管理', '操作记录'].map(name => gone(link(streamer, name)))));
   await check('streamer sees no rooms of others', shows(streamer, '还没有房间'));
   const room = await createRoom(streamer, RUN);
+  await call(streamer, 'PATCH', `/rooms/${room}`, { description: '每周五晚上八点' });
   await button(streamer, '开始直播').click();
   await check('streamer starts the own room', button(streamer, '结束直播').waitFor());
 
@@ -33,6 +34,8 @@ try {
 
   await signIn(viewer, `/rooms/${room}`, VIEWER, PASSWORD);
   await check('viewer opens the room', shows(viewer, '主播正在准备'));
+  await check('viewer reads the description', shows(viewer, '每周五晚上八点'));
+  await check('the streamer sees somebody arrive', shows(streamer, '1 人在线'));
   await check('viewer has no studio', gone(link(viewer, '主播台')));
   await picture(viewer, 'users-viewer');
   const manage = async item => { await streamer.getByLabel(`管理 ${VIEWER} 的消息`).first().click(); await streamer.getByRole('menuitem', { name: item }).click(); };
@@ -48,6 +51,21 @@ try {
   await shows(streamer, '离开时发的');
   await viewer.goto(`${SITE}/rooms/${room}`);
   await check('viewer gets what was written while away', shows(viewer, '离开时发的'));
+  await say(viewer, '打错了');
+  await shows(streamer, '打错了');
+  await viewer.getByLabel(`管理 ${VIEWER} 的消息`).last().click();
+  await viewer.getByRole('menuitem', { name: '撤回消息' }).click();
+  await check('viewer takes back a message', gone(streamer.getByText('打错了', { exact: true })));
+  await button(streamer, '慢速模式').click();
+  await streamer.getByRole('menuitemradio', { name: '1 分钟' }).click();
+  await check('viewer learns about the pause', shows(viewer, '慢速模式：每 1 分钟可发一条'));
+  await say(viewer, '第一条');
+  await shows(streamer, '第一条');
+  await say(viewer, '第二条');
+  await check('viewer has to wait', shows(viewer, '房间开了慢速模式'));
+  await picture(streamer, 'users-pause');
+  await picture(viewer, 'users-pause-viewer');
+  await call(streamer, 'PATCH', `/rooms/${room}`, { chat_pause_seconds: 0 });
   await manage(`禁言 ${VIEWER}`);
   await streamer.getByLabel(`解除禁言 ${VIEWER}`).waitFor();
   await say(viewer, '还能说吗');

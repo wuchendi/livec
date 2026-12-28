@@ -18,6 +18,11 @@ export interface Room {
   id: string
   name: string
   mode: Mode
+  description: string
+  /** How long people wait between two messages; 0 for no pause. */
+  chat_pause_seconds: number
+  /** People in the room, without the owner. */
+  online: number
   /** State of the latest broadcast; null before the first one. */
   status: Status | null
   /** `forced` when somebody other than the owner stopped it. */
@@ -70,14 +75,20 @@ function useRoomMutation<Input, Output>(
   })
 }
 
+export type RoomValues = Pick<Room, 'name' | 'mode' | 'description'>
+
 export const useCreateRoomMutation = () =>
-  useRoomMutation((room: { name: string; mode: Mode }) =>
+  useRoomMutation((room: RoomValues) =>
     http<{ id: string }>('POST', '/rooms', room),
   )
 export const useUpdateRoomMutation = () =>
   useRoomMutation(
-    ({ id, ...change }: { id: string; name: string; mode: Mode }) =>
-      http('PATCH', `/rooms/${id}`, change),
+    ({
+      id,
+      ...change
+    }: { id: string } & Partial<
+      RoomValues & Pick<Room, 'chat_pause_seconds'>
+    >) => http('PATCH', `/rooms/${id}`, change),
   )
 export const useDeleteRoomMutation = () =>
   useRoomMutation((id: string) => http('DELETE', `/rooms/${id}`))

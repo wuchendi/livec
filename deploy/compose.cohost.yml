@@ -34,6 +34,8 @@ services:
           udp_port: 7882
           tcp_port: 7881
           use_external_ip: false
+        prometheus:
+          port: 6789
         webhook:
           api_key: ${LIVEKIT_API_KEY:?}
           urls: ["http://api:8081/hooks/livekit"]
@@ -57,6 +59,7 @@ services:
       LIVEKIT_WS_URL: ws://livekit:7880
       EGRESS_CONFIG_BODY: |
         health_port: 9090
+        prometheus_port: 9091
         redis:
           address: redis:6379
     healthcheck:

@@ -1,5 +1,7 @@
 //! Rooms, and the addresses for watching them.
 
+use std::collections::HashMap;
+
 use axum::{
     Json,
     extract::{Path, Query, State},
@@ -17,7 +19,8 @@ use super::{
 use crate::{
     accounts::{Role, User},
     credential::unix_now,
-    store::{Changed, Room, Subject},
+    limits::MAX_PAUSE,
+    store::{Changed, Room, RoomEdit, Subject},
 };
 
 /// Rooms on the start page.
@@ -32,6 +35,11 @@ pub struct RoomSummary {
     id: Uuid,
     name: String,
     mode: String,
+    description: String,
+    /// How long people wait between two messages.
+    chat_pause_seconds: i32,
+    /// People in the room, without the owner.
+    online: usize,
     status: Option<String>,
     end_reason: Option<String>,
     live_ms: Option<i64>,
@@ -41,12 +49,15 @@ pub struct RoomSummary {
 }
 
 impl RoomSummary {
-    fn new(room: Room, user: &User) -> Self {
+    fn new(room: Room, user: &User, online: &HashMap<Uuid, usize>) -> Self {
         let can_manage = user.can_manage(room.owner_id);
         Self {
             id: room.id,
             name: room.name,
             mode: room.mode,
+            description: room.description,
+            chat_pause_seconds: room.chat_pause_seconds,
+            online: online.get(&room.id).copied().unwrap_or_default(),
             status: room.status,
             end_reason: room.end_reason,
             live_ms: room.live_ms,
@@ -85,7 +96,8 @@ pub async fn list(
         Scope::All if user.role == Role::Admin => app.store.rooms(usize::MAX, |_| true),
         Scope::All => return Err(ApiError::FORBIDDEN),
     };
-    Ok(Json(rooms.into_iter().map(|room| RoomSummary::new(room, &user)).collect()))
+    let online = app.presence.count();
+    Ok(Json(rooms.into_iter().map(|room| RoomSummary::new(room, &user, &online)).collect()))
 }
 
 #[derive(Deserialize)]
@@ -108,6 +120,8 @@ impl Mode {
 pub struct NewRoom {
     name: String,
     mode: Mode,
+    #[serde(default)]
+    description: String,
 }
 
 pub async fn create(
@@ -116,7 +130,8 @@ pub async fn create(
     Json(room): Json<NewRoom>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let (name, mode) = (valid_name(&room.name)?, room.mode.name());
-    let id = app.store.create_room(user.id, name, mode).await?;
+    let description = valid_description(&room.description)?;
+    let id = app.store.create_room(user.id, name, mode, description).await?;
     app.audit(&user, "room.create", Subject::room(id).with(json!({ "name": name, "mode": mode }))).await;
     Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
 }
@@ -125,6 +140,8 @@ pub async fn create(
 pub struct RoomChange {
     name: Option<String>,
     mode: Option<Mode>,
+    description: Option<String>,
+    chat_pause_seconds: Option<i32>,
 }
 
 pub async fn update(
@@ -133,16 +150,29 @@ pub async fn update(
     Path(id): Path<Uuid>,
     Json(change): Json<RoomChange>,
 ) -> Result<StatusCode, ApiError> {
-    let name = change.name.as_deref().map(valid_name).transpose()?;
-    let mode = change.mode.as_ref().map(Mode::name);
-    let old = app.store.room(id).ok_or(ApiError::NO_ROOM)?;
-    let status = changed(&app.store.update_room(id, name, mode).await?)?;
-    let mut changes = Map::new();
-    for (field, old, new) in [("name", &old.name, name), ("mode", &old.mode, mode)] {
-        if let Some(new) = new.filter(|new| new != old) {
-            changes.insert(field.into(), json!([old, new]));
-        }
+    let edit = RoomEdit {
+        name: change.name.as_deref().map(valid_name).transpose()?,
+        mode: change.mode.as_ref().map(Mode::name),
+        description: change.description.as_deref().map(valid_description).transpose()?,
+        chat_pause_seconds: change.chat_pause_seconds,
+    };
+    if edit.chat_pause_seconds.is_some_and(|seconds| !(0..=MAX_PAUSE.as_secs()).contains(&seconds.try_into().unwrap_or(u64::MAX)))
+    {
+        return Err(ApiError::invalid("invalid_pause"));
     }
+    let old = app.store.room(id).ok_or(ApiError::NO_ROOM)?;
+    let status = changed(&app.store.update_room(id, edit).await?)?;
+    let fields = [
+        ("name", json!(old.name), json!(edit.name)),
+        ("mode", json!(old.mode), json!(edit.mode)),
+        ("description", json!(old.description), json!(edit.description)),
+        ("chat_pause_seconds", json!(old.chat_pause_seconds), json!(edit.chat_pause_seconds)),
+    ];
+    let changes: Map<_, _> = fields
+        .into_iter()
+        .filter(|(_, old, new)| !new.is_null() && new != old)
+        .map(|(field, old, new)| (field.into(), json!([old, new])))
+        .collect();
     if !changes.is_empty() {
         app.audit(&user, "room.update", Subject::room(id).with(json!({ "changes": changes }))).await;
     }
@@ -168,8 +198,13 @@ fn valid_name(name: &str) -> Result<&str, ApiError> {
     if name.is_empty() || name.chars().count() > 100 { Err(ApiError::invalid("invalid_name")) } else { Ok(name) }
 }
 
+fn valid_description(text: &str) -> Result<&str, ApiError> {
+    let text = text.trim();
+    if text.chars().count() > 500 { Err(ApiError::invalid("invalid_description")) } else { Ok(text) }
+}
+
 pub async fn get(user: User, State(app): AppState, Path(id): Path<Uuid>) -> Result<Json<Value>, ApiError> {
-    let room = RoomSummary::new(app.store.room(id).ok_or(ApiError::NO_ROOM)?, &user);
+    let room = RoomSummary::new(app.store.room(id).ok_or(ApiError::NO_ROOM)?, &user, &app.presence.count());
     let now = unix_now();
     Ok(Json(json!({
         "room": room,

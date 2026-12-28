@@ -31,18 +31,20 @@ pub async fn follow(
     State(app): AppState,
     Path(room): Path<Uuid>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
-    app.store.room(room).ok_or(ApiError::NO_ROOM)?;
+    let owner = app.store.room(room).ok_or(ApiError::NO_ROOM)?.owner_id;
     let place = app.chat_limit.take(user.id).ok_or(ApiError::too_many("too_many_connections"))?;
+    let stay = (owner != Some(user.id)).then(|| app.presence.enter(room, user.id));
     // Listening before reading leaves no gap; clients ignore what they get twice
     let events = app.store.chat().subscribe();
     let history = ChatEvent::History { messages: app.store.messages(room).await? }.to_json();
     let end = Instant::now() + CONNECTION;
     // Ends as well for a client that is too slow, which then starts over
-    let changes = stream::unfold((events, place), move |(mut events, place)| async move {
+    let changes = stream::unfold((events, app.stop.clone(), (place, stay)), move |(mut events, stop, held)| async move {
         loop {
-            let (of, event) = timeout_at(end, events.recv()).await.ok()?.ok()?;
+            let event = stop.run_until_cancelled(timeout_at(end, events.recv())).await?;
+            let (of, event) = event.ok()?.ok()?;
             if of == room {
-                return Some((event, (events, place)));
+                return Some((event, (events, stop, held)));
             }
         }
     });
@@ -65,6 +67,11 @@ pub async fn post_message(
     if text.is_empty() || text.chars().count() > 200 {
         return Err(ApiError::invalid("invalid_message"));
     }
+    let found = app.store.room(room).ok_or(ApiError::NO_ROOM)?;
+    let pause = Duration::from_secs(found.chat_pause_seconds.unsigned_abs().into());
+    if !pause.is_zero() && !user.can_manage(found.owner_id) && !app.message_pace.allow((room, user.id), pause) {
+        return Err(ApiError::too_many("chat_pause"));
+    }
     if !app.message_limit.allow(user.id) {
         return Err(ApiError::too_many("too_many_messages"));
     }
@@ -76,15 +83,18 @@ pub async fn post_message(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Hosts delete any message, everybody else takes back own ones.
 pub async fn delete_message(
-    Host(host): Host,
+    user: User,
     State(app): AppState,
     Path((room, id)): Path<(Uuid, i64)>,
 ) -> Result<StatusCode, ApiError> {
-    let deleted = app.store.delete_message(room, id).await?;
+    let is_host = user.can_manage(app.store.room(room).ok_or(ApiError::NO_ROOM)?.owner_id);
+    let author = (!is_host).then_some(user.id);
+    let deleted = app.store.delete_message(room, id, author).await?;
     let (username, text) = deleted.ok_or(ApiError::conflict("message_gone"))?;
     app.store.chat().send(room, &ChatEvent::Delete { id });
-    app.audit(&host, "chat.delete_message", Subject::room(room).with(json!({ "user": username, "text": text }))).await;
+    app.audit(&user, "chat.delete_message", Subject::room(room).with(json!({ "user": username, "text": text }))).await;
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -35,7 +35,7 @@ await picture(guest, 'show-guest');
 await button(host, '静音 guest').click();
 await check('streamer mutes the guest', button(guest, '打开麦克风').waitFor());
 
-// The service restarts: chats reconnect on their own and catch up
+// The service crashes: chats reconnect on their own and catch up
 await say(host, 'before');
 await check('chat reaches the viewer', shows(viewer, 'before'));
 writeFileSync('/out/show-api', '');

@@ -27,6 +27,7 @@ cohost:    Browser of streamer +               | RTMP
 | LiveKit Egress | Composites a stage and pushes it to SRS |
 | FFmpeg | Cuts recorded files into HLS replays without re-encoding; started by the service |
 | Caddy (`front`) | The only public entry besides WebRTC: serves the web app and replays, forwards to the service, SRS and LiveKit, sets the security headers, and hides the management APIs |
+| Prometheus, Grafana | Collect and show measurements; optional, in `compose.monitoring.yml` |
 | Redis | Coordination between LiveKit services; not used for business data |
 | React web app | Watching, publishing, stage and administration |
 
@@ -54,13 +55,16 @@ The service is one crate, `livec-api`. Split it when a second consumer needs the
 - **Live signal**: the stream in SRS shows that the audience has a picture. In `cohost` mode the streamer must also be present in the LiveKit room.
 - **Stage**: LiveKit is behind a trait, so rules are tested without it. A guest is a user account with at most one request at a time.
 - **Chat**: posts use HTTP and delivery uses SSE. Messages belong to the room, so people can write without a broadcast. A new connection gets the last 200, which takes one query. Whatever changes the state also marks in the chat where a broadcast went live or ended.
+- **People online**: users with an open chat connection to the room, without its owner. Each counts once, and for 5 s after a disconnect, because clients reconnect every 5 minutes.
 - **Sign-in**: the session is in the cookie `__Host-livec`, which scripts cannot read. Requests that change something need an `Origin` equal to the host.
 - **Sign-in limit**: 20 wrong passwords in 5 minutes pause sign-in for the address of the client, an IPv6 /64 network counting as one. Usernames are never paused, because then anybody could lock out an admin. An attack from very many addresses is therefore only slowed by the password hash.
 - **Audit log**: entries copy names, so they stay readable. Whatever changes the state writes the entry: the HTTP handlers for users, the store for the service itself. Entries never hold passwords, keys, or usernames that do not exist. They stay for 180 days.
 - **Playback addresses**: FLV addresses are checked by SRS asking the service when a player connects. HLS and replay addresses hold an expiry and a signature in the path, and the front asks the service about every file.
 - **Errors**: the service answers `{"error": "<code>"}`; the web app holds the texts.
 - **Containers**: every service has a health check and starts after those it needs. The service, SRS and the front run as user 10001 with a read-only root and limits. Logs hold no keys or signatures: the front drops addresses, and the SRS output is filtered.
-- **CDN**: once viewers no longer connect to SRS directly, URL signing moves to the CDN and audience counts come from player heartbeats.
+- **Measurements**: the internal port serves `/metrics`; SRS, LiveKit and Egress have exporters of their own. Players report playing and stalled time and the time to the first picture every 30 s, so a user could falsify them. A stall that lasts until the player closes does not count, because the end of a broadcast looks the same.
+- **Stopping**: on SIGTERM the service ends open chats, which reconnect, and finishes running requests and the current round of background work. After 15 s it exits anyway; both kinds of work continue safely after a crash.
+- **CDN**: once viewers no longer connect to SRS directly, URL signing moves to the CDN and the audience has to be counted without the chat of a single process.
 
 ## Measured media behaviour
 

@@ -18,7 +18,7 @@ use livec_api::{
     media::{Delivery, LiveStream, MediaError},
     reconciler::Reconciler,
     stage::{LiveKit, Person, Stage, StageError, StageState},
-    store::{Accepted, Changed, PublishCredential, Store},
+    store::{Accepted, Changed, PublishCredential, RoomEdit, Store},
 };
 use livekit_api::access_token::TokenVerifier;
 use serde_json::{Value, json};
@@ -125,7 +125,7 @@ impl Setup {
     async fn with_mode(pool: PgPool, mode: &str) -> Self {
         let store = Store::open(pool).await.unwrap();
         let owner = store.create_user("owner", "password", Role::Streamer).await.unwrap().unwrap();
-        let room = store.create_room(owner, "room", mode).await.unwrap();
+        let room = store.create_room(owner, "room", mode, "").await.unwrap();
         store.set_stream_key(room, "key").await.unwrap();
         let broadcast = store.create_broadcast(room).await.unwrap().unwrap();
         let media = FakeMedia::default();
@@ -279,9 +279,11 @@ async fn an_owner_has_one_active_broadcast_over_all_rooms(pool: PgPool) {
     let ann = add_user(&app, "ann", Role::Streamer).await;
     let bob = add_user(&app, "bob", Role::Streamer).await;
     add_user(&app, "adm", Role::Admin).await;
-    let (a, b) =
-        (app.store.create_room(ann, "a", "standard").await.unwrap(), app.store.create_room(ann, "b", "cohost").await.unwrap());
-    let other = app.store.create_room(bob, "c", "standard").await.unwrap();
+    let (a, b) = (
+        app.store.create_room(ann, "a", "standard", "").await.unwrap(),
+        app.store.create_room(ann, "b", "cohost", "").await.unwrap(),
+    );
+    let other = app.store.create_room(bob, "c", "standard", "").await.unwrap();
     let call = async |method: &str, room: Uuid, token: &str| {
         send(&app, method, &format!("/api/rooms/{room}/broadcast"), token, json!({})).await
     };
@@ -324,19 +326,23 @@ async fn publish_credentials_are_checked(pool: PgPool) {
     assert!(!accept("g", PublishCredential::Whip("t3")).await.unwrap(), "token of an earlier broadcast");
 }
 
+fn edit<'a>(name: Option<&'a str>, mode: Option<&'a str>) -> RoomEdit<'a> {
+    RoomEdit { name, mode, ..RoomEdit::default() }
+}
+
 #[sqlx::test]
 async fn mode_changes_only_without_an_active_broadcast(pool: PgPool) {
     let s = Setup::new(pool).await;
-    assert_eq!(s.store.update_room(s.room, Some("new"), Some("standard")).await.unwrap(), Changed::Yes, "same mode");
-    assert_eq!(s.store.update_room(s.room, Some("other"), Some("cohost")).await.unwrap(), Changed::Busy);
+    assert_eq!(s.store.update_room(s.room, edit(Some("new"), Some("standard"))).await.unwrap(), Changed::Yes, "same mode");
+    assert_eq!(s.store.update_room(s.room, edit(Some("other"), Some("cohost"))).await.unwrap(), Changed::Busy);
     let room = s.store.room(s.room).unwrap();
     assert_eq!((room.name.as_str(), room.mode.as_str()), ("new", "standard"));
 
     s.store.end_broadcast(s.room, s.owner).await.unwrap();
-    assert_eq!(s.store.update_room(s.room, None, Some("cohost")).await.unwrap(), Changed::Yes);
+    assert_eq!(s.store.update_room(s.room, edit(None, Some("cohost"))).await.unwrap(), Changed::Yes);
     let room = s.store.room(s.room).unwrap();
     assert_eq!((room.name.as_str(), room.mode.as_str()), ("new", "cohost"));
-    assert_eq!(s.store.update_room(Uuid::new_v4(), Some("x"), None).await.unwrap(), Changed::NotFound);
+    assert_eq!(s.store.update_room(Uuid::new_v4(), edit(Some("x"), None)).await.unwrap(), Changed::NotFound);
 }
 
 #[sqlx::test]
@@ -350,7 +356,7 @@ async fn deleted_room_is_gone(pool: PgPool) {
     assert!(s.store.rooms(9, |_| true).is_empty());
     assert!(s.store.create_broadcast(s.room).await.unwrap().is_none());
     assert!(!s.store.set_stream_key(s.room, "new").await.unwrap());
-    assert_eq!(s.store.update_room(s.room, Some("x"), None).await.unwrap(), Changed::NotFound);
+    assert_eq!(s.store.update_room(s.room, edit(Some("x"), None)).await.unwrap(), Changed::NotFound);
     assert_eq!(s.store.delete_room(s.room).await.unwrap(), Changed::NotFound);
 }
 
@@ -359,7 +365,7 @@ async fn deleting_and_starting_at_once_never_leaves_a_broadcast_in_a_deleted_roo
     let store = Store::open(pool).await.unwrap();
     let owner = store.create_user("owner", "password", Role::Streamer).await.unwrap().unwrap();
     for _ in 0..30 {
-        let room = store.create_room(owner, "room", "standard").await.unwrap();
+        let room = store.create_room(owner, "room", "standard", "").await.unwrap();
         let (deleted, started) = tokio::join!(store.delete_room(room), store.create_broadcast(room));
         assert_ne!(deleted.unwrap() == Changed::Yes, started.unwrap().is_some());
     }
@@ -594,7 +600,7 @@ async fn the_service_records_what_happens_by_itself(pool: PgPool) {
 async fn rooms_change_through_the_api(pool: PgPool) {
     let app = app(pool).await;
     let admin = add_user(&app, "admin", Role::Admin).await;
-    let room = app.store.create_room(admin, "room", "standard").await.unwrap();
+    let room = app.store.create_room(admin, "room", "standard", "").await.unwrap();
     let path = format!("/api/rooms/{room}");
     let call = async |method: &str, token: &str, body: Value| send(&app, method, &path, token, body).await.0;
 
@@ -614,7 +620,7 @@ async fn rooms_change_through_the_api(pool: PgPool) {
 async fn callbacks_check_secret_and_playback_signature(pool: PgPool) {
     let app = app(pool).await;
     let owner = add_user(&app, "owner", Role::Streamer).await;
-    let room = app.store.create_room(owner, "room", "standard").await.unwrap();
+    let room = app.store.create_room(owner, "room", "standard", "").await.unwrap();
     app.store.create_broadcast(room).await.unwrap();
     let query = app.signer.query(room, unix_now() + 60);
     let old = app.signer.query(room, unix_now() - 1);
@@ -846,7 +852,6 @@ async fn roles_limit_what_users_can_do(pool: PgPool) {
         ("DELETE", member.clone()),
         ("POST", format!("{member}/accept")),
         ("POST", format!("{member}/mute")),
-        ("DELETE", format!("{room}/messages/1")),
         ("GET", format!("{room}/mutes")),
         ("PUT", format!("{room}/mutes/{}", Uuid::new_v4())),
         ("DELETE", format!("{room}/mutes/{}", Uuid::new_v4())),
@@ -1027,9 +1032,9 @@ async fn chat_reaches_everybody_and_is_moderated(pool: PgPool) {
     let app = app(pool).await;
     let ann = add_user(&app, "ann", Role::Streamer).await;
     let vic = add_user(&app, "vic", Role::Viewer).await;
-    let id = app.store.create_room(ann, "a", "standard").await.unwrap();
+    let id = app.store.create_room(ann, "a", "standard", "").await.unwrap();
     let bob = add_user(&app, "bob", Role::Streamer).await;
-    let other = app.store.create_room(bob, "other", "standard").await.unwrap();
+    let other = app.store.create_room(bob, "other", "standard", "").await.unwrap();
     let room = format!("/api/rooms/{id}");
     let messages = format!("{room}/messages");
     let post = async |room: &str, token: &str, text: &str| {
@@ -1087,7 +1092,7 @@ async fn chat_reaches_everybody_and_is_moderated(pool: PgPool) {
 async fn the_chat_goes_on_and_marks_broadcasts(pool: PgPool) {
     let app = app(pool).await;
     let ann = add_user(&app, "ann", Role::Streamer).await;
-    let id = app.store.create_room(ann, "a", "standard").await.unwrap();
+    let id = app.store.create_room(ann, "a", "standard", "").await.unwrap();
     app.store.set_stream_key(id, "key").await.unwrap();
     let room = format!("/api/rooms/{id}");
     let messages = format!("{room}/messages");
@@ -1120,10 +1125,10 @@ async fn the_chat_goes_on_and_marks_broadcasts(pool: PgPool) {
     let kinds: Vec<_> = history.iter().map(|m| m.kind.as_str()).collect();
     assert_eq!(kinds, ["message", "live", "ended", "live", "ended"]);
     let mark = live["message"]["id"].as_i64().unwrap();
-    assert!(app.store.delete_message(id, mark).await.unwrap().is_none(), "marks stay");
+    assert!(app.store.delete_message(id, mark, None).await.unwrap().is_none(), "marks stay");
 
     let bob = add_user(&app, "bob", Role::Streamer).await;
-    let gone = app.store.create_room(bob, "gone", "standard").await.unwrap();
+    let gone = app.store.create_room(bob, "gone", "standard", "").await.unwrap();
     app.store.delete_room(gone).await.unwrap();
     let path = format!("/api/rooms/{gone}/messages");
     assert_eq!(send(&app, "POST", &path, "bob", json!({ "text": "a" })).await.0, StatusCode::NOT_FOUND);
@@ -1133,7 +1138,7 @@ async fn the_chat_goes_on_and_marks_broadcasts(pool: PgPool) {
 async fn chat_needs_a_session_and_limits_the_pace(pool: PgPool) {
     let app = app(pool).await;
     let ann = add_user(&app, "ann", Role::Streamer).await;
-    let id = app.store.create_room(ann, "a", "standard").await.unwrap();
+    let id = app.store.create_room(ann, "a", "standard", "").await.unwrap();
     let path = format!("/api/rooms/{id}/messages");
     for method in ["GET", "POST"] {
         assert_eq!(send(&app, method, &path, "", json!({ "text": "a" })).await.0, StatusCode::UNAUTHORIZED);
@@ -1155,13 +1160,13 @@ async fn bans_and_deletions_end_what_a_user_does(pool: PgPool) {
     let app = app(pool).await;
     let admin = add_user(&app, "adm", Role::Admin).await;
     let host = add_user(&app, "host", Role::Streamer).await;
-    let stage = app.store.create_room(host, "stage", "cohost").await.unwrap();
+    let stage = app.store.create_room(host, "stage", "cohost", "").await.unwrap();
     app.store.create_broadcast(stage).await.unwrap();
     let room = |id: Uuid| app.store.room(id).unwrap();
 
     for (method, suffix) in [("PUT", "/ban"), ("DELETE", "")] {
         let ann = add_user(&app, "ann", Role::Streamer).await;
-        let own = app.store.create_room(ann, "own", "standard").await.unwrap();
+        let own = app.store.create_room(ann, "own", "standard", "").await.unwrap();
         app.store.create_broadcast(own).await.unwrap();
         let (seat, members) = (format!("/api/rooms/{stage}/stage/seat"), format!("/api/rooms/{stage}/stage"));
         assert_eq!(send(&app, "GET", &seat, "ann", json!({})).await.1, json!({ "status": null }));
@@ -1208,7 +1213,7 @@ async fn the_owner_learns_who_ended_the_broadcast(pool: PgPool) {
     let app = app(pool).await;
     add_user(&app, "adm", Role::Admin).await;
     let ann = add_user(&app, "ann", Role::Streamer).await;
-    let id = app.store.create_room(ann, "a", "standard").await.unwrap();
+    let id = app.store.create_room(ann, "a", "standard", "").await.unwrap();
     let path = format!("/api/rooms/{id}/broadcast");
     for (token, reason) in [("ann", "stopped"), ("adm", "forced")] {
         app.store.create_broadcast(id).await.unwrap();
@@ -1217,6 +1222,126 @@ async fn the_owner_learns_who_ended_the_broadcast(pool: PgPool) {
     }
     // Active rooms come first, even older ones
     app.store.create_broadcast(id).await.unwrap();
-    app.store.create_room(ann, "newer", "standard").await.unwrap();
+    app.store.create_room(ann, "newer", "standard", "").await.unwrap();
     assert_eq!(app.store.rooms(1, |_| true)[0].id, id);
+}
+
+#[sqlx::test]
+async fn hosts_set_a_pause_between_messages(pool: PgPool) {
+    let app = app(pool).await;
+    let ann = add_user(&app, "ann", Role::Streamer).await;
+    add_user(&app, "vic", Role::Viewer).await;
+    let id = app.store.create_room(ann, "a", "standard", "").await.unwrap();
+    let room = format!("/api/rooms/{id}");
+    let set =
+        async |token: &str, seconds: i32| send(&app, "PATCH", &room, token, json!({ "chat_pause_seconds": seconds })).await.0;
+    let post = async |token: &str| send(&app, "POST", &format!("{room}/messages"), token, json!({ "text": "a" })).await;
+
+    assert_eq!(set("vic", 30).await, StatusCode::FORBIDDEN);
+    for seconds in [-1, 301] {
+        assert_eq!(set("ann", seconds).await, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    assert_eq!(set("ann", 30).await, StatusCode::NO_CONTENT);
+    assert_eq!(send(&app, "GET", &room, "vic", json!({})).await.1["room"]["chat_pause_seconds"], 30);
+    assert_eq!(post("vic").await.0, StatusCode::NO_CONTENT);
+    assert_eq!(post("vic").await, (StatusCode::TOO_MANY_REQUESTS, json!({ "error": "chat_pause" })));
+    for _ in 0..2 {
+        assert_eq!(post("ann").await.0, StatusCode::NO_CONTENT, "the host does not wait");
+    }
+    set("ann", 0).await;
+    assert_eq!(post("vic").await.0, StatusCode::NO_CONTENT);
+    let entries = audit(&app.store, &["action", "detail"]).await;
+    assert_eq!(entries[0], json!(["room.update", { "changes": { "chat_pause_seconds": [0, 30] } }]));
+}
+
+#[sqlx::test]
+async fn people_take_back_only_their_own_messages(pool: PgPool) {
+    let app = app(pool).await;
+    let ann = add_user(&app, "ann", Role::Streamer).await;
+    add_user(&app, "vic", Role::Viewer).await;
+    let id = app.store.create_room(ann, "a", "standard", "").await.unwrap();
+    let messages = format!("/api/rooms/{id}/messages");
+    for token in ["ann", "vic"] {
+        send(&app, "POST", &messages, token, json!({ "text": token })).await;
+    }
+    let ids: Vec<i64> = app.store.messages(id).await.unwrap().iter().map(|m| m.id).collect();
+    let remove = async |message: i64| send(&app, "DELETE", &format!("{messages}/{message}"), "vic", json!({})).await.0;
+    assert_eq!(remove(ids[0]).await, StatusCode::CONFLICT);
+    assert_eq!(remove(ids[1]).await, StatusCode::NO_CONTENT);
+    assert_eq!(app.store.messages(id).await.unwrap().len(), 1);
+    let entries = audit(&app.store, &["actor", "action", "detail"]).await;
+    assert_eq!(entries, [json!(["vic", "chat.delete_message", { "user": "vic", "text": "vic" }])]);
+}
+
+#[sqlx::test]
+async fn a_room_has_a_description(pool: PgPool) {
+    let app = app(pool).await;
+    add_user(&app, "ann", Role::Streamer).await;
+    let long = "x".repeat(501);
+    let create = async |text: &str| {
+        send(&app, "POST", "/api/rooms", "ann", json!({ "name": "a", "mode": "standard", "description": text })).await
+    };
+    assert_eq!(create(&long).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    let (_, created) = create(" every\nFriday ").await;
+    let room = format!("/api/rooms/{}", created["id"].as_str().unwrap());
+    let read = async || send(&app, "GET", &room, "ann", json!({})).await.1["room"]["description"].take();
+    assert_eq!(read().await, "every\nFriday");
+    let change = async |text: &str| send(&app, "PATCH", &room, "ann", json!({ "description": text })).await.0;
+    assert_eq!(change(&long).await, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(change("").await, StatusCode::NO_CONTENT);
+    assert_eq!(read().await, "");
+}
+
+#[sqlx::test]
+async fn people_and_playback_are_counted(pool: PgPool) {
+    let app = app(pool).await;
+    let ann = add_user(&app, "ann", Role::Streamer).await;
+    add_user(&app, "vic", Role::Viewer).await;
+    let id = app.store.create_room(ann, "a", "standard", "").await.unwrap();
+    app.store.create_broadcast(id).await.unwrap();
+    let room = format!("/api/rooms/{id}");
+    let _followers = [
+        Follower::new(&app, &room, "ann").await,
+        Follower::new(&app, &room, "vic").await,
+        Follower::new(&app, &room, "vic").await,
+    ];
+    assert_eq!(send(&app, "GET", &room, "vic", json!({})).await.1["room"]["online"], 1, "without the owner, each user once");
+    assert_eq!(send(&app, "GET", "/api/rooms", "vic", json!({})).await.1[0]["online"], 1);
+
+    let report = async |token: &str, playing: u32, first: Value| {
+        let body = json!({ "playing_ms": playing, "stalled_ms": 500, "first_picture_ms": first });
+        send(&app, "POST", &format!("{room}/playback"), token, body).await.0
+    };
+    assert_eq!(report("", 1000, json!(null)).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(report("vic", 60_000, json!(null)).await, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(report("vic", 1000, json!(60_001)).await, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(report("vic", 1000, json!(700)).await, StatusCode::NO_CONTENT);
+    assert_eq!(report("vic", 1000, json!(null)).await, StatusCode::NO_CONTENT);
+
+    let request = Request::get("/metrics").body(Body::empty()).unwrap();
+    let response = internal_router(app.clone()).oneshot(request).await.unwrap();
+    let text = String::from_utf8(to_bytes(response.into_body(), 100_000).await.unwrap().to_vec()).unwrap();
+    for line in [
+        "livec_people_online 1",
+        "livec_broadcasts{status=\"ready\"} 1",
+        "livec_broadcasts{status=\"live\"} 0",
+        "livec_playback_seconds_total{state=\"playing\"} 2.0",
+        "livec_playback_seconds_total{state=\"stalled\"} 1.0",
+        "livec_first_picture_seconds_bucket{le=\"1.0\"} 1",
+        "livec_request_seconds_count{status=\"4xx\"} 3",
+    ] {
+        assert!(text.lines().any(|l| l == line), "{line} is missing in\n{text}");
+    }
+}
+
+#[sqlx::test]
+async fn stopping_ends_open_chats(pool: PgPool) {
+    let app = app(pool).await;
+    let ann = add_user(&app, "ann", Role::Streamer).await;
+    let id = app.store.create_room(ann, "a", "standard", "").await.unwrap();
+    let mut follower = Follower::new(&app, &format!("/api/rooms/{id}"), "ann").await;
+    follower.next().await;
+    app.stop.cancel();
+    let end = tokio::time::timeout(Duration::from_secs(5), follower.0.next()).await.unwrap();
+    assert!(end.is_none());
 }

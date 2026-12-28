@@ -49,8 +49,12 @@ export function keepPlaying(
       const opened = await connect[format](video, urls[format], fail)
       if (current !== attempt) return opened()
       close = opened
-      // Rejected when autoplay is blocked; the viewer can press play
-      video.play().catch(() => {})
+      video.play().catch((error) => {
+        // Sound is allowed only after a click on the page; the viewer can turn it on or press play
+        if (error.name !== 'NotAllowedError' || video.muted) return
+        video.muted = true
+        video.play().catch(() => {})
+      })
     } catch {
       fail()
     }

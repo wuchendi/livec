@@ -71,6 +71,8 @@ Priority: **Must** is required for the first release; **Should** may slip withou
 | ROOM-10 | The streamer or an admin can end a broadcast even when a media server is unreachable; disconnecting the publisher is retried until it succeeds | Must |
 | ROOM-11 | Signed-in users can browse a list of rooms with live rooms first; every room is open to all of them in the first release | Must |
 | ROOM-12 | The mode can be changed only while the room has no active broadcast | Must |
+| ROOM-13 | A room has a description of up to 500 characters, shown to viewers | Must |
+| ROOM-14 | Lists and room pages show how many people are in a room, without its owner | Must |
 
 ### 5.3 Publishing
 
@@ -81,6 +83,7 @@ Priority: **Must** is required for the first release; **Should** may slip withou
 | PUB-3 | A browser WHIP credential is single use and valid for 60 s | Must |
 | PUB-4 | Reject publishing with an invalid, revoked or reused credential | Must |
 | PUB-5 | Ending a broadcast disconnects its publisher and prevents reconnection | Must |
+| PUB-6 | A shared screen is sent with at most 1080p and 30 pictures per second | Must |
 
 The RTMP key is reusable because OBS reconnects to the same address.
 
@@ -94,6 +97,7 @@ The RTMP key is reusable because OBS reconnects to the same address.
 | PLAY-4 | Low-latency WHEP playback can be selected in `standard` mode; not offered now | Should |
 | PLAY-5 | The page shows waiting, interrupted and ended states | Must |
 | PLAY-6 | The player renews its signed URL before expiry, so long sessions continue without user action | Must |
+| PLAY-7 | A live player without sound offers a button for it, and keeps the choice after an interruption | Must |
 
 ### 5.5 Co-hosting
 
@@ -120,6 +124,8 @@ The RTMP key is reusable because OBS reconnects to the same address.
 | CHAT-3 | Posting is rate limited | Must |
 | CHAT-4 | The streamer can delete messages and mute users in own rooms | Must |
 | CHAT-5 | Messages are deleted with the retention period of recordings | Must |
+| CHAT-6 | The streamer can make people wait up to 5 min between two messages; hosts do not wait | Must |
+| CHAT-7 | Everybody can take back own messages | Must |
 
 ### 5.7 Recording
 

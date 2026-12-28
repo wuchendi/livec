@@ -4,7 +4,8 @@ import { captureCamera, captureScreen, isPhone, switchCamera } from './capture'
 
 const getUserMedia =
   vi.fn<(constraints: MediaStreamConstraints) => Promise<FakeStream>>()
-const getDisplayMedia = vi.fn<() => Promise<FakeStream>>()
+const getDisplayMedia =
+  vi.fn<(options: DisplayMediaStreamOptions) => Promise<FakeStream>>()
 const missing = () => new DOMException('', 'NotFoundError')
 const mixed = new FakeTrack('audio')
 let sources: FakeStream[]
@@ -75,6 +76,11 @@ it('shares the screen without a microphone and says so', async () => {
   const capture = await captureScreen()
   expect(capture.stream.getTracks()).toEqual(shared.getTracks())
   expect(capture.notice).toBe('没有麦克风和屏幕的声音，观众听不到声音。')
+  expect(getDisplayMedia.mock.lastCall![0].video).toEqual({
+    width: { max: 1920 },
+    height: { max: 1080 },
+    frameRate: { max: 30 },
+  })
 })
 
 it('switches the camera after closing the old one', async () => {

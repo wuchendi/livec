@@ -1,9 +1,11 @@
 import { Link } from '@tanstack/react-router'
+import { useState } from 'react'
 import { Chat } from '@/features/chat/chat'
 import { LivePlayer } from '@/features/player/live-player'
 import { ReplayList } from '@/features/replay/replay-list'
 import type { Room } from '@/features/rooms/api'
 import { isActive, useRoomQuery } from '@/features/rooms/api'
+import { Online } from '@/features/rooms/online'
 import { StatusBadge } from '@/features/rooms/status-badge'
 import { GuestStage } from '@/features/stage/guest-stage'
 import { Notice } from '@/shared/components/notice'
@@ -45,7 +47,14 @@ export function WatchRoom({ roomId }: { roomId: string }) {
     <>
       <PageHeader
         title={room?.name ?? '直播间'}
-        tools={room && <StatusBadge status={room.status} />}
+        tools={
+          room && (
+            <>
+              <StatusBadge status={room.status} />
+              <Online online={room.online} />
+            </>
+          )
+        }
       />
       <div className="grid gap-4 pt-4 lg:grid-cols-[minmax(0,1fr)_20rem]">
         <div>
@@ -60,6 +69,13 @@ export function WatchRoom({ roomId }: { roomId: string }) {
           <div className="absolute inset-0">{room && <Chat room={room} />}</div>
         </div>
       </div>
+      {room?.description && (
+        <section aria-label="简介" className="pt-4">
+          <p className="max-w-prose text-sm wrap-anywhere whitespace-pre-wrap">
+            {room.description}
+          </p>
+        </section>
+      )}
       <ReplayList roomId={roomId} />
     </>
   )
@@ -67,10 +83,16 @@ export function WatchRoom({ roomId }: { roomId: string }) {
 
 /** The live picture, or why there is none. Never taller than the window below the header. */
 function Screen({ roomId, room }: { roomId: string; room?: Room }) {
+  // Kept here, because an interruption removes the player
+  const [isMuted, setIsMuted] = useState(true)
   return (
     <div className="relative mx-auto aspect-video max-w-[calc((100dvh-6rem)*16/9)] overflow-hidden rounded-lg bg-stage text-stage-foreground">
       {room?.status === 'live' ? (
-        <LivePlayer roomId={roomId} />
+        <LivePlayer
+          roomId={roomId}
+          isMuted={isMuted}
+          onMutedChange={setIsMuted}
+        />
       ) : (
         <p
           role="status"
