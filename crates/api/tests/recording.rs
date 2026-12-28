@@ -7,9 +7,9 @@ use std::{
 };
 
 use livec_api::{
-    accounts::Role,
+    accounts::{Role, User},
     recorder::Recorder,
-    store::{Changed, PublishCredential, Store},
+    store::{Changed, Mode, PublishCredential, Store},
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -18,6 +18,11 @@ use uuid::Uuid;
 
 /// Writes one segment of 2.5 s, or fails when the input contains "broken".
 const FAKE_FFMPEG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-ffmpeg.sh");
+
+/// The user as the one who does something.
+fn by(id: Uuid) -> User {
+    User { id, username: "owner".into(), role: Role::Streamer }
+}
 
 struct Setup {
     recorder: Recorder,
@@ -31,13 +36,13 @@ impl Setup {
     async fn new(pool: PgPool) -> Self {
         let dir = TempDir::new().unwrap();
         let store = Store::open(pool).await.unwrap();
-        let owner = store.create_user("owner", "password", Role::Streamer).await.unwrap().unwrap();
-        let room = store.create_room(owner, "room", "standard", "").await.unwrap();
-        store.set_stream_key(room, "key").await.unwrap();
-        let broadcast = store.create_broadcast(room).await.unwrap().unwrap();
+        let owner = store.create_user("owner", "password", Role::Streamer, None).await.unwrap().unwrap();
+        let room = store.create_room(owner, "room", Mode::Standard, "", None).await.unwrap();
+        store.set_stream_key(room, "key", None).await.unwrap();
+        let broadcast = store.create_broadcast(room, None).await.unwrap().unwrap();
         store.accept_publisher(room, "c", PublishCredential::StreamKey("key")).await.unwrap();
         store.picture_seen(broadcast, "c").await.unwrap();
-        store.end_broadcast(room, owner).await.unwrap();
+        store.end_broadcast(room, &by(owner)).await.unwrap();
         sqlx::query("UPDATE broadcasts SET created_at = created_at - interval '100 s', live_at = live_at - interval '99 s'")
             .execute(&store.pool)
             .await
@@ -164,7 +169,7 @@ async fn deleting_a_room_deletes_its_files(pool: PgPool) {
     s.record(90, 1, "", "show");
     s.recorder.round().await.unwrap();
     let unused = s.record(500, 400, "", "unused");
-    assert_eq!(s.recorder.store.delete_room(s.room).await.unwrap(), Changed::Yes);
+    assert_eq!(s.recorder.store.delete_room(s.room, None).await.unwrap(), Changed::Yes);
     s.recorder.round().await.unwrap();
     assert!(!s.ready("").exists() && !unused.exists());
     assert_eq!(s.audited().await[1], ("replay.delete".into(), Some(json!({ "reason": "room_deleted" }))));

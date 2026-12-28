@@ -3,7 +3,7 @@
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{Result, Store, Subject};
+use super::{Result, Store, Subject, record};
 
 /// An ended broadcast that was live and whose files were not processed yet.
 #[derive(Debug, sqlx::FromRow)]
@@ -66,17 +66,19 @@ impl Store {
 
     /// Without a duration, the broadcast has no usable recording.
     pub async fn save_recording(&self, broadcast: &UnrecordedBroadcast, duration_ms: Option<i64>) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
         sqlx::query("INSERT INTO recordings (broadcast_id, duration_ms) VALUES ($1, $2)")
             .bind(broadcast.id)
             .bind(duration_ms)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
-        self.after_change().await;
         let room = Subject::room(broadcast.room_id);
         match duration_ms {
-            Some(duration) => self.audit(None, "replay.ready", room.with(json!({ "duration_ms": duration }))).await,
-            None => self.audit(None, "replay.fail", room).await,
+            Some(duration) => record(&mut tx, None, "replay.ready", room.with(json!({ "duration_ms": duration }))).await?,
+            None => record(&mut tx, None, "replay.fail", room).await?,
         }
+        tx.commit().await?;
+        self.after_change().await;
         Ok(())
     }
 
@@ -93,15 +95,17 @@ impl Store {
     }
 
     pub async fn recording_deleted(&self, recording: &ExpiredRecording) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
         let had_replay = sqlx::query_scalar(
             "UPDATE recordings SET deleted_at = now() WHERE broadcast_id = $1 RETURNING duration_ms IS NOT NULL",
         );
-        let had_replay: bool = had_replay.bind(recording.id).fetch_one(&self.pool).await?;
-        self.after_change().await;
+        let had_replay: bool = had_replay.bind(recording.id).fetch_one(&mut *tx).await?;
         if had_replay {
             let reason = if recording.is_room_deleted { "room_deleted" } else { "expired" };
-            self.audit(None, "replay.delete", Subject::room(recording.room_id).with(json!({ "reason": reason }))).await;
+            record(&mut tx, None, "replay.delete", Subject::room(recording.room_id).with(json!({ "reason": reason }))).await?;
         }
+        tx.commit().await?;
+        self.after_change().await;
         Ok(())
     }
 

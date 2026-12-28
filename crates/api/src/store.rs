@@ -1,4 +1,5 @@
-//! Database access. Every state change is one conditional statement, so late or repeated events change nothing.
+//! Database access. A state change is one conditional statement, or a transaction that first locks the rows it decides on,
+//! so late or repeated events change nothing.
 //!
 //! Rooms, replays and sessions are read by every client every few seconds, so they are answered from memory. This is
 //! correct only while a single process changes the database.
@@ -21,9 +22,11 @@ use uuid::Uuid;
 use crate::{accounts::User, chat::Chat};
 
 pub use audit::{AUDIT_PAGE, AuditEntry, Subject};
-pub use broadcasts::{ActiveBroadcast, Ended, PublishCredential};
+pub(crate) use audit::{record, record_by};
+pub(crate) use broadcasts::end_broadcasts;
+pub use broadcasts::{ActiveBroadcast, EndReason, Ended, PublishCredential, Status};
 pub use recordings::{ExpiredRecording, Recording, UnrecordedBroadcast};
-pub use rooms::{Changed, Room, RoomEdit};
+pub use rooms::{Changed, Mode, Room, RoomEdit};
 pub use stage::{Accepted, Member};
 
 type Result<T> = std::result::Result<T, sqlx::Error>;
