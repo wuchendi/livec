@@ -37,13 +37,11 @@ pub async fn accept(
     State(app): AppState,
     Path((id, member)): Path<(Uuid, Uuid)>,
 ) -> Result<StatusCode, ApiError> {
-    match app.store.accept_member(app.active_stage(id)?, member).await? {
-        Accepted::Yes => {}
-        Accepted::StageFull => return Err(ApiError::conflict("stage_full")),
-        Accepted::NoSuchRequest => return Err(ApiError::conflict("request_gone")),
+    match app.store.accept_member(app.active_stage(id)?, member, Some(&user)).await? {
+        Accepted::Yes => Ok(StatusCode::NO_CONTENT),
+        Accepted::StageFull => Err(ApiError::conflict("stage_full")),
+        Accepted::NoSuchRequest => Err(ApiError::conflict("request_gone")),
     }
-    app.audit(&user, "stage.accept", Subject::guest(member)).await;
-    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn dismiss(
@@ -51,11 +49,10 @@ pub async fn dismiss(
     State(app): AppState,
     Path((id, member)): Path<(Uuid, Uuid)>,
 ) -> Result<StatusCode, ApiError> {
-    if !app.store.dismiss_member(app.active_stage(id)?, member).await? {
+    if !app.store.dismiss_member(app.active_stage(id)?, member, Some(&user)).await? {
         return Err(ApiError::conflict("request_gone"));
     }
     app.wake.notify_one();
-    app.audit(&user, "stage.dismiss", Subject::guest(member)).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -73,10 +70,11 @@ pub async fn mute(
 
 /// Asks the streamer for a seat.
 pub async fn request_seat(user: User, State(app): AppState, Path(id): Path<Uuid>) -> Result<StatusCode, ApiError> {
-    let is_new = app.store.request_seat(app.active_stage(id)?, user.id).await?;
-    if is_new.ok_or(ApiError::conflict("too_many_requests"))? {
-        app.audit(&user, "stage.request", Subject::room(id)).await;
+    let stage = app.active_stage(id)?;
+    if !app.seat_limit.allow(user.id) {
+        return Err(ApiError::too_many("too_many_requests"));
     }
+    app.store.request_seat(stage, user.id, Some(&user)).await?.ok_or(ApiError::conflict("too_many_requests"))?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -92,9 +90,8 @@ pub async fn seat(user: User, State(app): AppState, Path(id): Path<Uuid>) -> Res
 }
 
 pub async fn leave(user: User, State(app): AppState, Path(id): Path<Uuid>) -> Result<StatusCode, ApiError> {
-    if let Some(member) = app.store.leave_stage(app.active_stage(id)?, user.id).await? {
+    if app.store.leave_stage(app.active_stage(id)?, user.id, Some(&user)).await? {
         app.wake.notify_one();
-        app.audit(&user, "stage.leave", Subject::guest(member)).await;
     }
     Ok(StatusCode::NO_CONTENT)
 }

@@ -19,7 +19,7 @@ use crate::{
     accounts::{Role, SignIn, User, UserEntry, check_password},
     client::Client,
     credential::random_secret,
-    store::{AUDIT_PAGE, Ended, Subject},
+    store::{AUDIT_PAGE, Subject},
 };
 
 const MAX_USERNAME: usize = 32;
@@ -64,14 +64,6 @@ impl App {
             }
         }
     }
-
-    /// Records what an admin did to a user, and the broadcasts that it ended.
-    async fn audit_removal(&self, admin: &User, action: &str, username: &str, ended: &[Ended]) {
-        self.audit(admin, action, Subject::detail(json!({ "user": username }))).await;
-        for broadcast in ended {
-            self.audit(admin, "broadcast.end", Subject::ended(broadcast)).await;
-        }
-    }
 }
 
 #[derive(Deserialize)]
@@ -83,18 +75,14 @@ pub struct Login {
 pub async fn sign_in(State(app): AppState, Json(login): Json<Login>) -> Result<impl IntoResponse, ApiError> {
     let user = app.authenticate(&login.username, &login.password, None).await?.ok_or(ApiError::WRONG_LOGIN)?;
     let token = Token(random_secret());
-    app.store.create_session(user.id, &token.0).await?;
-    app.audit(&user, "session.create", Subject::default()).await;
+    app.store.create_session(user.id, &token.0, Some(&user)).await?;
     Ok((StatusCode::CREATED, token.header(), Json(user)))
 }
 
 pub async fn sign_out(token: Result<Token, ApiError>, State(app): AppState) -> Result<impl IntoResponse, ApiError> {
     if let Ok(Token(token)) = token {
         let user = app.store.session_user(&token).await?;
-        app.store.delete_session(&token).await?;
-        if let Some(user) = user {
-            app.audit(&user, "session.delete", Subject::default()).await;
-        }
+        app.store.delete_session(&token, user.as_ref()).await?;
     }
     Ok((StatusCode::NO_CONTENT, Token::expired_header()))
 }
@@ -120,9 +108,7 @@ pub async fn change_password(
     if app.authenticate(&user.username, &change.current, Some(&user)).await?.is_none() {
         return Err(ApiError::invalid("wrong_password"));
     }
-    app.store.update_user(user.id, None, Some(&change.new)).await?;
-    app.store.create_session(user.id, &token).await?;
-    app.audit(&user, "user.change_password", Subject::default()).await;
+    app.store.change_password(&user, &change.new, &token).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -148,9 +134,8 @@ pub async fn create_user(
         return Err(ApiError::invalid("invalid_username"));
     }
     check_password(&new.password)?;
-    let id = app.store.create_user(&username, &new.password, new.role).await?;
+    let id = app.store.create_user(&username, &new.password, new.role, Some(&admin)).await?;
     let id = id.ok_or(ApiError::conflict("username_taken"))?;
-    app.audit(&admin, "user.create", Subject::detail(json!({ "user": username, "role": new.role }))).await;
     Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
 }
 
@@ -171,29 +156,28 @@ pub async fn update_user(
     }
     let password = change.password.as_deref();
     password.map(check_password).transpose()?;
-    let (username, old_role) = app.store.update_user(id, change.role, password).await?.ok_or(ApiError::NO_USER)?;
-    let new_role = change.role.filter(|role| *role != old_role);
-    if new_role.is_some() || password.is_some() {
-        let changes = new_role.map(|role| json!({ "role": [old_role, role] }));
-        let detail = json!({ "user": username, "changes": changes, "is_password_reset": password.is_some() });
-        app.audit(&admin, "user.update", Subject::detail(detail)).await;
+    let ended = app.store.update_user(id, change.role, password, Some(&admin)).await?.ok_or(ApiError::NO_USER)?;
+    if !ended.is_empty() {
+        app.wake.notify_one();
     }
     Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn delete_user(Admin(admin): Admin, State(app): AppState, Path(id): Path<Uuid>) -> Result<StatusCode, ApiError> {
     refuse_self(&admin, id)?;
-    let (username, ended) = app.store.delete_user(id).await?.ok_or(ApiError::NO_USER)?;
+    if !app.store.delete_user(id, Some(&admin)).await? {
+        return Err(ApiError::NO_USER);
+    }
     app.wake.notify_one();
-    app.audit_removal(&admin, "user.delete", &username, &ended).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn ban_user(Admin(admin): Admin, State(app): AppState, Path(id): Path<Uuid>) -> Result<StatusCode, ApiError> {
     refuse_self(&admin, id)?;
-    let (username, ended) = app.store.ban_user(id).await?.ok_or(ApiError::NO_USER)?;
+    if !app.store.ban_user(id, Some(&admin)).await? {
+        return Err(ApiError::NO_USER);
+    }
     app.wake.notify_one();
-    app.audit_removal(&admin, "user.ban", &username, &ended).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -203,9 +187,7 @@ fn refuse_self(admin: &User, id: Uuid) -> Result<(), ApiError> {
 }
 
 pub async fn unban_user(Admin(admin): Admin, State(app): AppState, Path(id): Path<Uuid>) -> Result<StatusCode, ApiError> {
-    let username = app.store.unban_user(id).await?.ok_or(ApiError::NO_USER)?;
-    app.audit(&admin, "user.unban", Subject::detail(json!({ "user": username }))).await;
-    Ok(StatusCode::NO_CONTENT)
+    if app.store.unban_user(id, Some(&admin)).await? { Ok(StatusCode::NO_CONTENT) } else { Err(ApiError::NO_USER) }
 }
 
 #[derive(Deserialize)]
