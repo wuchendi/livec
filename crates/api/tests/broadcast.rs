@@ -1442,6 +1442,45 @@ async fn metrics(app: &Arc<App>) -> String {
     String::from_utf8(to_bytes(response.into_body(), 100_000).await.unwrap().to_vec()).unwrap()
 }
 
+/// Gives the value of a measurement without labels.
+fn measured(text: &str, name: &str) -> Option<u64> {
+    text.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(' ')?.parse().ok())
+}
+
+#[sqlx::test]
+async fn background_work_is_measured_from_the_start(pool: PgPool) {
+    let before = unix_now();
+    let text = metrics(&app(pool).await).await;
+    for name in ["livec_reconcile_success_timestamp_seconds", "livec_recorder_success_timestamp_seconds"] {
+        assert!(measured(&text, name).is_some_and(|time| (before..=unix_now()).contains(&time)), "{name} in\n{text}");
+    }
+    assert_eq!(measured(&text, "livec_replay_failures_total"), Some(0), "{text}");
+    for name in ["livec_replays_waiting", "livec_recordings_free_bytes"] {
+        assert!(!text.lines().any(|line| line.starts_with(name)), "{name} in\n{text}");
+    }
+}
+
+#[sqlx::test]
+async fn only_complete_reconcile_rounds_are_measured(pool: PgPool) {
+    let mut s = Setup::live(pool).await;
+    let measured = s.store.background.reconciled.clone();
+    measured.set(1);
+    s.media.fail();
+    assert!(s.reconciler.round().await.is_err());
+    assert_eq!(measured.get(), 1, "without SRS");
+
+    s.media.show(&[(s.room, "c", true)]);
+    s.stage.fail();
+    let before = unix_now();
+    s.reconciler.round().await.unwrap();
+    assert!(measured.get() >= before, "without LiveKit");
+
+    measured.set(1);
+    sqlx::query("ALTER TABLE rooms RENAME TO hidden").execute(&s.store.pool).await.unwrap();
+    assert!(s.reconciler.round().await.is_err());
+    assert_eq!(measured.get(), 1, "without the database");
+}
+
 #[sqlx::test]
 async fn people_and_playback_are_counted(pool: PgPool) {
     let app = app(pool).await;

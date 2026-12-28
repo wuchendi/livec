@@ -14,10 +14,41 @@ use prometheus_client::{
     registry::Registry,
 };
 
-use crate::store::Status;
+use crate::{credential::unix_now, store::Status};
 
 type Label = [(&'static str, &'static str); 1];
 type Histograms = Family<Label, Histogram, fn() -> Histogram>;
+
+/// Is not rendered while it has no value.
+type OptionalGauge = Family<[(&'static str, &'static str); 0], Gauge<u64, AtomicU64>>;
+
+/// What the background work measures.
+#[derive(Clone)]
+pub struct Background {
+    /// Unix seconds of the last complete round of the reconciler, or of the start.
+    pub reconciled: Gauge<u64, AtomicU64>,
+    /// The same for the cleanup of the recorder.
+    pub cleaned: Gauge<u64, AtomicU64>,
+    /// Failed attempts to convert a recorded file.
+    pub replay_failures: Counter,
+    pub replays_waiting: OptionalGauge,
+    pub free_bytes: OptionalGauge,
+}
+
+impl Default for Background {
+    fn default() -> Self {
+        let background = Self {
+            reconciled: Gauge::default(),
+            cleaned: Gauge::default(),
+            replay_failures: Counter::default(),
+            replays_waiting: Family::default(),
+            free_bytes: Family::default(),
+        };
+        background.reconciled.set(unix_now());
+        background.cleaned.set(unix_now());
+        background
+    }
+}
 
 pub struct Metrics {
     registry: Registry,
@@ -27,11 +58,12 @@ pub struct Metrics {
     playback: Family<Label, Counter<f64, AtomicU64>>,
     first_picture: Histogram,
     refresh: Histogram,
+    background: Background,
 }
 
 impl Metrics {
     /// `refresh` holds the times that the store measures.
-    pub fn new(refresh: Histogram) -> Self {
+    pub fn new(refresh: Histogram, background: Background) -> Self {
         let requests: Histograms =
             Family::new_with_constructor(|| Histogram::new([0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0]));
         let metrics = Self {
@@ -42,6 +74,7 @@ impl Metrics {
             playback: Family::default(),
             first_picture: Histogram::new([0.25, 0.5, 1.0, 2.0, 3.0, 5.0, 8.0, 15.0, 30.0]),
             refresh,
+            background,
         };
         metrics.registered()
     }
@@ -54,6 +87,12 @@ impl Metrics {
         registry.register("playback_seconds", "Time that players report, playing or stalled", self.playback.clone());
         registry.register("first_picture_seconds", "Time until players show a picture", self.first_picture.clone());
         registry.register("refresh_seconds", "Time to read the rooms into memory", self.refresh.clone());
+        let Background { reconciled, cleaned, replay_failures, replays_waiting, free_bytes } = self.background.clone();
+        registry.register("reconcile_success_timestamp_seconds", "Last complete reconcile round, or the start", reconciled);
+        registry.register("recorder_success_timestamp_seconds", "Last complete cleanup of recordings, or the start", cleaned);
+        registry.register("replay_failures", "Failed attempts to convert a recorded file", replay_failures);
+        registry.register("replays_waiting", "Ended broadcasts whose recording is not processed", replays_waiting);
+        registry.register("recordings_free_bytes", "Free space for recordings", free_bytes);
         self
     }
 
