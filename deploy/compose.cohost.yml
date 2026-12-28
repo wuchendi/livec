@@ -1,8 +1,7 @@
 # Adds the co-host stage: LiveKit with Egress.
 x-limited: &limited
   security_opt: ["no-new-privileges:true"]
-  labels:
-    ai-agent: "true"
+  restart: unless-stopped
 
 x-health: &health
   interval: 10s

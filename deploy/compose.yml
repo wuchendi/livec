@@ -13,8 +13,7 @@ x-hardened: &hardened
     options:
       max-size: 10m
       max-file: "5"
-  labels: &labels
-    ai-agent: "true"
+  restart: unless-stopped
 
 x-health: &health
   interval: 10s
@@ -102,10 +101,5 @@ services:
     cpus: 2
     depends_on: *after-api
 
-networks:
-  default:
-    labels: *labels
-
 volumes:
   recordings:
-    labels: *labels

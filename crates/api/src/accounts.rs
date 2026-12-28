@@ -235,7 +235,7 @@ impl Store {
             record_by(&mut tx, by, "user.update", Subject::detail(detail)).await?;
         }
         record_ends(&mut tx, by, &ended).await?;
-        tx.commit().await?;
+        self.commit_ends(tx, &ended).await?;
         self.forget_users();
         if !ended.is_empty() {
             self.after_change().await;
@@ -270,7 +270,7 @@ impl Store {
         if let Some(username) = &username {
             record_removal(&mut tx, by, "user.delete", username, &ended).await?;
         }
-        tx.commit().await?;
+        self.commit_ends(tx, &ended).await?;
         self.forget_users();
         self.after_change().await;
         self.mark_ends(&ended).await;
@@ -288,7 +288,7 @@ impl Store {
         if let Some(username) = &username {
             record_removal(&mut tx, by, "user.ban", username, &ended).await?;
         }
-        tx.commit().await?;
+        self.commit_ends(tx, &ended).await?;
         self.forget_users();
         self.after_change().await;
         self.mark_ends(&ended).await;

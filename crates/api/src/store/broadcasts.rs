@@ -113,7 +113,7 @@ impl Store {
         for broadcast in &ended {
             record(&mut tx, Some(by), "broadcast.end", Subject::ended(broadcast)).await?;
         }
-        tx.commit().await?;
+        self.commit_ends(tx, &ended).await?;
         self.after_change().await;
         self.mark_ends(&ended).await;
         Ok(ended.into_iter().next())
@@ -288,7 +288,7 @@ impl Store {
         for broadcast in &ended {
             record(&mut tx, None, "broadcast.end", Subject::ended(broadcast)).await?;
         }
-        tx.commit().await?;
+        self.commit_ends(tx, &ended).await?;
         self.after_change().await;
         self.mark_ends(&ended).await;
         Ok(ended)

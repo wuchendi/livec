@@ -1951,3 +1951,98 @@ async fn replays_are_listed_without_reading_the_rooms_again(pool: PgPool) {
     ]);
     assert_eq!(replays, expected);
 }
+
+/// Gets the replays of a room as `vic`, who has to exist.
+async fn replays(app: &Arc<App>, room: Uuid) -> (StatusCode, Value) {
+    send(app, "GET", &format!("/api/rooms/{room}/recordings"), "vic", json!({})).await
+}
+
+/// Hides every replay without the store knowing it.
+async fn hide_replays(pool: &PgPool) {
+    sqlx::query("UPDATE broadcasts SET live_at = NULL").execute(pool).await.unwrap();
+}
+
+#[sqlx::test]
+async fn replays_are_read_once(pool: PgPool) {
+    let app = app(pool).await;
+    add_user(&app, "vic", Role::Viewer).await;
+    let ann = add_user(&app, "ann", Role::Streamer).await;
+    let (room, broadcast) = add_live(&app.store, ann, Mode::Standard).await;
+    app.store.end_broadcast(room, &by(ann)).await.unwrap();
+
+    let first = replays(&app, room).await;
+    assert_eq!(first.1[0]["id"], json!(broadcast));
+    hide_replays(&app.store.pool).await;
+    app.store.refresh().await.unwrap();
+    assert_eq!(replays(&app, room).await, first);
+}
+
+#[sqlx::test]
+async fn every_change_of_the_replays_is_seen(pool: PgPool) {
+    let app = app(pool).await;
+    let store = &app.store;
+    add_user(&app, "vic", Role::Viewer).await;
+    let admin = User { id: add_user(&app, "adm", Role::Admin).await, username: "adm".into(), role: Role::Admin };
+    let durations = async |room: Uuid| {
+        let (status, list) = replays(&app, room).await;
+        assert_eq!(status, StatusCode::OK);
+        list.as_array().unwrap().iter().map(|replay| replay["duration_ms"].as_i64()).collect::<Vec<_>>()
+    };
+
+    let mut rooms = vec![];
+    for end in ["owner", "admin", "expiry", "ban", "deletion", "demotion"] {
+        let user = add_user(&app, end, Role::Streamer).await;
+        let (room, _) = add_live(store, user, Mode::Standard).await;
+        assert_eq!(durations(room).await, [], "{end}");
+        match end {
+            "owner" => assert!(store.end_broadcast(room, &by(user)).await.unwrap().is_some()),
+            "admin" => assert!(store.end_broadcast(room, &admin).await.unwrap().is_some()),
+            "expiry" => {
+                assert!(store.publisher_lost(room, "c").await.unwrap());
+                let query = sqlx::query("UPDATE broadcasts SET interrupted_at = now() - interval '31 s' WHERE room_id = $1");
+                query.bind(room).execute(&store.pool).await.unwrap();
+                assert_eq!(store.end_expired(true).await.unwrap().len(), 1);
+            }
+            "ban" => assert!(store.ban_user(user, None).await.unwrap()),
+            "deletion" => assert!(store.delete_user(user, None).await.unwrap()),
+            _ => assert_eq!(store.update_user(user, Some(Role::Viewer), None, None).await.unwrap().unwrap().len(), 1),
+        }
+        assert_eq!(durations(room).await, [None], "{end}");
+        rooms.push(room);
+    }
+
+    let unrecorded = store.unrecorded_broadcasts().await.unwrap();
+    for (room, duration, expected) in [(rooms[0], Some(1000), vec![Some(1000)]), (rooms[1], None, vec![])] {
+        let broadcast = unrecorded.iter().find(|b| b.room_id == room).unwrap();
+        store.save_recording(broadcast, duration).await.unwrap();
+        assert_eq!(durations(room).await, expected);
+        store.recording_deleted(&ExpiredRecording { id: broadcast.id, room_id: room, is_room_deleted: false }).await.unwrap();
+        assert_eq!(durations(room).await, []);
+    }
+    assert_eq!(store.delete_room(rooms[2], None).await.unwrap(), Changed::Yes);
+    assert_eq!(replays(&app, rooms[2]).await.0, StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test]
+async fn a_failed_commit_may_have_changed_the_replays(pool: PgPool) {
+    let app = app(pool).await;
+    let store = &app.store;
+    add_user(&app, "vic", Role::Viewer).await;
+    let ann = add_user(&app, "ann", Role::Streamer).await;
+    let (room, _) = add_live(store, ann, Mode::Standard).await;
+    store.end_broadcast(room, &by(ann)).await.unwrap();
+    let unrecorded = store.unrecorded_broadcasts().await.unwrap();
+    assert_eq!(replays(&app, room).await.1.as_array().unwrap().len(), 1);
+
+    // Every commit with an audit entry fails
+    for query in [
+        "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$",
+        "CREATE CONSTRAINT TRIGGER refuse AFTER INSERT ON audit_log DEFERRABLE INITIALLY DEFERRED
+         FOR EACH ROW EXECUTE FUNCTION refuse()",
+    ] {
+        sqlx::query(query).execute(&store.pool).await.unwrap();
+    }
+    hide_replays(&store.pool).await;
+    assert!(store.save_recording(&unrecorded[0], Some(1000)).await.is_err());
+    assert_eq!(replays(&app, room).await.1, json!([]));
+}
