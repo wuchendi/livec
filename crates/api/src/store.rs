@@ -24,7 +24,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use tokio::sync::OnceCell;
 use uuid::Uuid;
 
-use crate::{accounts::User, chat::Chat};
+use crate::{accounts::User, chat::Chat, metrics::Background};
 
 pub use audit::{AUDIT_PAGE, AuditEntry, Subject};
 pub(crate) use audit::{record, record_by};
@@ -44,6 +44,7 @@ pub struct Store {
     pub pool: PgPool,
     /// Time of each load of the rooms.
     pub refresh_seconds: Histogram,
+    pub background: Background,
     memory: Arc<Memory>,
 }
 
@@ -71,7 +72,7 @@ struct Sessions {
 impl Store {
     pub async fn open(pool: PgPool) -> Result<Self> {
         let refresh_seconds = Histogram::new([0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0]);
-        let store = Self { pool, refresh_seconds, memory: Arc::default() };
+        let store = Self { pool, refresh_seconds, background: Background::default(), memory: Arc::default() };
         store.refresh().await?;
         Ok(store)
     }
@@ -237,10 +238,14 @@ mod tests {
         drop(turn);
         assert!(failing.await.is_err());
         sqlx::query("ALTER TABLE hidden RENAME TO rooms").execute(&store.pool).await.unwrap();
+        // One poll can finish a query, but not one that waits for this lock
+        let mut lock = store.pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE rooms").execute(&mut *lock).await.unwrap();
         assert!(cancelled.as_mut().now_or_never().is_none());
         assert_eq!(loads(&store), before + 2, "the second one is loading");
         drop(cancelled);
         assert_eq!(store.room(room).unwrap().name, "old");
+        lock.rollback().await.unwrap();
         last.await.unwrap();
         assert_eq!(loads(&store), before + 3);
         assert_eq!(store.room(room).unwrap().name, "new");

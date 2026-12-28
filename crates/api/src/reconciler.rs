@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::{
-    credential::random_secret,
+    credential::{random_secret, unix_now},
     media::{Delivery, LiveStream, MediaError},
     stage::{HOST, Stage, StageState},
     store::{ActiveBroadcast, Ended, Status, Store},
@@ -69,6 +69,9 @@ impl<D: Delivery, S: Stage> Reconciler<D, S> {
         let stages = self.check_stages(&active).await?;
         let result = self.check_streams(&active, stages.as_ref()).await;
         self.media_recovering = result.is_err();
+        if result.is_ok() {
+            self.store.background.reconciled.set(unix_now());
+        }
         result
     }
 
