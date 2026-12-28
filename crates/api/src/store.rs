@@ -18,7 +18,7 @@ use std::{
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::accounts::User;
+use crate::{accounts::User, chat::Chat};
 
 pub use audit::{AUDIT_PAGE, AuditEntry, Subject};
 pub use broadcasts::{ActiveBroadcast, Ended, PublishCredential};
@@ -43,6 +43,7 @@ struct Memory {
     /// Makes refreshes wait for each other, so an older result never replaces a newer one.
     refreshing: tokio::sync::Mutex<()>,
     sessions: Mutex<Sessions>,
+    chat: Chat,
 }
 
 /// All rooms and their replays.
@@ -85,6 +86,10 @@ impl Store {
         if let Err(error) = self.refresh().await {
             tracing::warn!(%error, "rooms not refreshed after a change");
         }
+    }
+
+    pub fn chat(&self) -> &Chat {
+        &self.memory.chat
     }
 
     fn memory(&self) -> Arc<Rooms> {

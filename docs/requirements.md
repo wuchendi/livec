@@ -115,7 +115,7 @@ The RTMP key is reusable because OBS reconnects to the same address.
 
 | ID | Requirement | Priority |
 |---|---|---|
-| CHAT-1 | Signed-in users can read, and post while a broadcast is active; every broadcast starts with an empty chat | Must |
+| CHAT-1 | Signed-in users can read and post at any time, also without a broadcast; the chat of a room goes on and marks where broadcasts went live and ended | Must |
 | CHAT-2 | A client that reconnects receives the messages it missed | Must |
 | CHAT-3 | Posting is rate limited | Must |
 | CHAT-4 | The streamer can delete messages and mute users in own rooms | Must |

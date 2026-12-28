@@ -197,6 +197,7 @@ impl Store {
         tx.commit().await?;
         self.forget_users();
         self.after_change().await;
+        self.mark_ends(&ended).await;
         Ok(username.map(|username| (username, ended)))
     }
 
@@ -211,6 +212,7 @@ impl Store {
         tx.commit().await?;
         self.forget_users();
         self.after_change().await;
+        self.mark_ends(&ended).await;
         Ok(username.map(|username| (username, ended)))
     }
 

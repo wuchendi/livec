@@ -62,7 +62,15 @@ impl Store {
         .fetch_optional(&self.pool)
         .await?;
         self.after_change().await;
+        self.mark_ends(ended.as_slice()).await;
         Ok(ended)
+    }
+
+    /// Marks the end in the chats, except for broadcasts that nobody saw.
+    pub(crate) async fn mark_ends(&self, ended: &[Ended]) {
+        for broadcast in ended.iter().filter(|b| b.duration_ms.is_some()) {
+            self.mark_chat(broadcast.room_id, "ended").await;
+        }
     }
 
     /// Stores a single-use credential for the active broadcast; returns false when there is none.
@@ -150,6 +158,9 @@ impl Store {
         .await?;
         let Some((room, is_first)) = first else { return Ok(false) };
         self.after_change().await;
+        if is_first {
+            self.mark_chat(room, "live").await;
+        }
         self.audit(None, if is_first { "broadcast.live" } else { "broadcast.resume" }, Subject::room(room)).await;
         Ok(true)
     }
@@ -208,6 +219,7 @@ impl Store {
         if !ended.is_empty() {
             self.after_change().await;
         }
+        self.mark_ends(&ended).await;
         for broadcast in &ended {
             self.audit(None, "broadcast.end", Subject::ended(broadcast)).await;
         }

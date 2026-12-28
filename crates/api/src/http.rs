@@ -30,7 +30,6 @@ use uuid::Uuid;
 
 use crate::{
     accounts::User,
-    chat::Chat,
     client::Client,
     credential::{PlaybackSigner, hash},
     limits::{ConnectionLimiter, RateLimiter},
@@ -60,7 +59,6 @@ pub struct App {
     stage_url: String,
     stage_verifier: TokenVerifier,
     hook_secret_hash: Vec<u8>,
-    chat: Chat,
     /// Chat connections by user.
     chat_limit: ConnectionLimiter<Uuid>,
     /// Messages by user.
@@ -81,7 +79,6 @@ impl App {
             stage_url: config.stage_url,
             stage_verifier: config.stage_verifier,
             hook_secret_hash: hash(&config.hook_secret),
-            chat: Chat::default(),
             chat_limit: ConnectionLimiter::new(5),
             message_limit: RateLimiter::new(5, Duration::from_secs(10)),
             sign_in_limit: RateLimiter::new(20, SIGN_IN_WINDOW),

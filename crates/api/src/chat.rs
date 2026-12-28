@@ -16,6 +16,8 @@ const HISTORY: i64 = 200;
 #[derive(Clone, Debug, Serialize, sqlx::FromRow)]
 pub struct Message {
     pub id: i64,
+    /// `message`, or `live` and `ended` for the marks of a broadcast.
+    pub kind: String,
     /// Missing once the user is deleted.
     pub user_id: Option<Uuid>,
     pub username: String,
@@ -67,7 +69,7 @@ impl Chat {
 pub enum Posted {
     Yes(Message),
     Muted,
-    NoBroadcast,
+    NoRoom,
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow)]
@@ -77,13 +79,13 @@ pub struct MutedUser {
 }
 
 impl Store {
-    /// Adds a message to the active broadcast of the room.
+    /// Adds a message, whether or not the room is live.
     pub async fn post_message(&self, room: Uuid, user: &User, text: &str) -> Result<Posted> {
         let message = sqlx::query_as(
-            "INSERT INTO messages (broadcast_id, user_id, username, text)
-             SELECT b.id, $2, $3, $4 FROM broadcasts b WHERE b.room_id = $1 AND b.status <> 'ended'
+            "INSERT INTO messages (room_id, user_id, username, text)
+             SELECT id, $2, $3, $4 FROM rooms WHERE id = $1 AND deleted_at IS NULL
              AND NOT EXISTS (SELECT 1 FROM mutes WHERE room_id = $1 AND user_id = $2)
-             RETURNING id, user_id, username, text, (extract(epoch FROM created_at) * 1000)::bigint AS at_ms",
+             RETURNING id, kind, user_id, username, text, (extract(epoch FROM created_at) * 1000)::bigint AS at_ms",
         )
         .bind(room)
         .bind(user.id)
@@ -95,15 +97,26 @@ impl Store {
             return Ok(Posted::Yes(message));
         }
         let is_muted = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM mutes WHERE room_id = $1 AND user_id = $2)");
-        Ok(if is_muted.bind(room).bind(user.id).fetch_one(&self.pool).await? { Posted::Muted } else { Posted::NoBroadcast })
+        Ok(if is_muted.bind(room).bind(user.id).fetch_one(&self.pool).await? { Posted::Muted } else { Posted::NoRoom })
     }
 
-    /// The last messages of the latest broadcast, oldest first.
+    /// Marks in the chat that a broadcast went `live` or `ended`. That already happened, so a failure is only logged.
+    pub(crate) async fn mark_chat(&self, room: Uuid, kind: &str) {
+        let mark = sqlx::query_as(
+            "INSERT INTO messages (room_id, kind) VALUES ($1, $2)
+             RETURNING id, kind, user_id, username, text, (extract(epoch FROM created_at) * 1000)::bigint AS at_ms",
+        );
+        match mark.bind(room).bind(kind).fetch_one(&self.pool).await {
+            Ok(message) => self.chat().send(room, &ChatEvent::Message { message }),
+            Err(error) => tracing::error!(%error, %room, kind, "chat not marked"),
+        }
+    }
+
+    /// The last messages of the room, oldest first.
     pub async fn messages(&self, room: Uuid) -> Result<Vec<Message>> {
         let mut messages: Vec<Message> = sqlx::query_as(
-            "SELECT id, user_id, username, text, (extract(epoch FROM created_at) * 1000)::bigint AS at_ms FROM messages
-             WHERE broadcast_id = (SELECT id FROM broadcasts WHERE room_id = $1 ORDER BY created_at DESC LIMIT 1)
-             ORDER BY id DESC LIMIT $2",
+            "SELECT id, kind, user_id, username, text, (extract(epoch FROM created_at) * 1000)::bigint AS at_ms FROM messages
+             WHERE room_id = $1 ORDER BY id DESC LIMIT $2",
         )
         .bind(room)
         .bind(HISTORY)
@@ -115,14 +128,11 @@ impl Store {
 
     /// Deletes a message of the room and tells its author and text.
     pub async fn delete_message(&self, room: Uuid, id: i64) -> Result<Option<(String, String)>> {
-        sqlx::query_as(
-            "DELETE FROM messages m USING broadcasts b
-             WHERE m.id = $2 AND b.id = m.broadcast_id AND b.room_id = $1 RETURNING m.username, m.text",
-        )
-        .bind(room)
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
+        sqlx::query_as("DELETE FROM messages WHERE id = $2 AND room_id = $1 AND kind = 'message' RETURNING username, text")
+            .bind(room)
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
     }
 
     pub async fn delete_old_messages(&self, keep_days: u16) -> Result<()> {

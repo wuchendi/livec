@@ -6,7 +6,7 @@ import { followChat } from './follow'
 
 const MAX_MESSAGES = 200
 
-/** The messages of the current broadcast, kept up to date. */
+/** The last messages of the room, kept up to date. */
 export function useChat(roomId: string) {
   const [messages, setMessages] = useState<Message[]>([])
   const [isConnected, setIsConnected] = useState(false)

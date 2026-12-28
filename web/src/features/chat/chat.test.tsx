@@ -1,11 +1,18 @@
-import { act, screen, waitFor } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { ME, open, ROOM, read, serve } from '@/test/app'
 import type { ChatEvent } from './follow'
 
 const user = userEvent.setup()
-const HI = { id: 1, user_id: 'u2', username: 'ann', text: 'hi', at_ms: 0 }
+const HI = {
+  id: 1,
+  kind: 'message' as const,
+  user_id: 'u2',
+  username: 'ann',
+  text: 'hi',
+  at_ms: 0,
+}
 let connections: {
   send: (event: ChatEvent) => Promise<void>
   close: () => void
@@ -14,12 +21,12 @@ let changes: [string, unknown][]
 let muted: { id: string; username: string }[]
 let refusal: string | undefined
 
-/** Serves the page of a live room, with streams that the test controls. */
+/** Serves the page of a room without a broadcast, with streams that the test controls. */
 function visit(path = '/rooms/r1') {
   serve((request, body) => {
     const [method] = request.split(' ')
     if (request.endsWith('/mutes')) return [200, muted]
-    if (method === 'GET') return read(request, { ...ROOM, status: 'live' })
+    if (method === 'GET') return read(request, ROOM)
     changes.push([request, body])
     return refusal ? [409, { error: refusal }] : [204]
   })
@@ -68,6 +75,39 @@ test('shows messages as they come and go', async () => {
   expect(await screen.findAllByText('again')).toHaveLength(1)
   await connections[0]!.send({ type: 'delete', id: 1 })
   await waitFor(() => expect(screen.queryByText('hi')).toBeNull())
+})
+
+test('marks broadcasts and days', async () => {
+  visit()
+  await connected()
+  const day = new Date(2026, 2, 5, 20, 5).getTime()
+  const mark = (id: number, kind: 'live' | 'ended', at_ms: number) => ({
+    ...HI,
+    id,
+    kind,
+    user_id: null,
+    username: '',
+    text: '',
+    at_ms,
+  })
+  await connections[0]!.send({
+    type: 'history',
+    messages: [
+      { ...HI, at_ms: day },
+      mark(2, 'live', day + 60_000),
+      mark(3, 'ended', day + 86_400_000),
+    ],
+  })
+  await screen.findByText('直播开始 20:06')
+  const chat = within(screen.getByRole('region', { name: '聊天' }))
+  expect(chat.getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+    '3月5日',
+    'ann：hi',
+    '直播开始 20:06',
+    '3月6日',
+    '直播结束 20:05',
+  ])
+  expect(chat.queryAllByLabelText(/管理/)).toHaveLength(1)
 })
 
 test('a lost connection is replaced and catches up', async () => {

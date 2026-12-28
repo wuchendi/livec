@@ -81,14 +81,16 @@ CREATE TABLE recordings (
 
 CREATE TABLE messages (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    broadcast_id uuid NOT NULL REFERENCES broadcasts (id),
+    room_id uuid NOT NULL REFERENCES rooms (id),
+    -- The others mark where a broadcast went live or ended; they have no user and no text
+    kind text NOT NULL DEFAULT 'message' CHECK (kind IN ('message', 'live', 'ended')),
     user_id uuid REFERENCES users (id) ON DELETE SET NULL,
     -- A copy, so messages of deleted users still read well
-    username text NOT NULL,
-    text text NOT NULL,
+    username text NOT NULL DEFAULT '',
+    text text NOT NULL DEFAULT '',
     created_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX messages_broadcast ON messages (broadcast_id, id);
+CREATE INDEX messages_room ON messages (room_id, id);
 CREATE INDEX messages_user ON messages (user_id);
 CREATE INDEX messages_created ON messages (created_at);
 

@@ -1030,15 +1030,12 @@ async fn chat_reaches_everybody_and_is_moderated(pool: PgPool) {
     let id = app.store.create_room(ann, "a", "standard").await.unwrap();
     let bob = add_user(&app, "bob", Role::Streamer).await;
     let other = app.store.create_room(bob, "other", "standard").await.unwrap();
-    app.store.create_broadcast(other).await.unwrap();
     let room = format!("/api/rooms/{id}");
     let messages = format!("{room}/messages");
     let post = async |room: &str, token: &str, text: &str| {
         send(&app, "POST", &format!("{room}/messages"), token, json!({ "text": text })).await.0
     };
 
-    assert_eq!(post(&room, "ann", "early").await, StatusCode::CONFLICT);
-    app.store.create_broadcast(id).await.unwrap();
     let mut follower = Follower::new(&app, &room, "ann").await;
     assert_eq!(follower.next().await, json!({ "type": "history", "messages": [] }));
 
@@ -1076,10 +1073,7 @@ async fn chat_reaches_everybody_and_is_moderated(pool: PgPool) {
     assert_eq!(history["messages"].as_array().unwrap().len(), 1);
     assert_eq!((&history["messages"][0]["text"], &history["messages"][0]["user_id"]), (&json!("back"), &json!(null)));
 
-    // The next show starts empty, and old messages go away
-    app.store.end_broadcast(id, ann).await.unwrap();
-    app.store.create_broadcast(id).await.unwrap();
-    assert_eq!(Follower::new(&app, &room, "ann").await.next().await["messages"], json!([]));
+    // Old messages go away
     sqlx::query("UPDATE messages SET created_at = now() - interval '31 days' WHERE text = 'back'")
         .execute(&app.store.pool)
         .await
@@ -1090,11 +1084,56 @@ async fn chat_reaches_everybody_and_is_moderated(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn the_chat_goes_on_and_marks_broadcasts(pool: PgPool) {
+    let app = app(pool).await;
+    let ann = add_user(&app, "ann", Role::Streamer).await;
+    let id = app.store.create_room(ann, "a", "standard").await.unwrap();
+    app.store.set_stream_key(id, "key").await.unwrap();
+    let room = format!("/api/rooms/{id}");
+    let messages = format!("{room}/messages");
+    assert_eq!(send(&app, "POST", &messages, "ann", json!({ "text": "soon" })).await.0, StatusCode::NO_CONTENT);
+
+    let mut follower = Follower::new(&app, &room, "ann").await;
+    follower.next().await;
+    let show = async |client: &str| {
+        let broadcast = app.store.create_broadcast(id).await.unwrap().unwrap();
+        app.store.accept_publisher(id, client, KEY).await.unwrap();
+        app.store.picture_seen(broadcast, client).await.unwrap();
+        broadcast
+    };
+    let broadcast = show("c1").await;
+    let live = follower.next().await;
+    assert_eq!(live["message"]["kind"], "live");
+    // Coming back is no new start
+    app.store.publisher_lost(id, "c1").await.unwrap();
+    app.store.accept_publisher(id, "c2", KEY).await.unwrap();
+    app.store.picture_seen(broadcast, "c2").await.unwrap();
+    app.store.end_broadcast(id, ann).await.unwrap();
+    assert_eq!(follower.next().await["message"]["kind"], "ended");
+    // Nobody saw this one
+    app.store.create_broadcast(id).await.unwrap();
+    app.store.end_broadcast(id, ann).await.unwrap();
+    show("c3").await;
+    app.store.ban_user(ann).await.unwrap();
+
+    let history = app.store.messages(id).await.unwrap();
+    let kinds: Vec<_> = history.iter().map(|m| m.kind.as_str()).collect();
+    assert_eq!(kinds, ["message", "live", "ended", "live", "ended"]);
+    let mark = live["message"]["id"].as_i64().unwrap();
+    assert!(app.store.delete_message(id, mark).await.unwrap().is_none(), "marks stay");
+
+    let bob = add_user(&app, "bob", Role::Streamer).await;
+    let gone = app.store.create_room(bob, "gone", "standard").await.unwrap();
+    app.store.delete_room(gone).await.unwrap();
+    let path = format!("/api/rooms/{gone}/messages");
+    assert_eq!(send(&app, "POST", &path, "bob", json!({ "text": "a" })).await.0, StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test]
 async fn chat_needs_a_session_and_limits_the_pace(pool: PgPool) {
     let app = app(pool).await;
     let ann = add_user(&app, "ann", Role::Streamer).await;
     let id = app.store.create_room(ann, "a", "standard").await.unwrap();
-    app.store.create_broadcast(id).await.unwrap();
     let path = format!("/api/rooms/{id}/messages");
     for method in ["GET", "POST"] {
         assert_eq!(send(&app, method, &path, "", json!({ "text": "a" })).await.0, StatusCode::UNAUTHORIZED);

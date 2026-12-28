@@ -34,7 +34,7 @@ pub async fn follow(
     app.store.room(room).ok_or(ApiError::NO_ROOM)?;
     let place = app.chat_limit.take(user.id).ok_or(ApiError::too_many("too_many_connections"))?;
     // Listening before reading leaves no gap; clients ignore what they get twice
-    let events = app.chat.subscribe();
+    let events = app.store.chat().subscribe();
     let history = ChatEvent::History { messages: app.store.messages(room).await? }.to_json();
     let end = Instant::now() + CONNECTION;
     // Ends as well for a client that is too slow, which then starts over
@@ -69,9 +69,9 @@ pub async fn post_message(
         return Err(ApiError::too_many("too_many_messages"));
     }
     match app.store.post_message(room, &user, text).await? {
-        Posted::Yes(message) => app.chat.send(room, &ChatEvent::Message { message }),
+        Posted::Yes(message) => app.store.chat().send(room, &ChatEvent::Message { message }),
         Posted::Muted => return Err(ApiError::conflict("muted")),
-        Posted::NoBroadcast => return Err(ApiError::NO_BROADCAST),
+        Posted::NoRoom => return Err(ApiError::NO_ROOM),
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -83,7 +83,7 @@ pub async fn delete_message(
 ) -> Result<StatusCode, ApiError> {
     let deleted = app.store.delete_message(room, id).await?;
     let (username, text) = deleted.ok_or(ApiError::conflict("message_gone"))?;
-    app.chat.send(room, &ChatEvent::Delete { id });
+    app.store.chat().send(room, &ChatEvent::Delete { id });
     app.audit(&host, "chat.delete_message", Subject::room(room).with(json!({ "user": username, "text": text }))).await;
     Ok(StatusCode::NO_CONTENT)
 }

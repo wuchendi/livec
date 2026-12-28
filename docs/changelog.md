@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-28 03:50 [progress]
+
+People can chat in a room at any time, for example before a broadcast. Messages belong to the room, and starting or ending a broadcast clears nothing; the chat marks both, and every new day.
+
 ## 2026-12-28 03:32 [progress]
 
 The audit log tells role, address, device and request of the user, the owner of the room, and old and new values. It also has sign-outs, refused sign-ins, guest requests, and what the service does by itself, from the first picture to the deleted replay. The page 操作记录 filters and shows every field. Wrong passwords pause the address they come from instead of the username. The service runs as a release build in its image, every service has a health check, images are pinned by digest, and Dependabot proposes updates every week. A replay whose picture starts later than its sound no longer stays at 0:00.

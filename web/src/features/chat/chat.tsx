@@ -1,8 +1,8 @@
 import { EllipsisIcon, SendIcon, XIcon } from 'lucide-react'
-import { useLayoutEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
+import { Fragment, useLayoutEffect, useRef, useState } from 'react'
 import { useMe } from '@/features/auth/me'
 import type { Room } from '@/features/rooms/api'
-import { isActive } from '@/features/rooms/api'
 import { Button } from '@/shared/components/ui/button'
 import {
   DropdownMenu,
@@ -20,13 +20,18 @@ import {
 } from './api'
 import type { Message } from './follow'
 
-/** Starts over with every broadcast. */
-export const Chat = ({ room }: { room: Room }) => (
-  <RoomChat key={`${room.id} ${isActive(room)}`} room={room} />
-)
+const MARKS = { live: '直播开始', ended: '直播结束' }
+
+const timeOf = (ms: number) =>
+  new Date(ms).toLocaleTimeString('zh-CN', {
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+const dayOf = (ms: number) =>
+  new Date(ms).toLocaleDateString('zh-CN', { month: 'long', day: 'numeric' })
 
 /** Fills the height of its container. */
-function RoomChat({ room }: { room: Room }) {
+export function Chat({ room }: { room: Room }) {
   const { messages, isConnected } = useChat(room.id)
   const send = useSendMutation(room.id)
   const [text, setText] = useState('')
@@ -55,26 +60,35 @@ function RoomChat({ room }: { room: Room }) {
             el.scrollHeight - el.scrollTop - el.clientHeight < 40
         }}
       >
-        {messages.map((message) => (
-          <li key={message.id} className="group flex items-start gap-1">
-            <p className="min-w-0 flex-1 wrap-anywhere">
-              <span className="text-muted-foreground">
-                {message.username}：
-              </span>
-              {message.text}
-            </p>
-            {room.can_manage && (
-              <MessageActions roomId={room.id} message={message} />
-            )}
-          </li>
-        ))}
+        {messages.map((message, index) => {
+          const day = dayOf(message.at_ms)
+          const before = messages[index - 1]?.at_ms ?? Date.now()
+          return (
+            <Fragment key={message.id}>
+              {day !== dayOf(before) && <Divider>{day}</Divider>}
+              {message.kind === 'message' ? (
+                <li className="group flex items-start gap-1">
+                  <p className="min-w-0 flex-1 wrap-anywhere">
+                    <span className="text-muted-foreground">
+                      {message.username}：
+                    </span>
+                    {message.text}
+                  </p>
+                  {room.can_manage && (
+                    <MessageActions roomId={room.id} message={message} />
+                  )}
+                </li>
+              ) : (
+                <Divider>
+                  {`${MARKS[message.kind]} ${timeOf(message.at_ms)}`}
+                </Divider>
+              )}
+            </Fragment>
+          )
+        })}
         {messages.length === 0 && (
           <li className="py-6 text-center text-muted-foreground">
-            {!isConnected
-              ? '正在连接…'
-              : isActive(room)
-                ? '还没有人说话'
-                : '开播后可以聊天'}
+            {isConnected ? '还没有人说话' : '正在连接…'}
           </li>
         )}
       </ul>
@@ -83,41 +97,45 @@ function RoomChat({ room }: { room: Room }) {
           正在重新连接…
         </p>
       )}
-      {isActive(room) && (
-        <form
-          className="flex gap-2 border-t p-2"
-          onSubmit={(event) => {
-            event.preventDefault()
-            if (!text.trim() || send.isPending) return
-            isAtEnd.current = true
-            setText('')
-            // A refused message comes back, unless the next one is begun
-            send.mutate(text.trim(), {
-              onError: () => setText((next) => next || text),
-            })
-          }}
+      <form
+        className="flex gap-2 border-t p-2"
+        onSubmit={(event) => {
+          event.preventDefault()
+          if (!text.trim() || send.isPending) return
+          isAtEnd.current = true
+          setText('')
+          // A refused message comes back, unless the next one is begun
+          send.mutate(text.trim(), {
+            onError: () => setText((next) => next || text),
+          })
+        }}
+      >
+        <Input
+          value={text}
+          onChange={(event) => setText(event.target.value)}
+          aria-label="消息"
+          placeholder="说点什么"
+          autoComplete="off"
+          maxLength={200}
+        />
+        <Button
+          type="submit"
+          size="icon"
+          aria-label="发送"
+          disabled={send.isPending}
         >
-          <Input
-            value={text}
-            onChange={(event) => setText(event.target.value)}
-            aria-label="消息"
-            placeholder="说点什么"
-            autoComplete="off"
-            maxLength={200}
-          />
-          <Button
-            type="submit"
-            size="icon"
-            aria-label="发送"
-            disabled={send.isPending}
-          >
-            <SendIcon />
-          </Button>
-        </form>
-      )}
+          <SendIcon />
+        </Button>
+      </form>
     </section>
   )
 }
+
+const Divider = ({ children }: { children: ReactNode }) => (
+  <li className="flex items-center gap-2 py-1 text-xs text-muted-foreground before:h-px before:flex-1 before:bg-border after:h-px after:flex-1 after:bg-border">
+    {children}
+  </li>
+)
 
 interface ActionsProps {
   roomId: string

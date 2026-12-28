@@ -49,7 +49,7 @@ await check('service is back', (async () => {
 })());
 await say(host, 'after');
 await check('viewer gets the missed message', shows(viewer, 'after'));
-await check('chat has each message once', viewer.waitForFunction(() => document.querySelectorAll('[aria-label="聊天"] li').length === 2));
+await check('chat has each message once', viewer.waitForFunction(() => [...document.querySelectorAll('[aria-label="聊天"] li')].map(li => li.textContent.split('：')[1]).filter(Boolean).join() === 'before,after'));
 
 await guest.reload();
 await button(guest, '上台').click();

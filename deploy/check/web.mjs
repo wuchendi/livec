@@ -1,4 +1,4 @@
-import { button, check, confirm, createRoom, link, open, picture, plays, row, shows, signIn, SITE } from './browser.mjs';
+import { button, check, confirm, createRoom, link, open, picture, plays, row, say, shows, signIn, SITE } from './browser.mjs';
 
 const ORIGINAL = `check ${Date.now()}`, NAME = `${ORIGINAL} renamed`;
 const streamer = await open('streamer'), viewer = await open('viewer');
@@ -37,11 +37,14 @@ await check('room created', button(streamer, '开始直播').waitFor());
 
 await viewer.goto(`${SITE}/rooms/${room}`);
 await check('viewer sees no broadcast', shows(viewer, '还没有开播'));
+await say(viewer, '几点开始');
+await check('people chat before the broadcast', shows(streamer, '几点开始'));
 await button(streamer, '开始直播').click();
 await check('viewer sees preparation', shows(viewer, '主播正在准备'));
 await button(streamer, '摄像头').click();
 await check('streamer is live', shows(streamer, '观众正在看你的直播', 20));
 await check('viewer plays over FLV', plays(viewer));
+await check('the chat goes on and marks the start', Promise.all([shows(viewer, '几点开始'), shows(viewer, /^直播开始 /)]));
 await viewer.waitForTimeout(4000);
 await check('delay is below 3 s', delay(viewer).then(ms => { console.log(`delay ${ms} ms`); if (ms >= 3000) throw new Error('too slow'); }));
 await picture(streamer, 'web-studio');
@@ -59,7 +62,7 @@ await check('viewer falls back to HLS', Promise.all([playlist, plays(viewer)]));
 
 await button(streamer, '结束直播').click();
 await confirm(streamer, '结束直播');
-await check('viewer sees the end', shows(viewer, '直播已结束'));
+await check('viewer sees the end', Promise.all([shows(viewer, '直播已结束'), shows(viewer, /^直播结束 /)]));
 await viewer.getByRole('link', { name: /\d:\d\d/ }).click({ timeout: 40000 });
 await check('viewer watches the replay', plays(viewer));
 await check('replay continues in the part after the interruption', viewer.evaluate(async () => {
