@@ -81,6 +81,8 @@ pub struct App {
     message_limit: RateLimiter<Uuid>,
     /// Messages by room and user, in rooms with a pause.
     message_pace: Pace<(Uuid, Uuid)>,
+    /// Requests for a seat by user.
+    seat_limit: RateLimiter<Uuid>,
     /// Wrong passwords by network. Not by username, because then anybody could lock out an admin.
     sign_in_limit: RateLimiter<Option<IpAddr>>,
     /// Audit entries about networks that reached the limit.
@@ -104,6 +106,7 @@ impl App {
             chat_limit: ConnectionLimiter::new(5),
             message_limit: RateLimiter::new(5, Duration::from_secs(10)),
             message_pace: Pace::default(),
+            seat_limit: RateLimiter::new(5, Duration::from_secs(60)),
             sign_in_limit: RateLimiter::new(20, SIGN_IN_WINDOW),
             sign_in_notice: RateLimiter::new(1, SIGN_IN_WINDOW),
         }

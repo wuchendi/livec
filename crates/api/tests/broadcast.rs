@@ -628,8 +628,10 @@ async fn callbacks_check_secret_and_playback_signature(pool: PgPool) {
     let owner = add_user(&app, "owner", Role::Streamer).await;
     let room = app.store.create_room(owner, "room", "standard", "").await.unwrap();
     app.store.create_broadcast(room).await.unwrap();
-    let query = app.signer.query(room, unix_now() + 60);
+    let expires = unix_now() + 60;
+    let query = app.signer.query(room, expires);
     let old = app.signer.query(room, unix_now() - 1);
+    let [live, replay] = ["live", "replay"].map(|kind| app.signer.playlist(kind, room, expires));
     let store = app.store.clone();
     let router = internal_router(app);
     let call = async |secret: &str, action: &str, param: String| {
@@ -646,6 +648,24 @@ async fn callbacks_check_secret_and_playback_signature(pool: PgPool) {
     assert_eq!(call("hook", "on_play", format!("app=live&stream={room}&{query}")).await.1, Some(0));
     assert_eq!(call("hook", "on_play", format!("?{old}")).await.1, Some(1));
     assert_eq!(call("hook", "on_play", String::new()).await.1, Some(1));
+    let signature = |playlist: &str| playlist.split('/').nth(4).unwrap().to_owned();
+    for playlist in [&live, &replay] {
+        let param = format!("?exp={expires}&sig={}", signature(playlist));
+        assert_eq!(call("hook", "on_play", param).await.1, Some(1), "{playlist}");
+    }
+
+    let file = async |kind: &str, signature: &str| {
+        let path = format!("/{kind}/{room}/{expires}/{signature}/index.m3u8");
+        let request = Request::get("/authorize/files").header("x-forwarded-uri", path).body(Body::empty()).unwrap();
+        router.clone().oneshot(request).await.unwrap().status()
+    };
+    let (flv, live, replay) = (query.split_once("sig=").unwrap().1, signature(&live), signature(&replay));
+    for (kind, right, wrong) in [("live", &live, &replay), ("replay", &replay, &live)] {
+        assert_eq!(file(kind, right).await, StatusCode::NO_CONTENT, "{kind}");
+        assert_eq!(file(kind, wrong).await, StatusCode::UNAUTHORIZED, "{kind} with the signature of the other");
+        assert_eq!(file(kind, flv).await, StatusCode::UNAUTHORIZED, "{kind} with the signature of FLV");
+    }
+
     assert_eq!(call("hook", "on_publish", "?key=".into()).await.1, Some(1), "a room without a key");
     store.set_stream_key(room, "key").await.unwrap();
     assert_eq!(call("hook", "on_publish", "?key=wrong".into()).await.1, Some(1));
@@ -814,6 +834,28 @@ async fn absent_guest_frees_the_seat(pool: PgPool) {
     assert_eq!(s.seat(guest).await, "left");
     let left = json!([null, "stage.leave", "room", { "guest": "guest", "status": "left" }]);
     assert_eq!(audit(&s.store, &["actor", "action", "room", "detail"]).await.last(), Some(&left));
+}
+
+#[sqlx::test]
+async fn requests_for_a_seat_are_limited(pool: PgPool) {
+    let app = app(pool).await;
+    let owner = add_user(&app, "owner", Role::Streamer).await;
+    for name in ["ann", "bob"] {
+        add_user(&app, name, Role::Viewer).await;
+    }
+    let room = app.store.create_room(owner, "room", "cohost", "").await.unwrap();
+    app.store.create_broadcast(room).await.unwrap();
+    let seat = format!("/api/rooms/{room}/stage/seat");
+    for _ in 0..5 {
+        assert_eq!(send(&app, "POST", &seat, "ann", json!({})).await.0, StatusCode::NO_CONTENT);
+        assert_eq!(send(&app, "DELETE", &seat, "ann", json!({})).await.0, StatusCode::NO_CONTENT);
+    }
+    let entries = audit(&app.store, &[]).await.len();
+    let refused = (StatusCode::TOO_MANY_REQUESTS, json!({ "error": "too_many_requests" }));
+    assert_eq!(send(&app, "POST", &seat, "ann", json!({})).await, refused);
+    assert_eq!(send(&app, "DELETE", &seat, "ann", json!({})).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(audit(&app.store, &[]).await.len(), entries);
+    assert_eq!(send(&app, "POST", &seat, "bob", json!({})).await.0, StatusCode::NO_CONTENT);
 }
 
 #[sqlx::test]
