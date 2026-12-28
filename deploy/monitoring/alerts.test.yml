@@ -1,0 +1,157 @@
+rule_files: [alerts.yml]
+evaluation_interval: 15s
+
+# Timestamps equal the time of the test, which starts at 0. The last check of a quiet case covers its whole duration.
+tests:
+  - name: healthy, without co-hosting and without measurements of the service
+    interval: 15s
+    input_series:
+      - { series: 'up{job="api"}', values: 1x960 }
+      - { series: 'up{job="srs"}', values: 1x960 }
+      - { series: 'up{job="livekit"}', values: 0x960 }
+      - { series: 'up{job="egress"}', values: 0x960 }
+    promql_expr_test:
+      - { expr: 'count_over_time(ALERTS{alertstate="firing"}[1d])', eval_time: 4h, exp_samples: [] }
+
+  - name: healthy, with all measurements
+    interval: 15s
+    input_series:
+      - { series: 'up{job="api"}', values: 1x960 }
+      - { series: 'up{job="srs"}', values: 1x960 }
+      - { series: 'up{job="livekit"}', values: 1x960 }
+      - { series: 'up{job="egress"}', values: 1x960 }
+      - { series: 'livec_reconcile_success_timestamp_seconds{job="api"}', values: 0+15x960 }
+      - { series: 'livec_recorder_success_timestamp_seconds{job="api"}', values: 0+15x960 }
+      - { series: 'livec_replays_waiting{job="api"}', values: 0x960 }
+      - { series: 'livec_replay_failures_total{job="api"}', values: 3x960 }
+      - { series: 'livec_recordings_free_bytes{job="api"}', values: 21000000000x960 }
+    promql_expr_test:
+      - { expr: 'count_over_time(ALERTS{alertstate="firing"}[1d])', eval_time: 4h, exp_samples: [] }
+
+  # Three scrapes fail; the one after them comes before the first round is complete
+  - name: restart of the api
+    interval: 15s
+    input_series:
+      - { series: 'up{job="api"}', values: 1x20 0x2 1x40 }
+      - { series: 'livec_reconcile_success_timestamp_seconds{job="api"}', values: -5+15x20 stale _x3 355+15x38 }
+      - { series: 'livec_recorder_success_timestamp_seconds{job="api"}', values: -10+15x20 stale _x3 350+15x38 }
+      - { series: 'livec_replay_failures_total{job="api"}', values: 3x20 stale _x2 0x39 }
+    promql_expr_test:
+      # The age passes the limit for a moment
+      - { expr: 'count_over_time(ALERTS{alertname="ReconcileStopped", alertstate="pending"}[1d]) > bool 0', eval_time: 15m, exp_samples: [{ labels: '{alertname="ReconcileStopped", alertstate="pending", job="api", severity="critical"}', value: 1 }] }
+      - { expr: 'count_over_time(ALERTS{alertstate="firing"}[1d])', eval_time: 15m, exp_samples: [] }
+
+  - name: api and srs go down
+    interval: 15s
+    input_series:
+      - { series: 'up{job="api"}', values: 1x20 0x40 }
+      - { series: 'up{job="srs"}', values: 0x60 }
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: ServiceDown
+        exp_alerts:
+          - exp_labels: { severity: critical, job: srs }
+            exp_annotations: { summary: srs is down }
+      - eval_time: 8m
+        alertname: ServiceDown
+        exp_alerts:
+          - exp_labels: { severity: critical, job: api }
+            exp_annotations: { summary: api is down }
+          - exp_labels: { severity: critical, job: srs }
+            exp_annotations: { summary: srs is down }
+
+  - name: livekit was up and goes down, egress was never up
+    interval: 15s
+    input_series:
+      - { series: 'up{job="livekit"}', values: 1x20 0x40 }
+      - { series: 'up{job="egress"}', values: 0x60 }
+    alert_rule_test:
+      - { eval_time: 6m, alertname: CoHostServiceDown, exp_alerts: [] }
+      - eval_time: 8m
+        alertname: CoHostServiceDown
+        exp_alerts:
+          - exp_labels: { severity: warning, job: livekit }
+            exp_annotations: { summary: livekit is down but was up within the last day }
+
+  - name: timestamps stop growing
+    interval: 15s
+    input_series:
+      - { series: 'up{job="api"}', values: 1x240 }
+      - { series: 'livec_reconcile_success_timestamp_seconds{job="api"}', values: 0+15x20 300x220 }
+      - { series: 'livec_recorder_success_timestamp_seconds{job="api"}', values: 0+15x20 300x220 }
+    alert_rule_test:
+      - { eval_time: 6m, alertname: ReconcileStopped, exp_alerts: [] }
+      - eval_time: 8m
+        alertname: ReconcileStopped
+        exp_alerts:
+          - exp_labels: { severity: critical, job: api }
+            exp_annotations: { summary: The api completed its last reconcile round 3m 0s ago }
+      # A round that prepares a long replay
+      - { eval_time: 34m, alertname: RecorderStopped, exp_alerts: [] }
+      - eval_time: 45m
+        alertname: RecorderStopped
+        exp_alerts:
+          - exp_labels: { severity: warning, job: api }
+            exp_annotations: { summary: The api completed its last recorder round 40m 0s ago }
+
+  - name: timestamps disappear
+    interval: 15s
+    input_series:
+      - { series: 'up{job="api"}', values: 1x240 }
+      - { series: 'livec_reconcile_success_timestamp_seconds{job="api"}', values: 0+15x20 _x220 }
+      - { series: 'livec_recorder_success_timestamp_seconds{job="api"}', values: 0+15x20 _x220 }
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: ReconcileStopped
+        exp_alerts:
+          - exp_labels: { severity: critical, job: api }
+            exp_annotations: { summary: The api completed its last reconcile round 40m 0s ago }
+      - eval_time: 45m
+        alertname: RecorderStopped
+        exp_alerts:
+          - exp_labels: { severity: warning, job: api }
+            exp_annotations: { summary: The api completed its last recorder round 40m 0s ago }
+
+  - name: a replay fails once
+    interval: 15s
+    input_series:
+      - { series: 'livec_replay_failures_total{job="api"}', values: 0x240 1x480 }
+    alert_rule_test:
+      - { eval_time: 1h, alertname: ReplayFailures, exp_alerts: [] }
+      - eval_time: 90m
+        alertname: ReplayFailures
+        exp_alerts:
+          - exp_labels: { severity: warning, job: api }
+            exp_annotations: { summary: 'Failed attempts to convert recordings within the last hour: about 1' }
+      - { eval_time: 130m, alertname: ReplayFailures, exp_alerts: [] }
+
+  - name: a replay waits while the api restarts
+    interval: 15s
+    input_series:
+      - { series: 'livec_replays_waiting{job="api"}', values: 2x240 stale _x2 2x357 }
+    alert_rule_test:
+      - { eval_time: 115m, alertname: ReplaysWaiting, exp_alerts: [] }
+      - eval_time: 130m
+        alertname: ReplaysWaiting
+        exp_alerts:
+          - exp_labels: { severity: warning, job: api }
+            exp_annotations: { summary: 'For over 2 hours there have been broadcasts without a replay, currently 2' }
+
+  - name: replays wait with a break
+    interval: 15s
+    input_series:
+      - { series: 'livec_replays_waiting{job="api"}', values: 1x240 0 1x400 }
+    promql_expr_test:
+      - { expr: 'count_over_time(ALERTS{alertstate="firing"}[1d])', eval_time: 160m, exp_samples: [] }
+
+  - name: little free space
+    interval: 15s
+    input_series:
+      - { series: 'livec_recordings_free_bytes{job="api"}', values: 21000000000x20 19000000000x40 }
+    alert_rule_test:
+      - { eval_time: 9m, alertname: LittleFreeSpace, exp_alerts: [] }
+      - eval_time: 11m
+        alertname: LittleFreeSpace
+        exp_alerts:
+          - exp_labels: { severity: critical, job: api }
+            exp_annotations: { summary: The volume for recordings has only 19GB left }

@@ -9,6 +9,7 @@ Streamers go live from OBS or the browser, alone or with up to three guests. Vie
 ```bash
 (cd web && bun install && bun run lint && bun run typecheck && bun run test && bun run build)
 bash deploy/check/rust.sh          # format, lint and test the service
+bash deploy/check/alerts.sh        # configuration of Prometheus and its alert rules
 bash deploy/check/m2.sh            # core flow against a real SRS
 bash deploy/check/m3-cohost.sh     # co-host show in a browser
 bash deploy/check/m4-recording.sh  # recording and replay
@@ -34,7 +35,7 @@ for p in api live rtc livekit replay; do nsl route livec:/$p 19851; done
 ```
 
 - Web app: `nsl get livec`. Last build of it, with the security headers: `nsl get livec-test`.
-- Measurements: `nsl get livec-metrics`, user `admin` with `LIVEC_GRAFANA_PASSWORD` from `deploy/.env`. They come from `compose.monitoring.yml`, which keeps them for 30 days.
+- Measurements: `nsl get livec-metrics`, user `admin` with `LIVEC_GRAFANA_PASSWORD` from `deploy/.env`. They come from `compose.monitoring.yml`, which keeps them for 30 days. Alerts show in Grafana under Alerting > Alert rules; nobody is notified.
 - Users: `admin`, `streamer` and `viewer`. Their passwords are `LIVEC_ADMIN_PASSWORD` and `LIVEC_SEED_PASSWORD` in `deploy/.env`.
 - OBS 30 or later: service WHIP, with the address the page shows. Turn B-frames off.
 - Co-hosting is not available here yet: LiveKit needs its own public UDP port.
