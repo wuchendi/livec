@@ -9,8 +9,7 @@ x-hardened: &hardened
     options:
       max-size: 10m
       max-file: "5"
-  labels: &labels
-    ai-agent: "true"
+  restart: unless-stopped
 
 x-health: &health
   interval: 10s
@@ -62,6 +61,4 @@ services:
 
 volumes:
   prometheus:
-    labels: *labels
   grafana:
-    labels: *labels
