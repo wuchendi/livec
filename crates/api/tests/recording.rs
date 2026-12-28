@@ -2,7 +2,7 @@
 
 use std::{
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
 
@@ -14,14 +14,38 @@ use livec_api::{
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tempfile::TempDir;
+use tokio::time::{sleep, timeout};
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-/// Writes one segment of 2.5 s, or fails when the input contains "broken".
+/// Writes one segment of 2.5 s; the input can make it slow or let it fail.
 const FAKE_FFMPEG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-ffmpeg.sh");
 
 /// The user as the one who does something.
 fn by(id: Uuid) -> User {
     User { id, username: "owner".into(), role: Role::Streamer }
+}
+
+/// Waits for something that happens beside the test.
+async fn until(happened: impl Fn() -> bool) {
+    let wait = async {
+        while !happened() {
+            sleep(Duration::from_millis(5)).await;
+        }
+    };
+    timeout(Duration::from_secs(5), wait).await.unwrap();
+}
+
+/// Waits until the fake FFmpeg works on a slow file, and gives its directory in `/proc`.
+async fn slow_process(input: &Path) -> PathBuf {
+    let file = format!("{}.pid", input.display());
+    let read = || fs::read_to_string(&file).unwrap_or_default();
+    until(|| read().ends_with('\n')).await;
+    Path::new("/proc").join(read().trim())
+}
+
+fn set_age(path: &Path, seconds: u64) {
+    fs::File::open(path).unwrap().set_modified(SystemTime::now() - Duration::from_secs(seconds)).unwrap();
 }
 
 struct Setup {
@@ -48,7 +72,13 @@ impl Setup {
             .await
             .unwrap();
         Self {
-            recorder: Recorder { store, directory: dir.path().into(), ffmpeg: FAKE_FFMPEG.into(), keep_days: 30 },
+            recorder: Recorder {
+                store,
+                directory: dir.path().into(),
+                ffmpeg: FAKE_FFMPEG.into(),
+                keep_days: 30,
+                time_limit: Duration::from_secs(20),
+            },
             room,
             broadcast,
             dir,
@@ -62,13 +92,88 @@ impl Setup {
         let path = self.dir.path().join(format!("raw/{}/{name}.flv{suffix}", self.room));
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, content).unwrap();
-        fs::File::options()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_modified(SystemTime::now() - Duration::from_secs(changed))
-            .unwrap();
+        set_age(&path, changed);
         path
+    }
+
+    async fn prepare(&self) {
+        self.recorder.prepare_replays(&CancellationToken::new()).await.unwrap();
+    }
+
+    async fn clean(&self) -> bool {
+        self.recorder.clean(&CancellationToken::new()).await
+    }
+
+    /// Prepares and cleans up, one after the other.
+    async fn round(&self) {
+        self.prepare().await;
+        assert!(self.clean().await);
+    }
+
+    /// Starts both loops with a recorder of their own.
+    fn run(&self, stop: &CancellationToken) -> tokio::task::JoinHandle<()> {
+        let Recorder { store, directory, ffmpeg, keep_days, time_limit } = &self.recorder;
+        let recorder = Recorder {
+            store: store.clone(),
+            directory: directory.clone(),
+            ffmpeg: ffmpeg.clone(),
+            keep_days: *keep_days,
+            time_limit: *time_limit,
+        };
+        tokio::spawn(recorder.run(stop.clone()))
+    }
+
+    async fn execute(&self, sql: &'static str) {
+        sqlx::raw_sql(sql).execute(&self.recorder.store.pool).await.unwrap();
+    }
+
+    async fn count(&self, sql: &'static str) -> i64 {
+        sqlx::query_scalar(sql).fetch_one(&self.recorder.store.pool).await.unwrap()
+    }
+
+    /// Adds another broadcast that was live and ended some hours ago.
+    async fn add_broadcast(&self, hours: i32) -> Uuid {
+        let id = Uuid::new_v4();
+        let sql = "INSERT INTO broadcasts (id, room_id, status, created_at, live_at, ended_at)
+                   SELECT $1, $2, 'ended', at, at, at FROM (SELECT now() - make_interval(hours => $3) AS at) t";
+        sqlx::query(sql).bind(id).bind(self.room).bind(hours).execute(&self.recorder.store.pool).await.unwrap();
+        id
+    }
+
+    /// Adds a replay whose retention period is over, and gives its directory, which does not exist yet.
+    async fn add_expired(&self) -> PathBuf {
+        let id = self.add_broadcast(31 * 24).await;
+        let sql = "INSERT INTO recordings (broadcast_id, duration_ms) VALUES ($1, 1)";
+        sqlx::query(sql).bind(id).execute(&self.recorder.store.pool).await.unwrap();
+        fs::create_dir_all(self.dir.path().join("ready")).unwrap();
+        self.dir.path().join(format!("ready/{id}"))
+    }
+
+    /// Lets every new audit entry fail.
+    async fn refuse_audit_entries(&self) {
+        self.execute(
+            "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE 'refused'; END $$;
+             CREATE TRIGGER refuse BEFORE INSERT ON audit_log EXECUTE FUNCTION refuse()",
+        )
+        .await;
+    }
+
+    async fn accept_audit_entries(&self) {
+        self.execute("DROP FUNCTION refuse() CASCADE").await;
+    }
+
+    /// Deletes the room while its part with the given index is converted, and cleans up before and after the end of that.
+    async fn delete_room_during_conversion(&self, index: usize) {
+        let segment = self.dir.path().join(format!("ready/{}.tmp/{index}-00000.ts", self.broadcast));
+        let delete = async {
+            until(|| segment.exists()).await;
+            assert_eq!(self.recorder.store.delete_room(self.room, None).await.unwrap(), Changed::Yes);
+            assert!(self.clean().await);
+        };
+        tokio::join!(self.prepare(), delete);
+        self.round().await;
+        assert!(fs::read_dir(self.dir.path().join("raw")).unwrap().next().is_none());
+        assert!(fs::read_dir(self.dir.path().join("ready")).unwrap().next().is_none());
     }
 
     async fn durations(&self) -> Vec<Option<i64>> {
@@ -100,7 +205,7 @@ async fn joins_all_parts_in_order(pool: PgPool) {
     let second = s.record(40, 1, "", "second");
     let first = s.record(90, 50, "", "first");
     let earlier = s.record(500, 400, "", "earlier broadcast");
-    s.recorder.round().await.unwrap();
+    s.round().await;
 
     assert_eq!(s.durations().await, [Some(5000)]);
     let playlist = fs::read_to_string(s.ready("index.m3u8")).unwrap();
@@ -115,11 +220,11 @@ async fn joins_all_parts_in_order(pool: PgPool) {
 async fn waits_for_open_files_and_uses_abandoned_ones(pool: PgPool) {
     let s = Setup::new(pool).await;
     let open = s.record(90, 1, ".tmp", "open");
-    s.recorder.round().await.unwrap();
+    s.round().await;
     assert_eq!(s.durations().await, [None], "still being prepared");
 
-    fs::File::options().write(true).open(&open).unwrap().set_modified(SystemTime::now() - Duration::from_secs(61)).unwrap();
-    s.recorder.round().await.unwrap();
+    set_age(&open, 61);
+    s.round().await;
     assert_eq!(s.durations().await, [Some(2500)]);
 }
 
@@ -128,7 +233,7 @@ async fn skips_and_keeps_a_broken_part(pool: PgPool) {
     let s = Setup::new(pool).await;
     let broken = s.record(90, 50, "", "broken");
     s.record(40, 1, "", "good");
-    s.recorder.round().await.unwrap();
+    s.round().await;
     assert_eq!(s.durations().await, [Some(2500)]);
     assert!(broken.exists());
 }
@@ -136,10 +241,10 @@ async fn skips_and_keeps_a_broken_part(pool: PgPool) {
 #[sqlx::test]
 async fn gives_up_after_an_hour_without_files(pool: PgPool) {
     let s = Setup::new(pool).await;
-    s.recorder.round().await.unwrap();
+    s.round().await;
     assert_eq!(s.durations().await, [None]);
     s.age_everything(1).await;
-    s.recorder.round().await.unwrap();
+    s.round().await;
     assert!(s.durations().await.is_empty());
     assert_eq!(s.audited().await, [("replay.fail".into(), None)]);
 }
@@ -149,14 +254,14 @@ async fn deletes_after_the_retention_period(pool: PgPool) {
     let s = Setup::new(pool).await;
     s.record(90, 1, "", "show");
     let unused = s.record(200, 31 * 86400, "", "never used");
-    s.recorder.round().await.unwrap();
+    s.round().await;
     assert!(!unused.exists());
     s.age_everything(29).await;
-    s.recorder.round().await.unwrap();
+    s.round().await;
     assert!(s.ready("index.m3u8").exists());
 
     s.age_everything(2).await;
-    s.recorder.round().await.unwrap();
+    s.round().await;
     assert!(!s.ready("").exists());
     assert!(s.durations().await.is_empty());
     let entries = [("replay.ready", json!({ "duration_ms": 2500 })), ("replay.delete", json!({ "reason": "expired" }))];
@@ -167,10 +272,224 @@ async fn deletes_after_the_retention_period(pool: PgPool) {
 async fn deleting_a_room_deletes_its_files(pool: PgPool) {
     let s = Setup::new(pool).await;
     s.record(90, 1, "", "show");
-    s.recorder.round().await.unwrap();
+    s.round().await;
     let unused = s.record(500, 400, "", "unused");
     assert_eq!(s.recorder.store.delete_room(s.room, None).await.unwrap(), Changed::Yes);
-    s.recorder.round().await.unwrap();
+    s.round().await;
     assert!(!s.ready("").exists() && !unused.exists());
     assert_eq!(s.audited().await[1], ("replay.delete".into(), Some(json!({ "reason": "room_deleted" }))));
+}
+
+#[sqlx::test]
+async fn stops_ffmpeg_after_the_time_limit(pool: PgPool) {
+    let mut s = Setup::new(pool).await;
+    s.recorder.time_limit = Duration::from_secs(1);
+    let slow = s.record(90, 50, "", "slow");
+    s.record(40, 1, "", "good");
+    s.prepare().await;
+    assert_eq!(s.durations().await, [Some(2500)], "like a broken part");
+    assert!(slow.exists());
+    let process = slow_process(&slow).await;
+    until(|| !process.exists()).await;
+}
+
+#[sqlx::test]
+async fn cleans_up_during_a_conversion(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    let slow = s.record(90, 1, "", "slow");
+    let expired = s.add_expired().await;
+    fs::create_dir(&expired).unwrap();
+    let stop = CancellationToken::new();
+    let run = s.run(&stop);
+    let process = slow_process(&slow).await;
+    until(|| !expired.exists()).await;
+    assert!(process.exists(), "still converting");
+    stop.cancel();
+    run.await.unwrap();
+}
+
+#[sqlx::test]
+async fn stopping_cuts_off_a_conversion(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    let raw = s.record(90, 1, "", "slow");
+    let stop = CancellationToken::new();
+    let run = s.run(&stop);
+    let process = slow_process(&raw).await;
+    stop.cancel();
+    timeout(Duration::from_secs(5), run).await.unwrap().unwrap();
+    until(|| !process.exists()).await;
+    assert_eq!(s.count("SELECT count(*) FROM recordings").await, 0);
+    assert!(raw.exists() && !s.ready("").exists());
+
+    fs::write(&raw, "good").unwrap();
+    s.recorder.prepare_replays(&stop).await.unwrap();
+    assert_eq!(s.durations().await, [None], "nothing begins after the stop");
+    s.prepare().await;
+    assert_eq!(s.durations().await, [Some(2500)]);
+}
+
+#[sqlx::test]
+async fn stopping_ends_the_cleanup(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    let expired = s.add_expired().await;
+    fs::create_dir(&expired).unwrap();
+    let stop = CancellationToken::new();
+    stop.cancel();
+    assert!(!s.recorder.clean(&stop).await);
+    assert!(expired.exists());
+}
+
+#[sqlx::test]
+async fn cleans_up_beside_a_recording_that_cannot_be_deleted(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    s.record(90, 1, "", "show");
+    s.prepare().await;
+    let blocked = s.add_expired().await;
+    fs::write(&blocked, "").unwrap();
+    let other = s.add_expired().await;
+    fs::create_dir(&other).unwrap();
+    let raw = s.record(200, 31 * 86400, "", "never used");
+    sqlx::query("INSERT INTO messages (room_id, text, created_at) VALUES ($1, 'old', now() - interval '31 days')")
+        .bind(s.room)
+        .execute(&s.recorder.store.pool)
+        .await
+        .unwrap();
+    s.execute("INSERT INTO audit_log (action, created_at) VALUES ('old', now() - interval '181 days')").await;
+
+    assert!(!s.clean().await);
+    assert!(!other.exists() && !raw.exists());
+    assert_eq!(s.count("SELECT count(*) FROM messages WHERE text = 'old'").await, 0);
+    assert_eq!(s.count("SELECT count(*) FROM audit_log WHERE action = 'old'").await, 0);
+    assert_eq!(s.count("SELECT count(*) FROM recordings WHERE deleted_at IS NOT NULL").await, 1);
+
+    fs::remove_file(blocked).unwrap();
+    assert!(s.clean().await);
+    assert_eq!(s.count("SELECT count(*) FROM recordings WHERE deleted_at IS NOT NULL").await, 2);
+}
+
+#[sqlx::test]
+async fn cleans_up_beside_raw_files_that_cannot_be_deleted(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    s.record(90, 1, "", "show");
+    s.prepare().await;
+    let raw = s.dir.path().join("raw");
+    let blocked = raw.join(format!("{}/1.flv", s.room));
+    fs::create_dir(&blocked).unwrap();
+    set_age(&blocked, 31 * 86400);
+    let no_room = raw.join(Uuid::new_v4().to_string());
+    fs::write(&no_room, "").unwrap();
+    std::os::unix::fs::symlink("gone", raw.join(format!("{}/2.flv", s.room))).unwrap();
+    // Directories have no order, so there are several on both sides
+    let mut old = Vec::new();
+    for started in 200..205 {
+        old.push(s.record(started, 31 * 86400, "", "never used"));
+        let other = raw.join(Uuid::new_v4().to_string());
+        fs::create_dir(&other).unwrap();
+        old.push(other.join("1.flv"));
+        fs::write(other.join("1.flv"), "").unwrap();
+        set_age(&other.join("1.flv"), 31 * 86400);
+    }
+
+    assert!(!s.clean().await);
+    assert!(old.iter().all(|file| !file.exists()));
+    assert!(blocked.exists());
+
+    fs::remove_dir(blocked).unwrap();
+    assert!(!s.clean().await);
+    fs::remove_file(no_room).unwrap();
+    assert!(s.clean().await, "a file that is gone is no failure");
+}
+
+#[sqlx::test]
+async fn keeps_raw_files_that_a_broadcast_needs(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    let raw = s.record(90, 31 * 86400, "", "broken");
+    assert!(s.clean().await);
+    assert!(raw.exists(), "not prepared yet");
+
+    s.age_everything(1).await;
+    s.prepare().await;
+    s.execute("UPDATE broadcasts SET status = 'interrupted'").await;
+    assert!(s.clean().await);
+    assert!(raw.exists(), "not ended");
+
+    s.execute("UPDATE broadcasts SET status = 'ended'").await;
+    assert!(s.clean().await);
+    assert!(!raw.exists());
+}
+
+#[sqlx::test]
+async fn deleting_a_room_ends_its_conversion(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    s.execute(
+        "UPDATE broadcasts SET created_at = created_at - interval '2 h', live_at = live_at - interval '2 h',
+             ended_at = ended_at - interval '2 h'",
+    )
+    .await;
+    // Comes next, and has waited long enough to be given up
+    s.add_broadcast(1).await;
+    s.execute("UPDATE broadcasts SET ended_at = ended_at - interval '1 min' WHERE created_at = ended_at").await;
+    s.record(7290, 7250, "", "good");
+    s.record(7240, 7201, "", "broken until deleted");
+    s.delete_room_during_conversion(1).await;
+    assert_eq!(s.count("SELECT count(*) FROM recordings").await, 0);
+    assert_eq!(s.audited().await, []);
+}
+
+#[sqlx::test]
+async fn deleting_a_room_deletes_a_replay_that_was_being_prepared(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    s.record(90, 1, "", "good until deleted");
+    s.delete_room_during_conversion(0).await;
+    let actions: Vec<String> = s.audited().await.into_iter().map(|(action, _)| action).collect();
+    assert_eq!(actions, ["replay.ready", "replay.delete"]);
+}
+
+#[sqlx::test]
+async fn removes_what_attempts_left_for_a_deleted_room(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    let ready = s.ready("");
+    let work = ready.with_extension("tmp");
+    fs::create_dir_all(&ready).unwrap();
+    fs::create_dir(&work).unwrap();
+    assert_eq!(s.recorder.store.delete_room(s.room, None).await.unwrap(), Changed::Yes);
+    assert!(s.clean().await);
+    assert!(ready.exists() && work.exists(), "an attempt may be running");
+    s.prepare().await;
+    assert!(!ready.exists() && !work.exists());
+}
+
+#[sqlx::test]
+async fn repeats_what_could_not_be_audited(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    let raw = s.record(90, 1, "", "show");
+    s.refuse_audit_entries().await;
+    s.prepare().await;
+    assert_eq!(s.count("SELECT count(*) FROM recordings").await, 0);
+    assert!(raw.exists() && s.ready("index.m3u8").exists());
+    s.accept_audit_entries().await;
+    s.prepare().await;
+    assert_eq!(s.durations().await, [Some(2500)]);
+    assert!(!raw.exists() && s.ready("index.m3u8").exists());
+
+    s.age_everything(31).await;
+    s.refuse_audit_entries().await;
+    assert!(!s.clean().await);
+    assert_eq!(s.count("SELECT count(*) FROM recordings WHERE deleted_at IS NULL").await, 1);
+    assert!(!s.ready("").exists());
+    s.accept_audit_entries().await;
+    assert!(s.clean().await);
+    assert!(s.durations().await.is_empty());
+    let actions: Vec<String> = s.audited().await.into_iter().map(|(action, _)| action).collect();
+    assert_eq!(actions, ["replay.ready", "replay.delete"]);
+}
+
+#[sqlx::test]
+async fn an_attempt_starts_without_the_files_of_an_earlier_one(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    fs::create_dir_all(s.ready("")).unwrap();
+    fs::write(s.ready("index.m3u8"), "earlier").unwrap();
+    s.record(90, 1, "", "broken");
+    s.prepare().await;
+    assert!(!s.ready("").exists());
 }

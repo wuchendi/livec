@@ -4,15 +4,20 @@
 //! `ready/<broadcast>` with one HLS playlist.
 
 use std::{
+    fmt::Display,
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
 
-use tokio::{fs, io, process::Command, time::sleep};
+use tokio::{
+    fs, io,
+    process::Command,
+    time::{sleep, timeout},
+};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::store::{Store, UnrecordedBroadcast};
+use crate::store::{ExpiredRecording, Store, UnrecordedBroadcast};
 
 const INTERVAL: Duration = Duration::from_secs(10);
 /// An unfinished file that did not change for this long was left behind by a crash.
@@ -34,6 +39,8 @@ pub struct Recorder {
     pub directory: PathBuf,
     pub ffmpeg: PathBuf,
     pub keep_days: u16,
+    /// For the conversion of one file.
+    pub time_limit: Duration,
 }
 
 struct Part {
@@ -49,36 +56,86 @@ struct Segment {
 }
 
 impl Recorder {
-    /// Runs until `stop`, but finishes its round.
+    /// Prepares replays and cleans up, independently of each other, until `stop`.
     pub async fn run(self, stop: CancellationToken) {
-        while !stop.is_cancelled() {
-            if let Err(error) = self.round().await {
-                tracing::warn!(%error, "recorder round incomplete");
+        let prepare = async {
+            while !stop.is_cancelled() {
+                if let Err(error) = self.prepare_replays(&stop).await {
+                    tracing::warn!(%error, "replays not prepared");
+                }
+                stop.run_until_cancelled(sleep(INTERVAL)).await;
             }
-            stop.run_until_cancelled(sleep(INTERVAL)).await;
-        }
+        };
+        let clean = async {
+            while !stop.is_cancelled() {
+                self.clean(&stop).await;
+                stop.run_until_cancelled(sleep(INTERVAL)).await;
+            }
+        };
+        tokio::join!(prepare, clean);
     }
 
-    pub async fn round(&self) -> Result<(), RecorderError> {
+    /// Prepares the replays of all ended broadcasts. `stop` cuts off a running conversion, but not what follows it.
+    pub async fn prepare_replays(&self, stop: &CancellationToken) -> Result<(), RecorderError> {
+        if let Err(error) = self.remove_leftovers().await {
+            tracing::warn!(%error, "leftovers of deleted rooms not removed");
+        }
         for broadcast in self.store.unrecorded_broadcasts().await? {
-            if let Err(error) = self.prepare(&broadcast).await {
+            if stop.is_cancelled() {
+                break;
+            }
+            if let Err(error) = self.prepare(&broadcast, stop).await {
                 tracing::warn!(%error, broadcast = %broadcast.id, "replay not prepared");
             }
         }
-        for recording in self.store.expired_recordings(self.keep_days).await? {
-            remove_directory(&self.ready(recording.id)).await?;
-            self.store.recording_deleted(&recording).await?;
+        Ok(())
+    }
+
+    /// Deletes what is no longer needed, and tells whether all of it is gone. After `stop` it only finishes the recording
+    /// or room that it is at.
+    pub async fn clean(&self, stop: &CancellationToken) -> bool {
+        let expired = self.store.expired_recordings(self.keep_days).await;
+        let mut complete = succeeded(&expired, "list of expired recordings");
+        for recording in expired.unwrap_or_default() {
+            if stop.is_cancelled() {
+                return false;
+            }
+            complete &= succeeded(&self.delete_recording(&recording).await, format_args!("recording {}", recording.id));
         }
-        self.store.delete_old_messages(self.keep_days).await?;
-        self.store.delete_old_audit_entries().await?;
-        self.clean_raw().await
+        if stop.is_cancelled() {
+            return false;
+        }
+        complete &= succeeded(&self.store.delete_old_messages(self.keep_days).await, "old messages");
+        complete &= succeeded(&self.store.delete_old_audit_entries().await, "old audit entries");
+        self.clean_raw(stop).await && complete
+    }
+
+    async fn delete_recording(&self, recording: &ExpiredRecording) -> Result<(), RecorderError> {
+        remove_directory(&self.ready(recording.id)).await?;
+        Ok(self.store.recording_deleted(recording).await?)
+    }
+
+    /// Removes what ended attempts left for rooms that were deleted meanwhile. Must not run during an attempt.
+    async fn remove_leftovers(&self) -> Result<(), RecorderError> {
+        let names = file_names(&self.directory.join("ready")).await?;
+        let ids: Vec<Uuid> = names.iter().filter_map(|n| n.strip_suffix(".tmp").unwrap_or(n).parse().ok()).collect();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        for id in self.store.abandoned_broadcasts(&ids).await? {
+            let target = self.ready(id);
+            for directory in [target.with_extension("tmp"), target] {
+                succeeded(&remove_directory(&directory).await, directory.display());
+            }
+        }
+        Ok(())
     }
 
     fn ready(&self, broadcast: Uuid) -> PathBuf {
         self.directory.join("ready").join(broadcast.to_string())
     }
 
-    async fn prepare(&self, broadcast: &UnrecordedBroadcast) -> Result<(), RecorderError> {
+    async fn prepare(&self, broadcast: &UnrecordedBroadcast, stop: &CancellationToken) -> Result<(), RecorderError> {
         let mut parts = read_parts(&self.directory.join("raw").join(broadcast.room_id.to_string())).await?;
         parts.retain(|p| p.started_ms >= broadcast.created_ms - CLOCK_SKEW_MS && p.started_ms <= broadcast.ended_ms);
         if parts.iter().any(|p| p.is_open) {
@@ -86,13 +143,15 @@ impl Recorder {
         }
         let target = self.ready(broadcast.id);
         let work = target.with_extension("tmp");
+        // An earlier attempt may have left both
         remove_directory(&work).await?;
+        remove_directory(&target).await?;
         fs::create_dir_all(&work).await?;
 
         let mut converted = Vec::new();
         let mut playlists = Vec::new();
         for (index, part) in parts.iter().enumerate() {
-            let segments = self.convert(&part.path, &work, index).await?;
+            let Some(segments) = self.convert(&part.path, &work, index, stop).await? else { return Ok(()) };
             if segments.is_empty() {
                 tracing::warn!(file = %part.path.display(), "recorded file is not usable");
                 continue;
@@ -103,28 +162,38 @@ impl Recorder {
         if playlists.is_empty() {
             remove_directory(&work).await?;
             if broadcast.seconds_since_end > GIVE_UP_AFTER_SECONDS {
+                // The files may be missing because the room was deleted a moment ago
+                if self.store.raw_rooms(&[broadcast.room_id]).await?.iter().any(|room| room.is_deleted) {
+                    return Ok(());
+                }
                 tracing::warn!(broadcast = %broadcast.id, "broadcast has no recording");
                 self.store.save_recording(broadcast, None).await?;
             }
             return Ok(());
         }
         fs::write(work.join("index.m3u8"), join(&playlists)).await?;
-        remove_directory(&target).await?;
         fs::rename(&work, &target).await?;
 
         let seconds: f64 = playlists.iter().flatten().map(|s| s.seconds).sum();
         self.store.save_recording(broadcast, Some(milliseconds(seconds))).await?;
         for path in converted {
-            fs::remove_file(path).await?;
+            unless_missing(fs::remove_file(path).await)?;
         }
         tracing::info!(broadcast = %broadcast.id, parts = playlists.len(), seconds, "replay ready");
         Ok(())
     }
 
-    /// Cuts one file into HLS segments without re-encoding. Returns nothing when the file is not usable.
-    async fn convert(&self, input: &Path, output: &Path, index: usize) -> Result<Vec<Segment>, RecorderError> {
+    /// Cuts one file into HLS segments without re-encoding. Returns no segments when the file is not usable, and `None` when
+    /// the attempt must end: because of `stop`, or because the file is gone.
+    async fn convert(
+        &self,
+        input: &Path,
+        output: &Path,
+        index: usize,
+        stop: &CancellationToken,
+    ) -> Result<Option<Vec<Segment>>, RecorderError> {
         let playlist = output.join(format!("{index}.m3u8"));
-        let result = Command::new(&self.ffmpeg)
+        let conversion = Command::new(&self.ffmpeg)
             // A crash cuts the last packet of a file; discarding it saves the rest
             .args(["-nostdin", "-v", "error", "-y", "-fflags", "+discardcorrupt", "-f", "flv", "-i"])
             .arg(input)
@@ -133,40 +202,81 @@ impl Recorder {
             .arg(output.join(format!("{index}-%05d.ts")))
             .arg(&playlist)
             .kill_on_drop(true)
-            .output()
-            .await?;
-        if !result.status.success() {
-            tracing::warn!(file = %input.display(), message = %String::from_utf8_lossy(&result.stderr), "FFmpeg failed");
-            return Ok(Vec::new());
+            .output();
+        let failure = match stop.run_until_cancelled(timeout(self.time_limit, conversion)).await {
+            None => return Ok(None),
+            Some(Err(_)) => Some("time limit reached".into()),
+            Some(Ok(result)) => {
+                let result = result?;
+                (!result.status.success()).then(|| String::from_utf8_lossy(&result.stderr).into_owned())
+            }
+        };
+        if let Some(message) = failure {
+            if !fs::try_exists(input).await? {
+                return Ok(None);
+            }
+            tracing::warn!(file = %input.display(), message, "FFmpeg failed");
+            return Ok(Some(Vec::new()));
         }
         let segments = read_segments(&fs::read_to_string(&playlist).await?);
         fs::remove_file(playlist).await?;
-        Ok(segments)
+        Ok(Some(segments))
     }
 
-    /// Deletes recorded files of deleted rooms, and files that no replay used within the retention period.
-    async fn clean_raw(&self) -> Result<(), RecorderError> {
-        let rooms: Vec<Uuid> = file_names(&self.directory.join("raw")).await?.iter().filter_map(|n| n.parse().ok()).collect();
+    /// Deletes recorded files of deleted rooms, and files that no replay used within the retention period, except in rooms
+    /// with a broadcast that still needs its files.
+    async fn clean_raw(&self, stop: &CancellationToken) -> bool {
+        let raw = self.directory.join("raw");
+        let names = file_names(&raw).await;
+        let mut complete = succeeded(&names, raw.display());
+        let rooms: Vec<Uuid> = names.unwrap_or_default().iter().filter_map(|n| n.parse().ok()).collect();
         if rooms.is_empty() {
-            return Ok(());
+            return complete;
         }
-        let deleted = self.store.deleted_rooms(&rooms).await?;
-        let retention = Duration::from_secs(u64::from(self.keep_days) * 86400);
+        let states = self.store.raw_rooms(&rooms).await;
+        if !succeeded(&states, "rooms with recorded files") {
+            return false;
+        }
+        let states = states.unwrap_or_default();
         for room in rooms {
-            let directory = self.directory.join("raw").join(room.to_string());
-            if deleted.contains(&room) {
-                remove_directory(&directory).await?;
-                continue;
+            if stop.is_cancelled() {
+                return false;
             }
-            for name in file_names(&directory).await? {
-                let path = directory.join(name);
-                if age(&path).await? > retention {
-                    fs::remove_file(path).await?;
-                }
+            let directory = raw.join(room.to_string());
+            let state = states.iter().find(|state| state.id == room);
+            if state.is_some_and(|state| state.is_deleted) {
+                complete &= succeeded(&remove_directory(&directory).await, directory.display());
+            } else if !state.is_some_and(|state| state.is_needed) {
+                complete &= self.clean_room(&directory).await;
             }
         }
-        Ok(())
+        complete
     }
+
+    /// Deletes the files of a room that are older than the retention period.
+    async fn clean_room(&self, directory: &Path) -> bool {
+        let retention = Duration::from_secs(u64::from(self.keep_days) * 86400);
+        let names = file_names(directory).await;
+        let mut complete = succeeded(&names, directory.display());
+        for name in names.unwrap_or_default() {
+            let path = directory.join(name);
+            let result = match age(&path).await {
+                Ok(age) if age <= retention => Ok(()),
+                Ok(_) => fs::remove_file(&path).await,
+                Err(error) => Err(error),
+            };
+            complete &= succeeded(&unless_missing(result), path.display());
+        }
+        complete
+    }
+}
+
+/// Logs a failure of the cleanup, and tells whether there was none.
+fn succeeded<T, E: Display>(result: &Result<T, E>, subject: impl Display) -> bool {
+    if let Err(error) = result {
+        tracing::warn!(%error, %subject, "cleanup incomplete");
+    }
+    result.is_ok()
 }
 
 /// Lists the files of a room by start time.
@@ -176,7 +286,12 @@ async fn read_parts(directory: &Path) -> Result<Vec<Part>, RecorderError> {
         let (stem, is_unfinished) = name.strip_suffix(".tmp").map_or((name.as_str(), false), |stem| (stem, true));
         let Some(started_ms) = stem.strip_suffix(".flv").and_then(|s| s.parse().ok()) else { continue };
         let path = directory.join(&name);
-        let is_open = is_unfinished && age(&path).await? < ABANDONED_AFTER;
+        let is_open = is_unfinished
+            && match age(&path).await {
+                // Renamed or deleted since it was listed, so the list is out of date
+                Err(error) if error.kind() == io::ErrorKind::NotFound => true,
+                age => age? < ABANDONED_AFTER,
+            };
         parts.push(Part { path, started_ms, is_open });
     }
     parts.sort_by_key(|p| p.started_ms);
@@ -229,7 +344,12 @@ async fn file_names(directory: &Path) -> io::Result<Vec<String>> {
 }
 
 async fn remove_directory(directory: &Path) -> io::Result<()> {
-    match fs::remove_dir_all(directory).await {
+    unless_missing(fs::remove_dir_all(directory).await)
+}
+
+/// Accepts that the file is already gone.
+fn unless_missing(result: io::Result<()>) -> io::Result<()> {
+    match result {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         result => result,
     }
