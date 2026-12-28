@@ -6,6 +6,7 @@ use axum::{
     Json, Router,
     extract::{Query, State},
     http::{HeaderMap, StatusCode, header::AUTHORIZATION},
+    middleware,
     routing::{get, post},
 };
 use livekit_api::webhooks::WebhookReceiver;
@@ -13,7 +14,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{App, AppState, error::ApiError};
+use super::{App, AppState, error::ApiError, finish_changes};
 use crate::{
     credential::{hash, unix_now},
     store::{PublishCredential, Room},
@@ -25,7 +26,8 @@ pub fn internal_router(app: Arc<App>) -> Router {
         .route("/hooks/livekit", post(livekit_hook))
         .route("/authorize/files", get(authorize_files))
         .route("/metrics", get(metrics))
-        .with_state(app)
+        .with_state(app.clone())
+        .layer(middleware::from_fn_with_state(app.changes.clone(), finish_changes))
 }
 
 async fn metrics(State(app): AppState) -> Result<String, StatusCode> {

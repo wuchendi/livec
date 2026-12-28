@@ -52,6 +52,7 @@ The service is one crate, `livec-api`. Split it when a second consumer needs the
 
 - **State**: callbacks are hints. Conditional database updates decide every transition, and the reconciler repairs missed ones. A round takes a fixed number of queries.
 - **Memory copy**: the service keeps all rooms with their latest broadcast and all replays in memory, and reads them again after each of its changes and each round. Sessions are cached for 5 minutes and dropped at once when the user changes. Polling therefore needs no query. This allows **one instance** of the service only.
+- **Changes**: requests that change something finish without their client. Each runs in a task of its own once its body has arrived, so a client that hangs up, or the time limit of 10 s, gives up only the answer. Its log line then has the real status.
 - **Live signal**: the stream in SRS shows that the audience has a picture. In `cohost` mode the streamer must also be present in the LiveKit room.
 - **Stage**: LiveKit is behind a trait, so rules are tested without it. A guest is a user account with at most one request at a time.
 - **Chat**: posts use HTTP and delivery uses SSE. Messages belong to the room, so people can write without a broadcast. A new connection gets the last 200, which takes one query. Whatever changes the state also marks in the chat where a broadcast went live or ended.
@@ -63,7 +64,7 @@ The service is one crate, `livec-api`. Split it when a second consumer needs the
 - **Errors**: the service answers `{"error": "<code>"}`; the web app holds the texts.
 - **Containers**: every service has a health check and starts after those it needs. The service, SRS and the front run as user 10001 with a read-only root and limits. Logs hold no keys or signatures: the front drops addresses, and the SRS output is filtered.
 - **Measurements**: the internal port serves `/metrics`; SRS, LiveKit and Egress have exporters of their own. Players report playing and stalled time and the time to the first picture every 30 s, so a user could falsify them. A stall that lasts until the player closes does not count, because the end of a broadcast looks the same.
-- **Stopping**: on SIGTERM the service ends open chats, which reconnect, and finishes running requests and the current round of background work. After 15 s it exits anyway; both kinds of work continue safely after a crash.
+- **Stopping**: on SIGTERM the service ends open chats, which reconnect, and finishes running requests, changes whose client has gone, and the current round of background work. After 15 s it exits anyway. Background work continues safely after a crash, but a change that is cut off may lack its audit entry and chat mark.
 - **CDN**: once viewers no longer connect to SRS directly, URL signing moves to the CDN and the audience has to be counted without the chat of a single process.
 
 ## Measured media behaviour
