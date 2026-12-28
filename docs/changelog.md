@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-28 12:47 [progress]
+
+Every service restarts after a crash, and only what the checks start has the label `ai-agent`. Prometheus has tested alert rules, which Grafana shows; nobody is notified. The README explains how to back up and restore, and how an existing site loses the label without losing data. The co-host check runs in CI every night and when `deploy/` changes. Verified on throwaway data and with all three Compose checks; the workflow has not run on GitHub yet, and the running site was not changed. This completes 20261228-1132-safe-operations.
+
 ## 2026-12-28 11:32 [progress]
 
 Audited the repository. Plan 20261228-1132-repository-audit records nine findings, the most serious being that a client that disconnects can leave a change without its audit entry, and a banned user signed in for up to 5 minutes. The product owner approved its three tasks.

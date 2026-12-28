@@ -52,4 +52,4 @@ Each task is a single line linking to its detail file. All detailed information 
 - [x] [**20261228-1020-viewer-experience-and-metrics Improve watching and chatting, stop cleanly, and measure the service**](20261228-1020-viewer-experience-and-metrics.md) `P1`
 - [-] [**20261228-1132-complete-changes Finish every change that was started, and keep broadcast rules in one place**](20261228-1132-complete-changes.md) `P1`
 - [ ] [**20261228-1132-reliable-recordings Prepare replays reliably and measure background work**](20261228-1132-reliable-recordings.md) `P2`
-- [-] [**20261228-1132-safe-operations Protect the running site, check co-hosting in CI, and prepare for production**](20261228-1132-safe-operations.md) `P2`
+- [x] [**20261228-1132-safe-operations Protect the running site, check co-hosting in CI, and prepare for production**](20261228-1132-safe-operations.md) `P2`
