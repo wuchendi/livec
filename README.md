@@ -13,7 +13,7 @@ bash deploy/check/alerts.sh        # configuration of Prometheus and Alertmanage
 bash deploy/check/m2.sh            # core flow against a real SRS
 bash deploy/check/m3-cohost.sh     # co-host show in a browser
 bash deploy/check/m4-recording.sh  # recording and replay
-bash deploy/check/web.sh           # web app in a browser, against the development site
+bash deploy/check/web.sh           # web app in a browser, against LIVEC_SITE from deploy/.env
 bash deploy/check/web.sh users     # the same for users and roles
 bash deploy/check/web.sh publish   # the same for publishing from a phone and sharing a screen
 ```

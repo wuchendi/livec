@@ -1,7 +1,14 @@
 import tailwindcss from '@tailwindcss/vite'
 import { tanstackRouter } from '@tanstack/router-plugin/vite'
 import react from '@vitejs/plugin-react'
+import { loadEnv } from 'vite'
 import { defineConfig } from 'vitest/config'
+
+const { LIVEC_SITE } = loadEnv(
+  '',
+  `${import.meta.dirname}/../../deploy`,
+  'LIVEC_SITE',
+)
 
 export default defineConfig({
   plugins: [
@@ -16,7 +23,10 @@ export default defineConfig({
     tailwindcss(),
   ],
   resolve: { tsconfigPaths: true },
-  server: { host: '0.0.0.0', allowedHosts: ['.example.com'] },
+  server: {
+    host: '0.0.0.0',
+    allowedHosts: LIVEC_SITE ? [new URL(LIVEC_SITE).hostname] : [],
+  },
   test: {
     environment: 'happy-dom',
     setupFiles: 'src/test-setup.ts',
