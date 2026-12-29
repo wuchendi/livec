@@ -5,7 +5,7 @@ OUT=$(mkdir -p ../.tmp && cd ../.tmp && pwd)
 RUN=(docker run --label ai-agent=true)
 # Update these by hand; the other images are in the Compose files and the Dockerfile
 PLAYWRIGHT=1.66.1
-PLAYWRIGHT_IMAGE=mcr.microsoft.com/playwright:v$PLAYWRIGHT-noble@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199
+NODE_IMAGE=node:24-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
 CHROME_IMAGE=zzci/chrome@sha256:04fd57bfaecc774fcef6c30b9226ca911164de0df204a447b5802838c2ca2e23
 CURL_IMAGE=curlimages/curl:8.17.0@sha256:935d9100e9ba842cdb060de42472c7ca90cfe9a7c96e4dacb55e79e560b3ff40
 SRS_IMAGE=$(bash image.sh ossrs/srs)
@@ -91,5 +91,5 @@ drive() {
   npm install --prefix "$modules" --no-save --silent "playwright-core@$PLAYWRIGHT"
   timeout -k 2 "$seconds" "${RUN[@]}" --rm --name "$chrome-driver" --network "container:$chrome" \
     -e SITE -e LIVEC_ADMIN_USERNAME -e LIVEC_ADMIN_PASSWORD "$@" -v "$OUT:/out" -v "$PWD/check:/check:ro" \
-    -v "$modules/node_modules:/node_modules:ro" "$PLAYWRIGHT_IMAGE" node "/check/$script.mjs"
+    -v "$modules/node_modules:/node_modules:ro" "$NODE_IMAGE" node "/check/$script.mjs"
 }
