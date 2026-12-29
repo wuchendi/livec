@@ -8,7 +8,7 @@ use std::{convert::Infallible, sync::Arc, time::Duration};
 
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     response::sse::{Event, KeepAlive, Sse},
     routing::{delete, get, put},
@@ -23,6 +23,7 @@ use crate::{
     app::{App, AppState},
     auth::Host,
     error::ApiError,
+    kit::client::Client,
 };
 pub use presence::Presence;
 pub use repo::{Message, MutedUser, Posted};
@@ -40,15 +41,27 @@ pub(crate) fn router() -> Router<Arc<App>> {
         .route("/api/rooms/{id}/mutes/{user}", put(mute).delete(unmute))
 }
 
+#[derive(Deserialize)]
+struct Guest {
+    /// Fingerprint of the browser. Only for counting, because clients can send any.
+    visitor: Option<Uuid>,
+}
+
 /// Sends the last messages, then every change.
 async fn follow(
-    user: User,
+    user: Option<User>,
     State(app): AppState,
     Path(room): Path<Uuid>,
+    Query(guest): Query<Guest>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
     let owner = app.store.room(room).ok_or(ApiError::NO_ROOM)?.owner_id;
-    let place = app.chat_limit.take(user.id).ok_or(ApiError::too_many("too_many_connections"))?;
-    let stay = (owner != Some(user.id)).then(|| app.presence.enter(room, user.id));
+    let (person, place) = match (user, guest.visitor) {
+        (Some(user), _) => (user.id, app.chat_limit.take(user.id)),
+        (None, Some(visitor)) => (visitor, app.guest_limit.take(Client::current().network())),
+        (None, None) => return Err(ApiError::SIGNED_OUT),
+    };
+    let place = place.ok_or(ApiError::too_many("too_many_connections"))?;
+    let stay = (owner != Some(person)).then(|| app.presence.enter(room, person));
     // Listening before reading leaves no gap; clients ignore what they get twice
     let events = app.store.chat().subscribe();
     let history = ChatEvent::History { messages: app.store.messages(room).await? }.to_json();

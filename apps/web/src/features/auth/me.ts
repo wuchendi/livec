@@ -35,8 +35,11 @@ export const useMeQuery = () =>
     refetchInterval: ({ state }) => (state.data ? 60_000 : false),
   })
 
-/** Set by the `LoginGate`, so nothing inside renders without a user. */
+/** Set by the `LoginGate`; null only on the page for guests. */
 export const MeContext = createContext<Me | null>(null)
 
-/** The signed-in user, for everything inside the `LoginGate`. */
+/** The signed-in user, for everything that guests never see. */
 export const useMe = () => use(MeContext)!
+
+/** The signed-in user, or null for a guest. */
+export const useMeOrGuest = () => use(MeContext)

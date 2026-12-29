@@ -71,13 +71,23 @@ fn is_same_site(headers: &HeaderMap) -> bool {
     origin.is_some() && origin == text(HOST)
 }
 
-/// The signed-in user. Everything except signing in needs one.
+/// The signed-in user. Everything except signing in and watching needs one.
 impl FromRequestParts<Arc<App>> for User {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, app: &Arc<App>) -> Result<Self, ApiError> {
         let Token(token) = Token::from_request_parts(parts, app).await?;
         app.store.session_user(&token).await?.ok_or(ApiError::SIGNED_OUT)
+    }
+}
+
+/// Nothing for guests, who may watch but not change anything.
+impl axum::extract::OptionalFromRequestParts<Arc<App>> for User {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, app: &Arc<App>) -> Result<Option<Self>, ApiError> {
+        let Some(Token(token)) = Token::of(&parts.headers) else { return Ok(None) };
+        Ok(app.store.session_user(&token).await?)
     }
 }
 

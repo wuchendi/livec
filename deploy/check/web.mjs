@@ -1,7 +1,7 @@
 import { button, check, confirm, createRoom, link, open, picture, plays, row, say, shows, signIn, SITE } from './browser.mjs';
 
 const ORIGINAL = `check ${Date.now()}`, NAME = `${ORIGINAL} renamed`;
-const streamer = await open('streamer'), viewer = await open('viewer');
+const streamer = await open('streamer'), viewer = await open('viewer'), guest = await open('guest', true);
 
 // The camera shows the wall clock: 16 cells in the top row hold the milliseconds modulo 65536, lowest bit first
 await streamer.addInitScript(() => {
@@ -44,6 +44,11 @@ await check('viewer sees preparation', shows(viewer, '主播正在准备'));
 await button(streamer, '摄像头').click();
 await check('streamer is live', shows(streamer, '观众正在看你的直播', 20));
 await check('viewer plays over FLV', plays(viewer));
+await guest.goto(`${SITE}/rooms/${room}`);
+await check('a guest watches without signing in', plays(guest));
+await check('a guest reads the chat and counts', Promise.all([shows(guest, '几点开始'), shows(streamer, '1 人在线')]));
+await check('a guest sees nothing else', Promise.all([guest.getByRole('navigation'), guest.getByLabel('消息', { exact: true })].map(async l => { if (await l.count()) throw new Error(`${l}`); })));
+await picture(guest, 'web-guest');
 await check('the chat goes on and marks the start', Promise.all([shows(viewer, '几点开始'), shows(viewer, /^直播开始 /)]));
 await button(viewer, '打开声音').waitFor();
 await picture(viewer, 'web-sound');
@@ -100,5 +105,5 @@ await check('deleted room is gone for viewers', shows(viewer, '房间不存在�
 await button(streamer, '我的账号').click();
 await streamer.getByRole('menuitem', { name: '退出登录' }).click();
 await check('signed out', streamer.getByLabel('用户名').waitFor());
-await check('other tabs need a new sign-in', viewer.getByLabel('用户名').waitFor({ timeout: 20000 }));
+await check('other tabs notice it', viewer.getByRole('navigation').first().waitFor({ state: 'detached', timeout: 70000 }));
 process.exit();

@@ -574,7 +574,7 @@ async fn operators_sign_in_and_their_actions_are_recorded(pool: PgPool) {
     call("DELETE", &path, token, json!({})).await;
 
     let room_path = format!("/api/rooms/{id}");
-    for path in ["/api/audit", "/api/rooms", &room_path, &format!("{room_path}/recordings")] {
+    for path in ["/api/audit", "/api/rooms", &format!("{room_path}/recordings")] {
         assert_eq!(call("GET", path, "", json!({})).await.0, StatusCode::UNAUTHORIZED, "{path}");
         assert_eq!(call("GET", path, token, json!({})).await.0, StatusCode::OK, "{path}");
     }
@@ -1535,11 +1535,10 @@ async fn people_and_playback_are_counted(pool: PgPool) {
         let body = json!({ "playing_ms": playing, "stalled_ms": 500, "first_picture_ms": first });
         send(&app, "POST", &format!("{room}/playback"), token, body).await.0
     };
-    assert_eq!(report("", 1000, json!(null)).await, StatusCode::UNAUTHORIZED);
     assert_eq!(report("vic", 60_000, json!(null)).await, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(report("vic", 1000, json!(60_001)).await, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(report("vic", 1000, json!(700)).await, StatusCode::NO_CONTENT);
-    assert_eq!(report("vic", 1000, json!(null)).await, StatusCode::NO_CONTENT);
+    assert_eq!(report("", 1000, json!(null)).await, StatusCode::NO_CONTENT, "from a guest");
 
     let text = metrics(&app).await;
     for line in [
@@ -1549,10 +1548,73 @@ async fn people_and_playback_are_counted(pool: PgPool) {
         "livec_playback_seconds_total{state=\"playing\"} 2.0",
         "livec_playback_seconds_total{state=\"stalled\"} 1.0",
         "livec_first_picture_seconds_bucket{le=\"1.0\"} 1",
-        "livec_request_seconds_count{status=\"4xx\"} 3",
+        "livec_request_seconds_count{status=\"4xx\"} 2",
     ] {
         assert!(text.lines().any(|l| l == line), "{line} is missing in\n{text}");
     }
+}
+
+/// Opens the chat as a guest with the fingerprint and gives the answer.
+async fn follow_as_guest(app: &Arc<App>, room: Uuid, visitor: &str, ip: &str) -> axum::response::Response {
+    let request = request("GET", &format!("/api/rooms/{room}/messages?visitor={visitor}"), "").header("x-real-ip", ip);
+    public_router(app.clone()).oneshot(request.body(Body::empty()).unwrap()).await.unwrap()
+}
+
+#[sqlx::test]
+async fn guests_only_watch(pool: PgPool) {
+    let app = app(pool).await;
+    let ann = add_user(&app, "ann", Role::Streamer).await;
+    let id = app.store.create_room(ann, "a", Mode::Cohost, "", None).await.unwrap();
+    app.store.create_broadcast(id, None).await.unwrap();
+    let room = format!("/api/rooms/{id}");
+
+    for token in ["", "ended"] {
+        let (status, body) = send(&app, "GET", &room, token, json!({})).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!((&body["room"]["can_manage"], &body["room"]["owner"]), (&json!(false), &json!(null)));
+        assert!(body["playback"]["flv"].is_string());
+    }
+    let gone = format!("/api/rooms/{}", Uuid::new_v4());
+    assert_eq!(send(&app, "GET", &gone, "", json!({})).await.0, StatusCode::NOT_FOUND);
+
+    for (method, path) in [
+        ("GET", "/api/rooms".into()),
+        ("GET", format!("{room}/recordings")),
+        ("POST", format!("{room}/messages")),
+        ("GET", format!("{room}/stage/seat")),
+        ("POST", format!("{room}/stage/seat")),
+        ("GET", format!("{room}/mutes")),
+        ("DELETE", room.clone()),
+    ] {
+        let status = send(&app, method, &path, "", json!({ "text": "a" })).await.0;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}");
+    }
+}
+
+#[sqlx::test]
+async fn guests_follow_the_chat_and_count_by_fingerprint(pool: PgPool) {
+    let app = app(pool).await;
+    let ann = add_user(&app, "ann", Role::Streamer).await;
+    let id = app.store.create_room(ann, "a", Mode::Standard, "", None).await.unwrap();
+    let (first, second) = ("0123456789abcdef0123456789abcdef", "f123456789abcdef0123456789abcdef");
+
+    let mut open = vec![];
+    for visitor in [first, first, second] {
+        open.push(follow_as_guest(&app, id, visitor, "192.0.2.1").await);
+    }
+    assert!(open.iter().all(|response| response.status() == StatusCode::OK));
+    let room = send(&app, "GET", &format!("/api/rooms/{id}"), "", json!({})).await.1;
+    assert_eq!(room["room"]["online"], 2, "each fingerprint once");
+    assert_eq!(follow_as_guest(&app, id, "x", "192.0.2.1").await.status(), StatusCode::BAD_REQUEST);
+
+    // Equal phones have the same fingerprint, so only the network has a limit
+    for _ in 3..200 {
+        open.push(follow_as_guest(&app, id, first, "192.0.2.1").await);
+    }
+    assert!(open.iter().all(|response| response.status() == StatusCode::OK));
+    assert_eq!(follow_as_guest(&app, id, second, "192.0.2.1").await.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(follow_as_guest(&app, id, first, "192.0.2.2").await.status(), StatusCode::OK);
+    Follower::new(&app, &format!("/api/rooms/{id}"), "ann").await;
 }
 
 #[sqlx::test]

@@ -50,3 +50,4 @@ Each plan is a single line linking to its detail file. All detailed information 
 - [x] [**20261229-0245-service-modules Split the service into modules by subject**](20261229-0245-service-modules.md) `2026-12-29`
 - [x] [**20261229-0329-alert-settings Set up the Telegram notification on an admin page**](20261229-0329-alert-settings.md) `2026-12-29`
 - [x] [**20261229-0600-notification-channels Send events to webhooks, Telegram and browsers**](20261229-0600-notification-channels.md) `2026-12-29`
+- [x] [**20261229-0844-guest-watching Let guests watch a room from its link**](20261229-0844-guest-watching.md) `2026-12-29`

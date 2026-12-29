@@ -10,6 +10,7 @@
       "version": "0.1.0",
       "dependencies": {
         "@base-ui/react": "^1.10.0",
+        "@fingerprintjs/fingerprintjs": "^5.3.0",
         "@fontsource-variable/geist": "^5.3.1",
         "@tanstack/react-query": "^5.108.9",
         "@tanstack/react-router": "^1.172.1",
@@ -151,6 +152,8 @@
     "@dotns/nsl-linux-x64": ["@dotns/nsl-linux-x64@0.2.1", "", { "os": "linux", "cpu": "x64" }, "sha512-hJ4r3PJ00Z9Ftys/5eSpGc1V4mBYPwGcquAjGvuJblaxJj/tTYet27Fk7xTU6LE9nFy0Lxfsx1pJ4RpZSSMVNQ=="],
 
     "@dotns/nsl-win32-x64": ["@dotns/nsl-win32-x64@0.2.1", "", { "os": "win32", "cpu": "x64" }, "sha512-nyR4L/g63HjJfLpKYQ7GF++AkI6QBtWxr/qnu1I2c/b6d+1loMgWxU1IFeOqGcoGcD5ja5bLfJVmMwQ85MbYNA=="],
+
+    "@fingerprintjs/fingerprintjs": ["@fingerprintjs/fingerprintjs@5.3.0", "", {}, "sha512-goxeuSCF/LR8E/lcsCh/YTjhlFW7AOhj4A9RQ5GHpBOKwkX/OG3z8mY5ADR1xGVRB5bSEJB66WNh5eBwehx2nQ=="],
 
     "@floating-ui/core": ["@floating-ui/core@1.8.1", "", { "dependencies": { "@floating-ui/utils": "^0.2.13" } }, "sha512-ICELHXRERaMRzWhB8/3NbOyS+2C/bCmb1xblaZnXoI8Uv5L1vRLtw7ZHKKWC3OXstsWfBxQQRYFWnJbE4pR1lA=="],
 

@@ -50,7 +50,7 @@ async fn list(
         Scope::All => return Err(ApiError::FORBIDDEN),
     };
     let online = app.presence.count();
-    Ok(Json(rooms.into_iter().map(|room| RoomSummary::new(room, &user, &online)).collect()))
+    Ok(Json(rooms.into_iter().map(|room| RoomSummary::new(room, Some(&user), &online)).collect()))
 }
 
 async fn create(
@@ -105,8 +105,8 @@ fn valid_description(text: &str) -> Result<&str, ApiError> {
     if text.chars().count() > 500 { Err(ApiError::invalid("invalid_description")) } else { Ok(text) }
 }
 
-async fn get(user: User, State(app): AppState, Path(id): Path<Uuid>) -> Result<Json<Value>, ApiError> {
-    let room = RoomSummary::new(app.store.room(id).ok_or(ApiError::NO_ROOM)?, &user, &app.presence.count());
+async fn get(user: Option<User>, State(app): AppState, Path(id): Path<Uuid>) -> Result<Json<Value>, ApiError> {
+    let room = RoomSummary::new(app.store.room(id).ok_or(ApiError::NO_ROOM)?, user.as_ref(), &app.presence.count());
     let now = unix_now();
     Ok(Json(json!({
         "room": room,

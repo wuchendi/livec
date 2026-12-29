@@ -55,6 +55,8 @@ pub struct App {
     pub(crate) hook_secret_hash: Vec<u8>,
     /// Chat connections by user.
     pub(crate) chat_limit: ConnectionLimiter<Uuid>,
+    /// Chat connections of guests by network. Not by fingerprint, because equal phones have the same one.
+    pub(crate) guest_limit: ConnectionLimiter<Option<IpAddr>>,
     /// Messages by user.
     pub(crate) message_limit: RateLimiter<Uuid>,
     /// Messages by room and user, in rooms with a pause.
@@ -84,6 +86,8 @@ impl App {
             sender: Sender::new(config.telegram_url),
             hook_secret_hash: hash(&config.hook_secret),
             chat_limit: ConnectionLimiter::new(5),
+            // Many phones share the address of their provider
+            guest_limit: ConnectionLimiter::new(200),
             message_limit: RateLimiter::new(5, Duration::from_secs(10)),
             message_pace: Pace::default(),
             seat_limit: RateLimiter::new(5, Duration::from_secs(60)),

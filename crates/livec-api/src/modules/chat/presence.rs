@@ -23,7 +23,7 @@ impl Person {
     }
 }
 
-/// People by room and user.
+/// People by room and user, or fingerprint of a guest.
 #[derive(Clone, Default)]
 pub struct Presence(Arc<Mutex<HashMap<(Uuid, Uuid), Person>>>);
 
@@ -57,7 +57,7 @@ impl Presence {
         Stay { presence: self.clone(), key }
     }
 
-    /// The number of users by room; rooms without any are missing.
+    /// The number of people by room; rooms without any are missing.
     pub fn count(&self) -> HashMap<Uuid, usize> {
         self.count_at(Instant::now())
     }

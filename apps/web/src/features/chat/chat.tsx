@@ -1,7 +1,8 @@
 import { EllipsisIcon, SendIcon, TimerIcon, XIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Fragment, useLayoutEffect, useRef, useState } from 'react'
-import { useMe } from '@/features/auth/me'
+import { useMe, useMeOrGuest } from '@/features/auth/me'
+import { SignInLink } from '@/features/auth/sign-in-link'
 import type { Room } from '@/features/rooms/api'
 import { useUpdateRoomMutation } from '@/features/rooms/api'
 import { Button } from '@/shared/components/ui/button'
@@ -36,8 +37,8 @@ const dayOf = (ms: number) =>
 
 /** Fills the height of its container. */
 export function Chat({ room }: { room: Room }) {
-  const me = useMe()
-  const { messages, isConnected } = useChat(room.id)
+  const me = useMeOrGuest()
+  const { messages, isConnected } = useChat(room.id, !me)
   const send = useSendMutation(room.id)
   const [text, setText] = useState('')
   const list = useRef<HTMLUListElement>(null)
@@ -90,7 +91,7 @@ export function Chat({ room }: { room: Room }) {
                     </span>
                     {message.text}
                   </p>
-                  {(room.can_manage || message.user_id === me.id) && (
+                  {(room.can_manage || (me && message.user_id === me.id)) && (
                     <MessageActions room={room} message={message} />
                   )}
                 </li>
@@ -113,36 +114,42 @@ export function Chat({ room }: { room: Room }) {
           正在重新连接…
         </p>
       )}
-      <form
-        className="flex gap-2 border-t p-2"
-        onSubmit={(event) => {
-          event.preventDefault()
-          if (!text.trim() || send.isPending) return
-          isAtEnd.current = true
-          setText('')
-          // A refused message comes back, unless the next one is begun
-          send.mutate(text.trim(), {
-            onError: () => setText((next) => next || text),
-          })
-        }}
-      >
-        <Input
-          value={text}
-          onChange={(event) => setText(event.target.value)}
-          aria-label="消息"
-          placeholder="说点什么"
-          autoComplete="off"
-          maxLength={200}
-        />
-        <Button
-          type="submit"
-          size="icon"
-          aria-label="发送"
-          disabled={send.isPending}
+      {me ? (
+        <form
+          className="flex gap-2 border-t p-2"
+          onSubmit={(event) => {
+            event.preventDefault()
+            if (!text.trim() || send.isPending) return
+            isAtEnd.current = true
+            setText('')
+            // A refused message comes back, unless the next one is begun
+            send.mutate(text.trim(), {
+              onError: () => setText((next) => next || text),
+            })
+          }}
         >
-          <SendIcon />
-        </Button>
-      </form>
+          <Input
+            value={text}
+            onChange={(event) => setText(event.target.value)}
+            aria-label="消息"
+            placeholder="说点什么"
+            autoComplete="off"
+            maxLength={200}
+          />
+          <Button
+            type="submit"
+            size="icon"
+            aria-label="发送"
+            disabled={send.isPending}
+          >
+            <SendIcon />
+          </Button>
+        </form>
+      ) : (
+        <div className="border-t p-2">
+          <SignInLink className="w-full">登录后发言</SignInLink>
+        </div>
+      )}
     </section>
   )
 }

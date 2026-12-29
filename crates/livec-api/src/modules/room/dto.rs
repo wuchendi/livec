@@ -30,8 +30,8 @@ pub struct RoomSummary {
 }
 
 impl RoomSummary {
-    pub fn new(room: Room, user: &User, online: &HashMap<Uuid, usize>) -> Self {
-        let can_manage = user.can_manage(room.owner_id);
+    pub fn new(room: Room, user: Option<&User>, online: &HashMap<Uuid, usize>) -> Self {
+        let can_manage = user.is_some_and(|user| user.can_manage(room.owner_id));
         Self {
             id: room.id,
             name: room.name,

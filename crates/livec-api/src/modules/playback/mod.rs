@@ -11,7 +11,6 @@ use axum::{
 use serde::Deserialize;
 use uuid::Uuid;
 
-use super::account::User;
 use crate::{
     app::{App, AppState},
     error::ApiError,
@@ -47,12 +46,7 @@ struct Report {
     first_picture_ms: Option<u32>,
 }
 
-async fn report(
-    _: User,
-    State(app): AppState,
-    Path(room): Path<Uuid>,
-    Json(report): Json<Report>,
-) -> Result<StatusCode, ApiError> {
+async fn report(State(app): AppState, Path(room): Path<Uuid>, Json(report): Json<Report>) -> Result<StatusCode, ApiError> {
     app.store.room(room).ok_or(ApiError::NO_ROOM)?;
     let is_possible = report.playing_ms.saturating_add(report.stalled_ms) <= LONGEST_MS;
     if !is_possible || report.first_picture_ms.is_some_and(|ms| ms > LONGEST_MS) {

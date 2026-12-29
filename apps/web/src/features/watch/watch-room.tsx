@@ -1,5 +1,7 @@
 import { Link } from '@tanstack/react-router'
 import { useState } from 'react'
+import { useMeOrGuest } from '@/features/auth/me'
+import { SignInLink } from '@/features/auth/sign-in-link'
 import { Chat } from '@/features/chat/chat'
 import { LivePlayer } from '@/features/player/live-player'
 import { ReplayList } from '@/features/replay/replay-list'
@@ -8,6 +10,7 @@ import { isActive, useRoomQuery } from '@/features/rooms/api'
 import { Online } from '@/features/rooms/online'
 import { StatusBadge } from '@/features/rooms/status-badge'
 import { GuestStage } from '@/features/stage/guest-stage'
+import { ModeToggle } from '@/shared/components/mode-toggle'
 import { Notice } from '@/shared/components/notice'
 import { PageHeader } from '@/shared/components/shell/layout/page-header'
 import { buttonVariants } from '@/shared/components/ui/button'
@@ -29,14 +32,24 @@ function waitingText({ status, end_reason }: Room) {
 
 export function WatchRoom({ roomId }: { roomId: string }) {
   const { data, error } = useRoomQuery(roomId)
+  const isGuest = !useMeOrGuest()
+  // Users have them in the navigation
+  const guestActions = isGuest && (
+    <>
+      <ModeToggle />
+      <SignInLink>登录</SignInLink>
+    </>
+  )
   if (!data && error) {
     return (
       <>
-        <PageHeader title="直播间" />
+        <PageHeader title="直播间" actions={guestActions} />
         <Notice title="打不开这个房间" description={explain(error)}>
-          <Link to="/" className={cn(buttonVariants({ variant: 'outline' }))}>
-            返回房间列表
-          </Link>
+          {!isGuest && (
+            <Link to="/" className={cn(buttonVariants({ variant: 'outline' }))}>
+              返回房间列表
+            </Link>
+          )}
         </Notice>
       </>
     )
@@ -55,10 +68,11 @@ export function WatchRoom({ roomId }: { roomId: string }) {
             </>
           )
         }
+        actions={guestActions}
       />
       <div className="grid gap-4 pt-4 lg:grid-cols-[minmax(0,1fr)_20rem]">
         <div>
-          {room?.mode === 'cohost' && isActive(room) ? (
+          {!isGuest && room?.mode === 'cohost' && isActive(room) ? (
             <GuestStage roomId={roomId}>{screen}</GuestStage>
           ) : (
             screen
@@ -76,7 +90,7 @@ export function WatchRoom({ roomId }: { roomId: string }) {
           </p>
         </section>
       )}
-      <ReplayList roomId={roomId} />
+      {!isGuest && <ReplayList roomId={roomId} />}
     </>
   )
 }

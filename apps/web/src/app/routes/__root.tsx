@@ -1,16 +1,16 @@
-import { createRootRoute, Link } from '@tanstack/react-router'
+import { createRootRoute, Link, Outlet, useMatch } from '@tanstack/react-router'
 import { Shell } from '@/app/shell'
 import { LoginGate } from '@/features/auth/login-gate'
 import { Notice } from '@/shared/components/notice'
+import {
+  PAGE_GUTTER,
+  PAGE_TOP,
+} from '@/shared/components/shell/layout/page-context'
 import { buttonVariants } from '@/shared/components/ui/button'
 import { cn } from '@/shared/lib/utils'
 
 export const Route = createRootRoute({
-  component: () => (
-    <LoginGate>
-      <Shell />
-    </LoginGate>
-  ),
+  component: Root,
   notFoundComponent: () => (
     <Notice title="页面不存在" description="链接可能已经失效">
       <Link to="/" className={cn(buttonVariants({ variant: 'outline' }))}>
@@ -19,3 +19,21 @@ export const Route = createRootRoute({
     </Notice>
   ),
 })
+
+/** Guests see the sign-in, or one room and nothing else of the site. */
+function Root() {
+  const room = useMatch({ from: '/rooms/$roomId/', shouldThrow: false })
+  const login = useMatch({ from: '/login', shouldThrow: false })
+  const guestPage = room ? (
+    <main className={cn(PAGE_GUTTER, PAGE_TOP, 'pb-6')}>
+      <Outlet />
+    </main>
+  ) : (
+    login && <Outlet />
+  )
+  return (
+    <LoginGate guestPage={guestPage}>
+      {login ? <Outlet /> : <Shell />}
+    </LoginGate>
+  )
+}

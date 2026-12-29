@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-29 09:44 [progress]
+
+Signing in has its own address, `/login`, for guests and for every page that needs it. It leads back to the page it was opened from, and only to pages of this site. Guests can change the theme and have a sign-in button in the header of the room. Verified with the web tests, and with the web and users checks on private services.
+
+## 2026-12-29 09:12 [progress]
+
+Whoever has the link of a room can watch the live broadcast and read the chat without signing in. Guests see only that room: no navigation, list of rooms, replays or seat on the stage, and a button to sign in instead of the message field. They count among the people online by a fingerprint of `@fingerprintjs/fingerprintjs`, which the browser computes for each visit and nothing stores; equal devices count as one. Guests of one network share 200 chat connections. A banned user can still watch as a guest. Verified with the Rust and web tests and all Compose checks, and with a guest in Chrome on private services; not on phones, and not deployed. This completes 20261229-0844-guest-watching.
+
 ## 2026-12-29 06:39 [progress]
 
 The page 通知 replaces 告警通知: admins add webhooks, Telegram chats and browsers, choose the events of each, switch it on and off, and test it. A list shows every message of the last 30 days with its receiver and result. It is built from the same table, dialog and side sheet as the other pages. Besides alerts there are events for broadcasts and replays. Alertmanager gives alerts to the service and sends only the one that the service is down itself, with a configuration that the service writes. The texts of alerts are Chinese. `/api/alerting` and its settings are gone; the schema changed, so the development site was reset. Verified there with a stand-in webhook, a browser and the refusal of a made-up token by the real Telegram, not with a real bot. This completes 20261229-0600-notification-channels.

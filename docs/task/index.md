@@ -58,3 +58,4 @@ Each task is a single line linking to its detail file. All detailed information 
 - [x] [**20261229-0255-alert-notification Notify somebody about alerts**](20261229-0255-alert-notification.md) `P2`
 - [x] [**20261229-0329-alert-settings Set up the Telegram notification on an admin page**](20261229-0329-alert-settings.md) `P2`
 - [x] [**20261229-0600-notification-channels Send events to webhooks, Telegram and browsers**](20261229-0600-notification-channels.md) `P2`
+- [x] [**20261229-0844-guest-watching Let guests watch a room from its link**](20261229-0844-guest-watching.md) `P1`

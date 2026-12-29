@@ -1,40 +1,46 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
+import { getFingerprint } from '@/shared/lib/fingerprint'
 import { follow } from '@/shared/lib/follow'
 import { http } from '@/shared/lib/http'
 import type { ChatEvent, Message } from './event'
 
 const MAX_MESSAGES = 200
 
-/** The last messages of the room, kept up to date. */
-export function useChat(roomId: string) {
+/** The last messages of the room, kept up to date. Guests are counted by their fingerprint. */
+export function useChat(roomId: string, isGuest: boolean) {
   const [messages, setMessages] = useState<Message[]>([])
   const [isConnected, setIsConnected] = useState(false)
 
   useEffect(() => {
     const controller = new AbortController()
-    void follow<ChatEvent>(
-      `/rooms/${roomId}/messages`,
-      (event) => {
-        if (event.type === 'history') {
-          setMessages(event.messages)
-          setIsConnected(true)
-        } else if (event.type === 'delete') {
-          setMessages((shown) => shown.filter(({ id }) => id !== event.id))
-        } else {
-          const { message } = event
-          setMessages((shown) =>
-            [...shown.filter(({ id }) => id !== message.id), message]
-              .sort((a, b) => a.id - b.id)
-              .slice(-MAX_MESSAGES),
-          )
-        }
-      },
-      controller.signal,
-      () => setIsConnected(false),
-    )
+    const onEvent = (event: ChatEvent) => {
+      if (event.type === 'history') {
+        setMessages(event.messages)
+        setIsConnected(true)
+      } else if (event.type === 'delete') {
+        setMessages((shown) => shown.filter(({ id }) => id !== event.id))
+      } else {
+        const { message } = event
+        setMessages((shown) =>
+          [...shown.filter(({ id }) => id !== message.id), message]
+            .sort((a, b) => a.id - b.id)
+            .slice(-MAX_MESSAGES),
+        )
+      }
+    }
+    async function start() {
+      const query = isGuest ? `?visitor=${await getFingerprint()}` : ''
+      await follow(
+        `/rooms/${roomId}/messages${query}`,
+        onEvent,
+        controller.signal,
+        () => setIsConnected(false),
+      )
+    }
+    void start()
     return () => controller.abort()
-  }, [roomId])
+  }, [roomId, isGuest])
 
   return { messages, isConnected }
 }

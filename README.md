@@ -2,7 +2,7 @@
 
 A web live streaming platform with co-hosting. See [requirements](docs/requirements.md) and [architecture](docs/architecture.md).
 
-Streamers go live from OBS or the browser, alone or with up to three guests. Viewers watch, chat and open replays. Everything needs a sign-in as viewer, streamer or admin; admins create the users.
+Streamers go live from OBS or the browser, alone or with up to three guests. Viewers watch, chat and open replays. Whoever has the link of a room can watch it live and read its chat; everything else needs a sign-in as viewer, streamer or admin, and admins create the users.
 
 ## Checks
 

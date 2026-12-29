@@ -23,7 +23,7 @@ These were not confirmed by the product owner. Section 9 lists the ones that nee
 
 | Role | Can do |
 |---|---|
-| Visitor | Sign in; nothing else is visible |
+| Guest | Without an account: watch the live broadcast of a room from its link and read its chat; nothing else is visible |
 | Viewer | Browse and watch rooms, chat and request to join the stage |
 | Streamer | Viewer actions, plus create rooms, go live, manage the stage and own chat |
 | Admin | Grant or revoke the streamer role, stop any broadcast, mute or ban users |
@@ -69,10 +69,10 @@ Priority: **Must** is required for the first release; **Should** may slip withou
 | ROOM-8 | The streamer creates a `READY` broadcast in the UI; it becomes `LIVE` when the audience stream first appears in SRS | Must |
 | ROOM-9 | A `READY` broadcast that receives no stream within 30 min ends automatically | Must |
 | ROOM-10 | The streamer or an admin can end a broadcast even when a media server is unreachable; disconnecting the publisher is retried until it succeeds | Must |
-| ROOM-11 | Signed-in users can browse a list of rooms with live rooms first; every room is open to all of them in the first release | Must |
+| ROOM-11 | Signed-in users can browse a list of rooms with live rooms first; every room is open to all of them in the first release. Guests see no list, only the room whose link they have | Must |
 | ROOM-12 | The mode can be changed only while the room has no active broadcast | Must |
 | ROOM-13 | A room has a description of up to 500 characters, shown to viewers | Must |
-| ROOM-14 | Lists and room pages show how many people are in a room, without its owner | Must |
+| ROOM-14 | Lists and room pages show how many people are in a room, without its owner. Guests count by the fingerprint of their browser, which is not stored | Must |
 
 ### 5.3 Publishing
 
@@ -119,7 +119,7 @@ The RTMP key is reusable because OBS reconnects to the same address.
 
 | ID | Requirement | Priority |
 |---|---|---|
-| CHAT-1 | Signed-in users can read and post at any time, also without a broadcast; the chat of a room goes on and marks where broadcasts went live and ended | Must |
+| CHAT-1 | Everybody in a room can read, and signed-in users can post, at any time, also without a broadcast; the chat of a room goes on and marks where broadcasts went live and ended | Must |
 | CHAT-2 | A client that reconnects receives the messages it missed | Must |
 | CHAT-3 | Posting is rate limited | Must |
 | CHAT-4 | The streamer can delete messages and mute users in own rooms | Must |
@@ -189,7 +189,7 @@ Supported browsers: current Chrome and Edge on desktop, Chrome on Android, Safar
 | 1 | Is the service open to the public? | Yes, confirmed on 2026-12-25; the consequences are still open | Domain filing, licences, real-name checks and content review. Accounts (ACC-1) and chat have no such requirements yet; must be settled before M2 |
 | 2 | Are 500 viewers, 5 co-host rooms and 4 people on stage enough? | Yes | Server and CDN sizing |
 | 3 | How long are recordings kept? | 30 days | Storage cost |
-| 4 | Is playback open to visitors? | No, confirmed on 2026-12-25; signed URLs are given to signed-in users only | Access rules |
+| 4 | Is playback open to guests? | Yes for live broadcasts, confirmed on 2026-12-29; replays need a sign-in | Access rules |
 | 5 | Which licence does the repository use? | MIT | Repository setup |
 | 6 | What does the audience see when the streamer drops while guests remain? | The interrupted state (CO-11) | Broadcast state, player |
 | 7 | Which resolution and bitrate are supported? | 1080p30 at 4 Mbps | CDN bandwidth, composite cost |
