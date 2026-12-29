@@ -41,31 +41,8 @@ for p in api live rtc livekit replay; do nsl route livec:/$p 19851; done
 - Co-hosting is not available here yet: LiveKit needs its own public UDP port.
 - WebRTC uses UDP 443 on the host. RTMP and the SRS management API are not published.
 - Logs: `docker logs -f livec-api-1`, one JSON object per line. Successful reads show only with `LIVEC_LOG=livec_api=debug`. Each has the address of the client and the id of the request. What users and the service did is on the page 操作记录, which shows the same id.
-- After a change of the service: `docker compose -f compose.yml -f compose.monitoring.yml -f compose.dev.yml up -d --build` in `deploy/`; without `--build` it only starts, and `down` stops. None of them deletes data, unless Compose asks whether to recreate a volume and you answer yes or pass `-y`. After a schema change: `reset.sh`.
+- After a change of the service: `docker compose -f compose.yml -f compose.monitoring.yml -f compose.dev.yml up -d --build` in `deploy/`; without `--build` it only starts, and `down` stops. None of them deletes data. After a schema change: `reset.sh`.
 - Images are pinned by digest. Dependabot updates those in the Compose files and the Dockerfile, which the scripts read; the ones in `deploy/check/lib.sh` are updated by hand.
-
-### Remove the label `ai-agent` from an existing site
-
-Volumes made by older Compose files have the label `ai-agent`, so a cleanup by that label deletes them while the site is down. `up -d` replaces the containers and the network, but asks whether to recreate the volumes. Answer no, and never pass `-y`: **`up -d -y` deletes the recordings, the measurements and the data of Grafana.** Without a terminal it keeps them, with their label.
-
-These steps, run once with bash in `deploy/`, keep the data. Nobody may be live: the site is down while everything is copied twice and read again to compare it, which took 4 minutes for 2 GB on a busy host. The disk needs free space for one copy.
-
-```bash
-compose() { docker compose -f compose.yml -f compose.monitoring.yml -f compose.dev.yml "$@"; }
-volumes() {
-  docker run --rm -v livec_recordings:/site/recordings -v livec_prometheus:/site/prometheus -v livec_grafana:/site/grafana \
-    -v livec-copy:/copy "$(bash image.sh caddy)" sh -ec "$1"
-}
-same='list() { cd $1; find . -exec stat -c "%a %u:%g %n" {} + | sort; find . -type f -exec sha256sum {} + | sort; }
-  list /site >/tmp/site; list /copy >/tmp/copy; cmp /tmp/site /tmp/copy'
-compose build api && compose down &&
-  volumes "cp -a /site/. /copy/; $same" &&
-  docker volume rm livec_recordings livec_prometheus livec_grafana &&
-  compose create && volumes "cp -a /copy/. /site/; $same" &&
-  compose up -d && echo done
-```
-
-If it does not print `done`, the data is still in the old volumes or in `livec-copy`. Afterwards check that replays play, then delete the copy: `docker volume rm livec-copy`.
 
 ## Backup
 

@@ -32,7 +32,7 @@ SQL
 [ "$((live))" = 0 ] || { echo "somebody is live; end the broadcast first"; exit 1; }
 
 "${COMPOSE[@]}" build --quiet api >/dev/null
-"${COMPOSE[@]}" down --remove-orphans
+"${COMPOSE[@]}" down --volumes --remove-orphans
 sql <<'SQL'
 set client_min_messages = warning;
 do $$ declare name text; begin
@@ -41,8 +41,6 @@ do $$ declare name text; begin
   end loop;
 end $$;
 SQL
-docker run --rm --label ai-agent=true -v livec_recordings:/recordings "$POSTGRES" \
-  sh -c 'find /recordings -mindepth 1 -delete && chown 10001:10001 /recordings'
 "${COMPOSE[@]}" up -d
 
 SITE=http://livec-front-1:8080
