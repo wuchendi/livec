@@ -1,6 +1,6 @@
 # livec - Task List
 
-> Updated: 2026-12-28
+> Updated: 2026-12-29
 
 ## Usage
 
@@ -54,3 +54,7 @@ Each task is a single line linking to its detail file. All detailed information 
 - [x] [**20261228-1132-reliable-recordings Prepare replays reliably and measure background work**](20261228-1132-reliable-recordings.md) `P2`
 - [x] [**20261228-1132-safe-operations Protect the running site, check co-hosting in CI, and prepare for production**](20261228-1132-safe-operations.md) `P2`
 - [x] [**20261229-0139-directory-layout Adopt the directory layout of bks**](20261229-0139-directory-layout.md) `P2`
+- [x] [**20261229-0245-service-modules Split the service into modules by subject**](20261229-0245-service-modules.md) `P2`
+- [x] [**20261229-0255-alert-notification Notify somebody about alerts**](20261229-0255-alert-notification.md) `P2`
+- [x] [**20261229-0329-alert-settings Set up the Telegram notification on an admin page**](20261229-0329-alert-settings.md) `P2`
+- [x] [**20261229-0600-notification-channels Send events to webhooks, Telegram and browsers**](20261229-0600-notification-channels.md) `P2`

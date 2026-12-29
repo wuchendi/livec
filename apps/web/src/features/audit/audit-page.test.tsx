@@ -54,6 +54,13 @@ test('lists what happened, page by page', async () => {
             detail: { reason: 'wrong_password', user: 'admin' },
           }),
           entry(23, 'new.action'),
+          entry(21, 'notification.update', {
+            detail: { channel: 'telegram', is_active: false },
+          }),
+          entry(22, 'replay.ready', {
+            actor: null,
+            detail: { duration_ms: 60_000, missing_parts: 2 },
+          }),
         ],
         26,
       )
@@ -68,11 +75,13 @@ test('lists what happened, page by page', async () => {
   expect(
     screen.getByText('名称：viewer → 晚间节目，模式：单人直播 → 连麦直播'),
   ).toBeTruthy()
-  expect(screen.getByText('系统')).toBeTruthy()
+  expect(screen.getAllByText('系统')).toHaveLength(2)
   expect(screen.getByText('原因：中断后没有恢复，时长：1:01:01')).toBeTruthy()
   expect(screen.getByText('未登录')).toBeTruthy()
   expect(screen.getByText('原因：密码错误，用户：admin')).toBeTruthy()
   expect(screen.getByText('new.action')).toBeTruthy()
+  expect(screen.getByText('通道：Telegram，已停用')).toBeTruthy()
+  expect(screen.getByText('时长：1:00，缺少片段：2 个')).toBeTruthy()
   await userEvent.click(screen.getByRole('button', { name: '下一页' }))
   await screen.findByRole('cell', { name: '登录' })
   expect(requests).toContain('GET /api/audit?page=2')

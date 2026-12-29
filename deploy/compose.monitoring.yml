@@ -1,4 +1,4 @@
-# Adds Prometheus, which collects measurements, and Grafana, which shows them. Only Grafana may be reachable from outside.
+# Adds Prometheus, which collects measurements, Alertmanager, which sends its alerts, and Grafana, which shows both. Only Grafana may be reachable from outside.
 x-hardened: &hardened
   read_only: true
   cap_drop: [ALL]
@@ -33,6 +33,26 @@ services:
     mem_limit: 512m
     cpus: 1
 
+  alertmanager:
+    <<: *hardened
+    image: prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36
+    # A single instance needs no port for a cluster
+    command: ["--config.file=/alerting/alertmanager.json", "--storage.path=/alertmanager", "--cluster.listen-address="]
+    # Like the service, which writes the configuration
+    user: "10001:10001"
+    volumes:
+      - alerting:/alerting:ro
+    tmpfs: ["/alertmanager:uid=10001,gid=10001,mode=700,size=16m"]
+    healthcheck:
+      <<: *health
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:9093/-/healthy"]
+    mem_limit: 128m
+    cpus: 1
+    depends_on:
+      # Which has written the configuration by then
+      api:
+        condition: service_healthy
+
   # Sign in as admin
   grafana:
     <<: *hardened
@@ -60,5 +80,6 @@ services:
         condition: service_healthy
 
 volumes:
+  alerting:
   prometheus:
   grafana:

@@ -1,6 +1,8 @@
 import type { Role } from '@/features/auth/me'
 import { ROLE_LABELS } from '@/features/auth/me'
 import { pauseText } from '@/features/chat/pause'
+import type { ChannelKind } from '@/features/notifications/api'
+import { KIND_LABELS } from '@/features/notifications/api'
 import type { Mode } from '@/features/rooms/api'
 import { MODE_LABELS } from '@/features/rooms/api'
 import { formatDuration } from '@/shared/lib/format'
@@ -33,6 +35,11 @@ export interface Entry {
     is_password_reset?: boolean
     reason?: string
     duration_ms?: number | null
+    /** Recorded files that a replay lacks. */
+    missing_parts?: number
+    channel?: ChannelKind
+    /** Whether a channel sends something. */
+    is_active?: boolean
     source?: string
   } | null
 }
@@ -47,6 +54,7 @@ export const KINDS = {
   chat: '聊天',
   replay: '回放',
   user: '用户',
+  notification: '通知',
 }
 export type Kind = keyof typeof KINDS
 
@@ -83,6 +91,9 @@ const ACTIONS: Record<string, string> = {
   'user.delete': '删除用户',
   'user.change_password': '修改自己的密码',
   'user.refuse_password': '修改密码被拒',
+  'notification.create': '新建通知',
+  'notification.update': '修改通知',
+  'notification.delete': '删除通知',
 }
 
 const REASONS: Record<string, string> = {
@@ -141,6 +152,9 @@ export function detailText({ detail }: Entry): string {
     detail.mode && `模式：${MODE_LABELS[detail.mode]}`,
     detail.source && `来源：${SOURCES[detail.source] ?? detail.source}`,
     detail.duration_ms && `时长：${formatDuration(detail.duration_ms)}`,
+    detail.missing_parts && `缺少片段：${detail.missing_parts} 个`,
+    detail.channel && `通道：${KIND_LABELS[detail.channel]}`,
+    detail.is_active === false && '已停用',
     ...changes,
   ]
   return parts.filter(Boolean).join('，') || '—'

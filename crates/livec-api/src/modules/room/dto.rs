@@ -1,0 +1,83 @@
+//! Requests and answers about rooms.
+
+use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use super::{Mode, Room};
+use crate::modules::{
+    account::User,
+    broadcast::{EndReason, Status},
+};
+
+#[derive(Serialize)]
+pub struct RoomSummary {
+    id: Uuid,
+    name: String,
+    mode: Mode,
+    description: String,
+    /// How long people wait between two messages.
+    chat_pause_seconds: i32,
+    /// People in the room, without the owner.
+    online: usize,
+    status: Option<Status>,
+    end_reason: Option<EndReason>,
+    live_ms: Option<i64>,
+    can_manage: bool,
+    /// Username, for those who manage the room.
+    owner: Option<String>,
+}
+
+impl RoomSummary {
+    pub fn new(room: Room, user: &User, online: &HashMap<Uuid, usize>) -> Self {
+        let can_manage = user.can_manage(room.owner_id);
+        Self {
+            id: room.id,
+            name: room.name,
+            mode: room.mode,
+            description: room.description,
+            chat_pause_seconds: room.chat_pause_seconds,
+            online: online.get(&room.id).copied().unwrap_or_default(),
+            status: room.status,
+            end_reason: room.end_reason,
+            live_ms: room.live_ms,
+            can_manage,
+            owner: room.owner.filter(|_| can_manage),
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Scope {
+    /// What the start page shows.
+    #[default]
+    Watch,
+    /// The rooms of the user.
+    Own,
+    /// Every room, for admins.
+    All,
+}
+
+#[derive(Deserialize)]
+pub struct Listing {
+    #[serde(default)]
+    pub scope: Scope,
+}
+
+#[derive(Deserialize)]
+pub struct NewRoom {
+    pub name: String,
+    pub mode: Mode,
+    #[serde(default)]
+    pub description: String,
+}
+
+#[derive(Deserialize)]
+pub struct RoomChange {
+    pub name: Option<String>,
+    pub mode: Option<Mode>,
+    pub description: Option<String>,
+    pub chat_pause_seconds: Option<i32>,
+}

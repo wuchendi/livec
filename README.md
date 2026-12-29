@@ -9,7 +9,7 @@ Streamers go live from OBS or the browser, alone or with up to three guests. Vie
 ```bash
 bun install && bun run lint && bun run typecheck && bun run test && bun run build
 bash deploy/check/rust.sh          # format, lint and test the service
-bash deploy/check/alerts.sh        # configuration of Prometheus and its alert rules
+bash deploy/check/alerts.sh        # configuration of Prometheus and Alertmanager, and the alert rules
 bash deploy/check/m2.sh            # core flow against a real SRS
 bash deploy/check/m3-cohost.sh     # co-host show in a browser
 bash deploy/check/m4-recording.sh  # recording and replay
@@ -35,7 +35,7 @@ bun run dev                           # web app; keep running, in tmux
 ```
 
 - Web app: `nsl get livec`. Last build of it, with the security headers: `nsl get livec-test`.
-- Measurements: `nsl get livec-metrics`, user `admin` with `LIVEC_GRAFANA_PASSWORD` from `deploy/.env`. They come from `compose.monitoring.yml`, which keeps them for 30 days. Alerts show in Grafana under Alerting > Alert rules; nobody is notified.
+- Measurements: `nsl get livec-metrics`, user `admin` with `LIVEC_GRAFANA_PASSWORD` from `deploy/.env`. They come from `compose.monitoring.yml`, which keeps them for 30 days. Alerts show in Grafana under Alerting > Alert rules, and go to the channels that an admin adds on the page 通知.
 - Users: `admin`, `streamer` and `viewer`. Their passwords are `LIVEC_ADMIN_PASSWORD` and `LIVEC_SEED_PASSWORD` in `deploy/.env`.
 - OBS 30 or later: service WHIP, with the address the page shows. Turn B-frames off.
 - Co-hosting is not available here yet: LiveKit needs its own public UDP port.
@@ -46,7 +46,7 @@ bun run dev                           # web app; keep running, in tmux
 
 ## Backup
 
-A backup is a dump of the database and a copy of the recordings. The database refers to the files, so keep and restore both together. Measurements, Grafana settings and `deploy/.env` are not included.
+A backup is a dump of the database and a copy of the recordings. The database refers to the files, so keep and restore both together. The dump holds the secrets of the notification channels. Measurements, the settings of Grafana, and `deploy/.env` are not included.
 
 Run everything in one Bash shell in `deploy/`, starting with this. It takes the password out of the address, so that no process shows it, and makes new files readable only by you:
 

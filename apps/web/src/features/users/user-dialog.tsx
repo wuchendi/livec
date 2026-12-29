@@ -10,7 +10,7 @@ import type { User } from './api'
 const ROLE_HINTS: Record<Role, string> = {
   viewer: '可以看直播和回放，申请上台',
   streamer: '还可以新建房间，管理自己的房间',
-  admin: '可以管理所有房间和用户，查看操作记录',
+  admin: '可以管理所有房间和用户，查看操作记录，设置通知',
 }
 
 interface Props {

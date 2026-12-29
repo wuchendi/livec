@@ -124,6 +124,35 @@ CREATE TABLE audit_log (
 );
 CREATE INDEX audit_log_created ON audit_log (created_at);
 
+-- Where events are sent
+CREATE TABLE notification_channels (
+    id uuid PRIMARY KEY,
+    kind text NOT NULL CHECK (kind IN ('webhook', 'telegram', 'browser')),
+    -- Address of a webhook, or id of a Telegram chat; empty for browsers
+    target text NOT NULL,
+    -- Key of a webhook, or token of a Telegram bot; not encrypted
+    secret text,
+    -- List of names, such as broadcast.live
+    events jsonb NOT NULL,
+    is_active boolean NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- What was sent. The receiver is a copy, so that entries outlive the channel.
+CREATE TABLE notification_deliveries (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    kind text NOT NULL,
+    target text NOT NULL,
+    event text NOT NULL,
+    text text NOT NULL,
+    duration_ms integer NOT NULL,
+    status_code integer,
+    -- Code of the reason; missing when the event arrived
+    error text
+);
+CREATE INDEX notification_deliveries_created ON notification_deliveries (created_at);
+
 -- Hosted PostgreSQL may expose tables through a data API; without policies only the owner has access
 ALTER TABLE users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sessions ENABLE ROW LEVEL SECURITY;
@@ -135,3 +164,5 @@ ALTER TABLE recordings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE messages ENABLE ROW LEVEL SECURITY;
 ALTER TABLE mutes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE audit_log ENABLE ROW LEVEL SECURITY;
+ALTER TABLE notification_channels ENABLE ROW LEVEL SECURITY;
+ALTER TABLE notification_deliveries ENABLE ROW LEVEL SECURITY;

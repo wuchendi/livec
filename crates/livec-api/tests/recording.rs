@@ -9,11 +9,15 @@ use std::{
 };
 
 use livec_api::{
-    accounts::{Role, User},
-    credential::unix_now,
+    kit::credential::unix_now,
     metrics::Metrics,
-    recorder::Recorder,
-    store::{Changed, Mode, PublishCredential, Store},
+    modules::{
+        account::{Role, User},
+        broadcast::PublishCredential,
+        recording::Recorder,
+        room::{Changed, Mode},
+    },
+    store::Store,
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;

@@ -13,9 +13,10 @@ import {
 interface FieldProps extends ComponentProps<typeof Input> {
   id: string
   label: string
+  hint?: string | undefined
 }
 
-export const Field = ({ label, ...input }: FieldProps) => (
+export const Field = ({ label, hint, ...input }: FieldProps) => (
   <div className="space-y-2">
     <Label htmlFor={input.id}>{label}</Label>
     {input.type === 'password' ? (
@@ -23,6 +24,7 @@ export const Field = ({ label, ...input }: FieldProps) => (
     ) : (
       <Input {...input} />
     )}
+    {hint && <p className="text-sm text-muted-foreground">{hint}</p>}
   </div>
 )
 

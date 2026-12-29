@@ -1,8 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
+import { follow } from '@/shared/lib/follow'
 import { http } from '@/shared/lib/http'
-import type { Message } from './follow'
-import { followChat } from './follow'
+import type { ChatEvent, Message } from './event'
 
 const MAX_MESSAGES = 200
 
@@ -13,8 +13,8 @@ export function useChat(roomId: string) {
 
   useEffect(() => {
     const controller = new AbortController()
-    void followChat(
-      roomId,
+    void follow<ChatEvent>(
+      `/rooms/${roomId}/messages`,
       (event) => {
         if (event.type === 'history') {
           setMessages(event.messages)
@@ -30,8 +30,8 @@ export function useChat(roomId: string) {
           )
         }
       },
-      () => setIsConnected(false),
       controller.signal,
+      () => setIsConnected(false),
     )
     return () => controller.abort()
   }, [roomId])

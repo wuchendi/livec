@@ -45,8 +45,13 @@ services:
       LIVEC_HOOK_SECRET: ${LIVEC_HOOK_SECRET:?}
       LIVEC_PLAYBACK_SECRET: ${LIVEC_PLAYBACK_SECRET:?}
       LIVEC_RECORDINGS_DIR: /recordings
+      LIVEC_ALERTING_DIR: /alerting
+      LIVEC_ALERTMANAGER_URL: http://alertmanager:9093
+      LIVEC_INTERNAL_URL: http://api:8081
     volumes:
       - recordings:/recordings
+      # Configuration for Alertmanager in compose.monitoring.yml
+      - alerting:/alerting
     healthcheck:
       <<: *health
       test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /livez HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ' 200 ' <&3"]
@@ -101,4 +106,5 @@ services:
     depends_on: *after-api
 
 volumes:
+  alerting:
   recordings:

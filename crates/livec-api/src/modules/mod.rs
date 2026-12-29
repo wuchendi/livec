@@ -1,0 +1,12 @@
+//! One directory for each subject: routes and handlers in `mod.rs`, database access in `repo.rs`.
+
+pub mod account;
+pub mod audit;
+pub mod broadcast;
+pub mod chat;
+pub mod hook;
+pub mod notification;
+pub mod playback;
+pub mod recording;
+pub mod room;
+pub mod stage;

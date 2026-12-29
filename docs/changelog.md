@@ -1,5 +1,21 @@
 # Changelog
 
+## 2026-12-29 06:39 [progress]
+
+The page 通知 replaces 告警通知: admins add webhooks, Telegram chats and browsers, choose the events of each, switch it on and off, and test it. A list shows every message of the last 30 days with its receiver and result. It is built from the same table, dialog and side sheet as the other pages. Besides alerts there are events for broadcasts and replays. Alertmanager gives alerts to the service and sends only the one that the service is down itself, with a configuration that the service writes. The texts of alerts are Chinese. `/api/alerting` and its settings are gone; the schema changed, so the development site was reset. Verified there with a stand-in webhook, a browser and the refusal of a made-up token by the real Telegram, not with a real bot. This completes 20261229-0600-notification-channels.
+
+## 2026-12-29 03:41 [progress]
+
+Admins set the Telegram bot and chat for alerts on the page 告警通知, send a test message, and turn the notification off. The service writes the settings to a volume that Alertmanager reads, so alerts arrive while the service is down. `compose.alerting.yml` and its settings in `deploy/.env` are gone; Alertmanager is part of `compose.monitoring.yml`. NFR-8 has an exception for the stored token. Verified up to the refusal of a made-up token by the real Telegram, not with a real bot. This completes 20261229-0329-alert-settings.
+
+## 2026-12-29 03:18 [progress]
+
+Alertmanager sends the alerts of Prometheus to a Telegram chat: one message for all alerts of a rule when they start and when they end, and once a day while they go on. It is optional: `compose.alerting.yml` adds it and needs `LIVEC_TELEGRAM_BOT_TOKEN` and `LIVEC_TELEGRAM_CHAT_ID`. Verified with a stand-in for Telegram, not with a real bot; the development site runs without it. This completes 20261229-0255-alert-notification.
+
+## 2026-12-29 02:55 [progress]
+
+The service is split into modules by subject, each with its routes, rules and database access. Addresses, answers and database statements did not change; the module path in log lines did. The audit page shows how many recorded files a replay lacks. Verified with the Rust and web tests and all three Compose checks. This completes 20261229-0245-service-modules.
+
 ## 2026-12-29 01:47 [progress]
 
 The repository has the directory layout of bks: `crates/livec-api`, `migrations`, `apps/web` in a Bun workspace, the page frame in `shared/components/shell`, the `Dockerfile` in the root, and `AGENTS.md`. The package files name version, license, repository and the version of Bun. Behaviour did not change. This completes 20261229-0139-directory-layout.

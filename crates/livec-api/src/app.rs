@@ -1,0 +1,101 @@
+//! What all requests share.
+
+use std::{net::IpAddr, sync::Arc, time::Duration};
+
+use axum::extract::State;
+use livekit_api::access_token::TokenVerifier;
+use tokio::sync::Notify;
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
+use uuid::Uuid;
+
+use crate::{
+    kit::{
+        credential::{PlaybackSigner, hash},
+        limits::{ConnectionLimiter, Pace, RateLimiter},
+    },
+    metrics::Metrics,
+    modules::{
+        account::User,
+        audit::Subject,
+        chat::Presence,
+        notification::{Alertmanager, Sender},
+    },
+    servers::livekit::LiveKit,
+    store::Store,
+};
+
+const SIGN_IN_WINDOW: Duration = Duration::from_secs(300);
+
+pub struct Config {
+    pub playback_secret: String,
+    pub hook_secret: String,
+    /// Address of the stage server for browsers.
+    pub stage_url: String,
+    pub stage_verifier: TokenVerifier,
+    pub alertmanager: Alertmanager,
+    /// Address of the interface for Telegram bots.
+    pub telegram_url: String,
+}
+
+pub struct App {
+    pub store: Store,
+    pub signer: PlaybackSigner,
+    pub wake: Arc<Notify>,
+    /// Ends the open chats, which would otherwise keep the service from stopping.
+    pub stop: CancellationToken,
+    /// Requests that change something, which may outlive their connection.
+    pub changes: TaskTracker,
+    pub alertmanager: Alertmanager,
+    pub(crate) sender: Sender,
+    pub(crate) metrics: Metrics,
+    pub(crate) presence: Presence,
+    pub(crate) stage: LiveKit,
+    pub(crate) stage_url: String,
+    pub(crate) stage_verifier: TokenVerifier,
+    pub(crate) hook_secret_hash: Vec<u8>,
+    /// Chat connections by user.
+    pub(crate) chat_limit: ConnectionLimiter<Uuid>,
+    /// Messages by user.
+    pub(crate) message_limit: RateLimiter<Uuid>,
+    /// Messages by room and user, in rooms with a pause.
+    pub(crate) message_pace: Pace<(Uuid, Uuid)>,
+    /// Requests for a seat by user.
+    pub(crate) seat_limit: RateLimiter<Uuid>,
+    /// Wrong passwords by network. Not by username, because then anybody could lock out an admin.
+    pub(crate) sign_in_limit: RateLimiter<Option<IpAddr>>,
+    /// Audit entries about networks that reached the limit.
+    pub(crate) sign_in_notice: RateLimiter<Option<IpAddr>>,
+}
+
+impl App {
+    pub fn new(store: Store, stage: LiveKit, config: Config) -> Self {
+        Self {
+            metrics: Metrics::new(store.refresh_seconds.clone(), store.background.clone()),
+            store,
+            stage,
+            signer: PlaybackSigner::new(&config.playback_secret),
+            wake: Arc::new(Notify::new()),
+            stop: CancellationToken::new(),
+            changes: TaskTracker::new(),
+            presence: Presence::default(),
+            stage_url: config.stage_url,
+            stage_verifier: config.stage_verifier,
+            alertmanager: config.alertmanager,
+            sender: Sender::new(config.telegram_url),
+            hook_secret_hash: hash(&config.hook_secret),
+            chat_limit: ConnectionLimiter::new(5),
+            message_limit: RateLimiter::new(5, Duration::from_secs(10)),
+            message_pace: Pace::default(),
+            seat_limit: RateLimiter::new(5, Duration::from_secs(60)),
+            sign_in_limit: RateLimiter::new(20, SIGN_IN_WINDOW),
+            sign_in_notice: RateLimiter::new(1, SIGN_IN_WINDOW),
+        }
+    }
+
+    /// Records what a user did.
+    pub(crate) async fn audit(&self, user: &User, action: &str, subject: Subject) {
+        self.store.audit(Some(user), action, subject).await;
+    }
+}
+
+pub(crate) type AppState = State<Arc<App>>;

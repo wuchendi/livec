@@ -51,14 +51,14 @@ tests:
         alertname: ServiceDown
         exp_alerts:
           - exp_labels: { severity: critical, job: srs }
-            exp_annotations: { summary: srs is down }
+            exp_annotations: { summary: srs 服务没有响应 }
       - eval_time: 8m
         alertname: ServiceDown
         exp_alerts:
           - exp_labels: { severity: critical, job: api }
-            exp_annotations: { summary: api is down }
+            exp_annotations: { summary: api 服务没有响应 }
           - exp_labels: { severity: critical, job: srs }
-            exp_annotations: { summary: srs is down }
+            exp_annotations: { summary: srs 服务没有响应 }
 
   - name: livekit was up and goes down, egress was never up
     interval: 15s
@@ -71,7 +71,7 @@ tests:
         alertname: CoHostServiceDown
         exp_alerts:
           - exp_labels: { severity: warning, job: livekit }
-            exp_annotations: { summary: livekit is down but was up within the last day }
+            exp_annotations: { summary: 连麦服务 livekit 没有响应 }
 
   - name: timestamps stop growing
     interval: 15s
@@ -85,13 +85,13 @@ tests:
         alertname: ReconcileStopped
         exp_alerts:
           - exp_labels: { severity: critical, job: api }
-            exp_annotations: { summary: The api completed its last reconcile round 3m 0s ago }
+            exp_annotations: { summary: 直播状态已有 3m 0s 没有更新 }
       - { eval_time: 34m, alertname: RecorderStopped, exp_alerts: [] }
       - eval_time: 45m
         alertname: RecorderStopped
         exp_alerts:
           - exp_labels: { severity: warning, job: api }
-            exp_annotations: { summary: The api completed its last recorder round 40m 0s ago }
+            exp_annotations: { summary: 录像处理已有 40m 0s 没有完成一轮 }
 
   - name: timestamps disappear
     interval: 15s
@@ -104,12 +104,12 @@ tests:
         alertname: ReconcileStopped
         exp_alerts:
           - exp_labels: { severity: critical, job: api }
-            exp_annotations: { summary: The api completed its last reconcile round 40m 0s ago }
+            exp_annotations: { summary: 直播状态已有 40m 0s 没有更新 }
       - eval_time: 45m
         alertname: RecorderStopped
         exp_alerts:
           - exp_labels: { severity: warning, job: api }
-            exp_annotations: { summary: The api completed its last recorder round 40m 0s ago }
+            exp_annotations: { summary: 录像处理已有 40m 0s 没有完成一轮 }
 
   - name: a replay fails once
     interval: 15s
@@ -121,7 +121,7 @@ tests:
         alertname: ReplayFailures
         exp_alerts:
           - exp_labels: { severity: warning, job: api }
-            exp_annotations: { summary: 'Failed attempts to convert recordings within the last hour: about 1' }
+            exp_annotations: { summary: '最近一小时回放转换失败约 1 次' }
       - { eval_time: 130m, alertname: ReplayFailures, exp_alerts: [] }
 
   - name: a replay waits while the api restarts
@@ -134,7 +134,7 @@ tests:
         alertname: ReplaysWaiting
         exp_alerts:
           - exp_labels: { severity: warning, job: api }
-            exp_annotations: { summary: 'For over 2 hours there have been broadcasts without a replay, currently 2' }
+            exp_annotations: { summary: '有直播超过 2 小时还没有生成回放，现在有 2 场' }
 
   - name: replays wait with a break
     interval: 15s
@@ -153,4 +153,4 @@ tests:
         alertname: LittleFreeSpace
         exp_alerts:
           - exp_labels: { severity: critical, job: api }
-            exp_annotations: { summary: The volume for recordings has only 19GB left }
+            exp_annotations: { summary: 录像空间只剩 19GB }

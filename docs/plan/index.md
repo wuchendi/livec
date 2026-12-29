@@ -1,6 +1,6 @@
 # livec - Plan Index
 
-> Updated: 2026-12-28
+> Updated: 2026-12-29
 
 ## Usage
 
@@ -47,3 +47,6 @@ Each plan is a single line linking to its detail file. All detailed information 
 - [x] [**20261228-0322-audit-and-operations Record more in the audit log, limit sign-in by address, and build for production**](20261228-0322-audit-and-operations.md) `2026-12-28`
 - [x] [**20261228-1020-viewer-experience-and-metrics Improve watching and chatting, stop cleanly, and measure the service**](20261228-1020-viewer-experience-and-metrics.md) `2026-12-28`
 - [x] [**20261228-1132-repository-audit Apply the repository audit**](20261228-1132-repository-audit.md) `2026-12-28`
+- [x] [**20261229-0245-service-modules Split the service into modules by subject**](20261229-0245-service-modules.md) `2026-12-29`
+- [x] [**20261229-0329-alert-settings Set up the Telegram notification on an admin page**](20261229-0329-alert-settings.md) `2026-12-29`
+- [x] [**20261229-0600-notification-channels Send events to webhooks, Telegram and browsers**](20261229-0600-notification-channels.md) `2026-12-29`

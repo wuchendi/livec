@@ -1,15 +1,12 @@
 //! Rooms, broadcasts and media credentials for livec.
 
-pub mod accounts;
-pub mod chat;
-pub mod client;
-pub mod credential;
+pub mod app;
+mod auth;
+mod error;
 pub mod http;
-pub mod limits;
-pub mod media;
+pub mod kit;
 pub mod metrics;
-pub mod presence;
+pub mod modules;
 pub mod reconciler;
-pub mod recorder;
-pub mod stage;
+pub mod servers;
 pub mod store;

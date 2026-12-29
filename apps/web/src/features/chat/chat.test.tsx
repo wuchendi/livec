@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { Room } from '@/features/rooms/api'
 import { ME, open, ROOM, read, serve } from '@/test/app'
-import type { ChatEvent } from './follow'
+import type { ChatEvent } from './event'
 
 const user = userEvent.setup()
 const HI = {

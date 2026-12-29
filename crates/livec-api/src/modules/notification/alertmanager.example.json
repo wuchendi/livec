@@ -1,0 +1,73 @@
+{
+  "receivers": [
+    {
+      "name": "service",
+      "webhook_configs": [
+        {
+          "url": "http://api:8081/hooks/alerts?secret=hook"
+        }
+      ]
+    },
+    {
+      "name": "direct",
+      "telegram_configs": [
+        {
+          "bot_token": "1:token",
+          "chat_id": -42,
+          "message": "{{ if eq .Status \"firing\" }}🔴 告警{{ else }}🟢 告警恢复{{ end }}\n{{ range .Alerts }}{{ .Annotations.summary }}{{ end }}",
+          "parse_mode": "",
+          "send_resolved": true
+        }
+      ],
+      "webhook_configs": [
+        {
+          "http_config": {
+            "authorization": {
+              "credentials": "key"
+            },
+            "follow_redirects": false
+          },
+          "payload": {
+            "at_ms": "{{ if eq .Status \"firing\" }}{{ (index .Alerts 0).StartsAt.UnixMilli }}{{ else }}{{ (index .Alerts 0).EndsAt.UnixMilli }}{{ end }}",
+            "event": "{{ if eq .Status \"firing\" }}alert.firing{{ else }}alert.resolved{{ end }}",
+            "room": null,
+            "text": "{{ range .Alerts }}{{ .Annotations.summary }}{{ end }}",
+            "title": "{{ if eq .Status \"firing\" }}🔴 告警{{ else }}🟢 告警恢复{{ end }}"
+          },
+          "send_resolved": true,
+          "url": "https://example.com/hook"
+        },
+        {
+          "http_config": {
+            "follow_redirects": false
+          },
+          "payload": {
+            "at_ms": "{{ if eq .Status \"firing\" }}{{ (index .Alerts 0).StartsAt.UnixMilli }}{{ else }}{{ (index .Alerts 0).EndsAt.UnixMilli }}{{ end }}",
+            "event": "{{ if eq .Status \"firing\" }}alert.firing{{ else }}alert.resolved{{ end }}",
+            "room": null,
+            "text": "{{ range .Alerts }}{{ .Annotations.summary }}{{ end }}",
+            "title": "{{ if eq .Status \"firing\" }}🔴 告警{{ else }}🟢 告警恢复{{ end }}"
+          },
+          "send_resolved": false,
+          "url": "http://10.0.0.1/"
+        }
+      ]
+    }
+  ],
+  "route": {
+    "group_by": [
+      "alertname"
+    ],
+    "receiver": "service",
+    "repeat_interval": "1d",
+    "routes": [
+      {
+        "matchers": [
+          "alertname=\"ServiceDown\"",
+          "job=\"api\""
+        ],
+        "receiver": "direct"
+      }
+    ]
+  }
+}

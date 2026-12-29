@@ -146,6 +146,7 @@ The RTMP key is reusable because OBS reconnects to the same address.
 | ADM-1 | Stop any live broadcast | Must |
 | ADM-2 | Mute or ban a user; a ban also ends the user's broadcast and stage access | Must |
 | ADM-3 | Keep an audit log for 180 days: who did what, from where, and what changed; also sign-ins and what the service did by itself | Must |
+| ADM-4 | Send chosen events to webhooks, Telegram chats and the browsers of admins: alerts, the course of broadcasts, and finished or failed replays. Test each channel, and list the messages of the last 30 days | Should |
 
 ## 6. Non-functional requirements
 
@@ -158,7 +159,7 @@ The RTMP key is reusable because OBS reconnects to the same address.
 | NFR-5 | A two-hour broadcast without unplanned interruption, in each mode | Soak test |
 | NFR-6 | Media traffic never passes through the Rust service | Architecture review |
 | NFR-7 | Management APIs, callbacks, the database and Redis are not publicly reachable | Port scan |
-| NFR-8 | Secrets come from the environment and never appear in logs or the repository | Review and secret scan |
+| NFR-8 | Secrets come from the environment, except those of the channels of ADM-4, and never appear in logs or the repository | Review and secret scan |
 | NFR-9 | Structured logs, plus metrics for stream state, stalls, first frame time and composite load | Dashboard review |
 
 Supported browsers: current Chrome and Edge on desktop, Chrome on Android, Safari on macOS and iPhone. Browser publishing requires HTTPS.

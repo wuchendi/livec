@@ -21,7 +21,7 @@ import {
   useMutesQuery,
   useSendMutation,
 } from './api'
-import type { Message } from './follow'
+import type { Message } from './event'
 import { PAUSES, pauseText } from './pause'
 
 const MARKS = { live: '直播开始', ended: '直播结束' }

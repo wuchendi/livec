@@ -30,6 +30,14 @@ const MESSAGES: Record<string, string> = {
   password_length: '密码需要 10 到 100 个字符',
   password_common: '这个密码太常见，容易被猜到，请换一个',
   wrong_password: '当前密码不正确',
+  no_events: '请至少选择一个事件',
+  invalid_url: 'URL 不对，或指向不允许的地址',
+  key_required: '改了 URL，需要重新填写 API Key',
+  invalid_key: 'API Key 只能包含英文字母、数字和符号，不能有空格',
+  invalid_token: 'Bot Token 的格式不对，请从 @BotFather 完整复制',
+  invalid_chat: 'Chat ID 不对，它是一个数字，群组的 ID 以负号开头',
+  too_many_channels: '最多添加 20 个通知通道',
+  channel_not_found: '这个通知通道已经删除了',
 }
 
 const DEVICE_ERRORS: Record<string, string> = {

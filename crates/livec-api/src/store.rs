@@ -4,12 +4,6 @@
 //! Rooms, their replays and sessions are read by every client every few seconds, so they are answered from memory. This is
 //! correct only while a single process changes the database.
 
-mod audit;
-mod broadcasts;
-mod recordings;
-mod rooms;
-mod stage;
-
 use std::{
     collections::{HashMap, HashSet},
     sync::{
@@ -21,20 +15,15 @@ use std::{
 
 use prometheus_client::metrics::histogram::Histogram;
 use sqlx::{PgPool, Postgres, Transaction};
-use tokio::sync::OnceCell;
+use tokio::sync::{OnceCell, broadcast};
 use uuid::Uuid;
 
-use crate::{accounts::User, chat::Chat, metrics::Background};
+use crate::{
+    metrics::Background,
+    modules::{account::User, broadcast::Ended, chat::Chat, notification::Notice, recording::Recording, room::Room},
+};
 
-pub use audit::{AUDIT_PAGE, AuditEntry, Subject};
-pub(crate) use audit::{record, record_by};
-pub(crate) use broadcasts::end_broadcasts;
-pub use broadcasts::{ActiveBroadcast, EndReason, Ended, PublishCredential, Status};
-pub use recordings::{ExpiredRecording, Recording, UnrecordedBroadcast};
-pub use rooms::{Changed, Mode, Room, RoomEdit};
-pub use stage::{Accepted, Member};
-
-type Result<T> = std::result::Result<T, sqlx::Error>;
+pub(crate) type Result<T> = std::result::Result<T, sqlx::Error>;
 
 /// How long a session is trusted without asking the database. Changes of a user end the trust at once.
 const SESSION_TRUST: Duration = Duration::from_secs(300);
@@ -60,6 +49,16 @@ struct Memory {
     replays: Mutex<HashMap<Uuid, Arc<OnceCell<Vec<Recording>>>>>,
     sessions: Mutex<Sessions>,
     chat: Chat,
+    notices: Notices,
+}
+
+/// Events for the notification channels.
+struct Notices(broadcast::Sender<Notice>);
+
+impl Default for Notices {
+    fn default() -> Self {
+        Self(broadcast::Sender::new(1024))
+    }
 }
 
 #[derive(Default)]
@@ -109,11 +108,21 @@ impl Store {
         &self.memory.chat
     }
 
-    fn memory(&self) -> Arc<Vec<Room>> {
+    pub(crate) fn send_notice(&self, notice: Notice) {
+        // Fails only when nobody delivers, as in tests
+        let _ = self.memory.notices.0.send(notice);
+    }
+
+    /// Gives the events from now on.
+    pub fn notices(&self) -> broadcast::Receiver<Notice> {
+        self.memory.notices.0.subscribe()
+    }
+
+    pub(crate) fn memory(&self) -> Arc<Vec<Room>> {
         self.memory.rooms.read().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    fn replays(&self) -> MutexGuard<'_, HashMap<Uuid, Arc<OnceCell<Vec<Recording>>>>> {
+    pub(crate) fn replays(&self) -> MutexGuard<'_, HashMap<Uuid, Arc<OnceCell<Vec<Recording>>>>> {
         self.memory.replays.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -175,7 +184,11 @@ mod tests {
     };
 
     use super::*;
-    use crate::accounts::Role;
+    use crate::modules::{
+        account::Role,
+        broadcast::PublishCredential,
+        room::{Changed, Mode},
+    };
 
     async fn store_with_room(pool: PgPool) -> (Store, Uuid) {
         let store = Store::open(pool).await.unwrap();

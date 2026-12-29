@@ -1,17 +1,7 @@
-//! Public API and the internal endpoints for the media servers.
-
-mod accounts;
-mod auth;
-mod broadcasts;
-mod chat;
-mod error;
-mod internal;
-mod playback;
-mod rooms;
-mod stage;
+//! The public API and the internal endpoints, and what happens around every request.
 
 use std::{
-    net::IpAddr,
+    collections::HashMap,
     panic::AssertUnwindSafe,
     sync::Arc,
     time::{Duration, Instant},
@@ -21,137 +11,69 @@ use axum::{
     Router,
     body::{Body, Bytes},
     extract::{DefaultBodyLimit, FromRequest, Request, State},
-    http::Method,
+    http::{Method, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{delete, get, patch, post, put},
+    routing::get,
 };
 use futures_util::FutureExt;
-use livekit_api::access_token::TokenVerifier;
-use tokio::{
-    sync::{Notify, oneshot},
-    time::timeout,
-};
-use tokio_util::{sync::CancellationToken, task::TaskTracker};
+use tokio::{sync::oneshot, time::timeout};
+use tokio_util::task::TaskTracker;
 use tracing::{Instrument, Span};
-use uuid::Uuid;
 
 use crate::{
-    accounts::User,
-    client::Client,
-    credential::{PlaybackSigner, hash},
-    limits::{ConnectionLimiter, Pace, RateLimiter},
-    metrics::Metrics,
-    presence::Presence,
-    stage::LiveKit,
-    store::{Store, Subject},
+    app::{App, AppState},
+    auth,
+    error::ApiError,
+    kit::client::Client,
+    modules::{
+        account, audit, broadcast, chat, hook, notification, playback, recording,
+        room::{self, Room},
+        stage,
+    },
 };
-use error::ApiError;
-pub use internal::internal_router;
 
 const REQUEST_SECONDS: u64 = 10;
 const MAX_BODY: usize = 64 * 1024;
-const SIGN_IN_WINDOW: Duration = Duration::from_secs(300);
-
-pub struct Config {
-    pub playback_secret: String,
-    pub hook_secret: String,
-    /// Address of the stage server for browsers.
-    pub stage_url: String,
-    pub stage_verifier: TokenVerifier,
-}
-
-pub struct App {
-    pub store: Store,
-    pub signer: PlaybackSigner,
-    pub wake: Arc<Notify>,
-    /// Ends the open chats, which would otherwise keep the service from stopping.
-    pub stop: CancellationToken,
-    /// Requests that change something, which may outlive their connection.
-    pub changes: TaskTracker,
-    metrics: Metrics,
-    presence: Presence,
-    stage: LiveKit,
-    stage_url: String,
-    stage_verifier: TokenVerifier,
-    hook_secret_hash: Vec<u8>,
-    /// Chat connections by user.
-    chat_limit: ConnectionLimiter<Uuid>,
-    /// Messages by user.
-    message_limit: RateLimiter<Uuid>,
-    /// Messages by room and user, in rooms with a pause.
-    message_pace: Pace<(Uuid, Uuid)>,
-    /// Requests for a seat by user.
-    seat_limit: RateLimiter<Uuid>,
-    /// Wrong passwords by network. Not by username, because then anybody could lock out an admin.
-    sign_in_limit: RateLimiter<Option<IpAddr>>,
-    /// Audit entries about networks that reached the limit.
-    sign_in_notice: RateLimiter<Option<IpAddr>>,
-}
-
-impl App {
-    pub fn new(store: Store, stage: LiveKit, config: Config) -> Self {
-        Self {
-            metrics: Metrics::new(store.refresh_seconds.clone(), store.background.clone()),
-            store,
-            stage,
-            signer: PlaybackSigner::new(&config.playback_secret),
-            wake: Arc::new(Notify::new()),
-            stop: CancellationToken::new(),
-            changes: TaskTracker::new(),
-            presence: Presence::default(),
-            stage_url: config.stage_url,
-            stage_verifier: config.stage_verifier,
-            hook_secret_hash: hash(&config.hook_secret),
-            chat_limit: ConnectionLimiter::new(5),
-            message_limit: RateLimiter::new(5, Duration::from_secs(10)),
-            message_pace: Pace::default(),
-            seat_limit: RateLimiter::new(5, Duration::from_secs(60)),
-            sign_in_limit: RateLimiter::new(20, SIGN_IN_WINDOW),
-            sign_in_notice: RateLimiter::new(1, SIGN_IN_WINDOW),
-        }
-    }
-
-    /// Records what a user did.
-    async fn audit(&self, user: &User, action: &str, subject: Subject) {
-        self.store.audit(Some(user), action, subject).await;
-    }
-}
-
-type AppState = State<Arc<App>>;
 
 pub fn public_router(app: Arc<App>) -> Router {
     Router::new()
         .route("/livez", get(|| async { "ok" }))
-        .route("/api/session", post(accounts::sign_in).delete(accounts::sign_out))
-        .route("/api/me", get(accounts::me))
-        .route("/api/me/password", put(accounts::change_password))
-        .route("/api/users", get(accounts::list_users).post(accounts::create_user))
-        .route("/api/users/{id}", patch(accounts::update_user).delete(accounts::delete_user))
-        .route("/api/users/{id}/ban", put(accounts::ban_user).delete(accounts::unban_user))
-        .route("/api/audit", get(accounts::audit_log))
-        .route("/api/rooms", get(rooms::list).post(rooms::create))
-        .route("/api/rooms/{id}", get(rooms::get).patch(rooms::update).delete(rooms::delete))
-        .route("/api/rooms/{id}/playback", post(playback::report))
-        .route("/api/rooms/{id}/recordings", get(rooms::recordings))
-        .route("/api/rooms/{id}/broadcast", post(broadcasts::start).delete(broadcasts::end))
-        .route("/api/rooms/{id}/stream-key", post(broadcasts::new_stream_key))
-        .route("/api/rooms/{id}/whip", post(broadcasts::issue_whip))
-        .route("/api/rooms/{id}/stage", get(stage::list_members).post(stage::join_as_host))
-        .route("/api/rooms/{id}/stage/seat", get(stage::seat).post(stage::request_seat).delete(stage::leave))
-        .route("/api/rooms/{id}/stage/members/{member}", delete(stage::dismiss))
-        .route("/api/rooms/{id}/stage/members/{member}/accept", post(stage::accept))
-        .route("/api/rooms/{id}/stage/members/{member}/mute", post(stage::mute))
-        .route("/api/rooms/{id}/messages", get(chat::follow).post(chat::post_message))
-        .route("/api/rooms/{id}/messages/{message}", delete(chat::delete_message))
-        .route("/api/rooms/{id}/mutes", get(chat::list_muted))
-        .route("/api/rooms/{id}/mutes/{user}", put(chat::mute).delete(chat::unmute))
+        .merge(account::router())
+        .merge(audit::router())
+        .merge(broadcast::router())
+        .merge(chat::router())
+        .merge(notification::router())
+        .merge(playback::router())
+        .merge(recording::router())
+        .merge(room::router())
+        .merge(stage::router())
         .with_state(app.clone())
         .layer(middleware::from_fn_with_state(app.changes.clone(), finish_changes))
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(middleware::from_fn(limit_time))
         .layer(middleware::from_fn(auth::refuse_other_sites))
         .layer(middleware::from_fn_with_state(app, log_request))
+}
+
+/// Endpoints for SRS, LiveKit, the front and Prometheus. They must not be public.
+pub fn internal_router(app: Arc<App>) -> Router {
+    Router::new()
+        .merge(hook::router())
+        .merge(notification::internal_router())
+        .merge(playback::internal_router())
+        .route("/metrics", get(metrics))
+        .with_state(app.clone())
+        .layer(middleware::from_fn_with_state(app.changes.clone(), finish_changes))
+}
+
+async fn metrics(State(app): AppState) -> Result<String, StatusCode> {
+    let mut broadcasts = HashMap::new();
+    for status in app.store.rooms(usize::MAX, Room::is_active).into_iter().filter_map(|room| room.status) {
+        *broadcasts.entry(status).or_default() += 1;
+    }
+    let online = app.presence.count().values().sum();
+    app.metrics.render(&broadcasts, online).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 /// Covers everything until the response starts, so the chat may stay open longer. A change goes on without its answer.
@@ -228,9 +150,10 @@ mod tests {
         sync::{Mutex, Once},
     };
 
-    use axum::{body::to_bytes, http::StatusCode};
+    use axum::{body::to_bytes, routing::put};
     use tokio::{spawn, task::yield_now, time::sleep};
     use tower::ServiceExt;
+    use uuid::Uuid;
 
     use super::*;
 

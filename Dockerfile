@@ -13,7 +13,9 @@ FROM mwader/static-ffmpeg:9.1-1@sha256:52d9dd0ea1d6521e6205634f27bb187860b1c5a4b
 FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 COPY --from=ffmpeg /ffmpeg /usr/local/bin/
 COPY --from=build /livec-api /usr/local/bin/
-# A new volume takes its owner from here
-RUN install -d -o 10001 -g 10001 /recordings
+# For requests to Telegram
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+# New volumes take their owner from here
+RUN install -d -o 10001 -g 10001 /recordings && install -d -o 10001 -g 10001 -m 700 /alerting
 USER 10001:10001
 CMD ["livec-api"]

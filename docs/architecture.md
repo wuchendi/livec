@@ -27,7 +27,7 @@ cohost:    Browser of streamer +               | RTMP
 | LiveKit Egress | Composites a stage and pushes it to SRS |
 | FFmpeg | Cuts recorded files into HLS replays without re-encoding; started by the service |
 | Caddy (`front`) | The only public entry besides WebRTC: serves the web app and replays, forwards to the service, SRS and LiveKit, sets the security headers, and hides the management APIs |
-| Prometheus, Grafana | Collect and show measurements; optional, in `compose.monitoring.yml` |
+| Prometheus, Grafana, Alertmanager | Collect and show measurements, and tell the service about alerts; optional, in `compose.monitoring.yml` |
 | Redis | Coordination between LiveKit services; not used for business data |
 | React web app | Watching, publishing, stage and administration |
 
@@ -38,9 +38,10 @@ HTTPS ends before the front. The front needs the original `Host`, because the se
 ```text
 Cargo.toml, package.json   Rust and Bun workspaces
 Dockerfile                 image of the service
-crates/livec-api/src       state rules and background work
-  http/                    requests and media callbacks, by subject
-  store/                   PostgreSQL access and the memory copy, by subject
+crates/livec-api/src       routers, sign-in, the memory copy and the reconciler
+  modules/                 by subject: routes, rules and PostgreSQL access
+  servers/                 SRS and LiveKit
+  kit/                     helpers without knowledge of the product
 migrations                 schema
 apps/web/src               web app
   app/                     routes and providers
@@ -51,6 +52,8 @@ deploy/check               checks against real servers
 ```
 
 The service is one crate, `livec-api`. Split it when a second consumer needs the core.
+
+A module has only the files that it needs: `mod.rs` with its routes and handlers, `dto.rs` with the types of requests and answers, `service.rs` with rules, and `repo.rs` with its methods of `Store`. Such a method holds a change together with its audit entry and the refresh of the memory copy, so that no caller can forget one. What several modules need is outside of them.
 
 ## Key rules
 
@@ -69,7 +72,8 @@ The service is one crate, `livec-api`. Split it when a second consumer needs the
 - **Playback addresses**: FLV addresses are checked by SRS asking the service when a player connects. HLS and replay addresses hold an expiry and a signature in the path, and the front asks the service about every file. A signature covers the kind of address (FLV, HLS or replay), so it opens no other.
 - **Errors**: the service answers `{"error": "<code>"}`; the web app holds the texts.
 - **Containers**: every service has a health check, starts after those it needs and restarts after a crash. Only what the checks start has the label `ai-agent`, so a cleanup by it spares the site. The service, SRS and the front run as user 10001 with a read-only root and limits. Logs hold no keys or signatures: the front drops addresses, and the SRS output is filtered.
-- **Measurements**: the internal port serves `/metrics`; SRS, LiveKit and Egress have exporters of their own. `livec_refresh_seconds` is the time of each read of the memory copy. `livec_reconcile_success_timestamp_seconds` is the time of the last complete reconcile round, `livec_recorder_success_timestamp_seconds` that of the last complete round of the cleanup loop; both begin with the start of the service. A reconcile round is complete when the database had no error and SRS gave its streams; an unreachable LiveKit does not matter, because standard rooms work without it, nor does a single request to a media server that failed and is repeated. A cleanup round is complete when every deletion and both of its measurements succeeded. These are `livec_replays_waiting`, the ended broadcasts whose recording is not processed yet, missing until the first count succeeds, and `livec_recordings_free_bytes`, the space that the service may still use on the volume of the recordings, missing while it cannot be read. The cleanup loop takes both, so a stuck preparation does not make the recorder look stopped but shows as waiting replays. `livec_replay_failures_total` counts the failed attempts to convert a recorded file, not conversions that were cut off by a stop or a deleted file, nor files with nothing playable. Players report playing and stalled time and the time to the first picture every 30 s, so a user could falsify them. A stall that lasts until the player closes does not count, because the end of a broadcast looks the same. Prometheus evaluates the alert rules in `deploy/monitoring/alerts.yml`; Grafana shows them, and nobody is notified.
+- **Measurements**: the internal port serves `/metrics`; SRS, LiveKit and Egress have exporters of their own. `livec_refresh_seconds` is the time of each read of the memory copy. `livec_reconcile_success_timestamp_seconds` is the time of the last complete reconcile round, `livec_recorder_success_timestamp_seconds` that of the last complete round of the cleanup loop; both begin with the start of the service. A reconcile round is complete when the database had no error and SRS gave its streams; an unreachable LiveKit does not matter, because standard rooms work without it, nor does a single request to a media server that failed and is repeated. A cleanup round is complete when every deletion and both of its measurements succeeded. These are `livec_replays_waiting`, the ended broadcasts whose recording is not processed yet, missing until the first count succeeds, and `livec_recordings_free_bytes`, the space that the service may still use on the volume of the recordings, missing while it cannot be read. The cleanup loop takes both, so a stuck preparation does not make the recorder look stopped but shows as waiting replays. `livec_replay_failures_total` counts the failed attempts to convert a recorded file, not conversions that were cut off by a stop or a deleted file, nor files with nothing playable. Players report playing and stalled time and the time to the first picture every 30 s, so a user could falsify them. A stall that lasts until the player closes does not count, because the end of a broadcast looks the same. Prometheus evaluates the alert rules in `deploy/monitoring/alerts.yml`; Grafana shows them, and Alertmanager sends them to the internal port of the service. Nothing reports that Prometheus, Alertmanager or the whole host is down.
+- **Notifications**: the store announces an event after its commit, and one loop delivers it to the channels that chose it, once and without a second try. The page lists every message with its text, receiver and result for 30 days, also after the channel is deleted; what Alertmanager sends itself is missing there. An event that the service had not delivered when it stopped is lost. A webhook gets `{event, at_ms, title, text, room}` as JSON, with the key as bearer token. Its host is resolved once and the connection goes to the checked addresses: private ones are allowed, link-local and reserved ones are not, and redirects are not followed. Alertmanager resolves names by itself, so for its one alert only an address given as a number is checked. Browsers of admins get events through a stream while a page is open, so a closed browser gets nothing. When the service is down, Alertmanager sends that alert itself to webhooks and Telegram, in the same format. For this the service writes the configuration of Alertmanager, with the secrets, to a volume that only the two share, whenever a channel changes. Secrets are not encrypted in the database either; the API never returns them, a new address of a webhook needs its key again, and the audit log only has the kind of a channel, because an address may hold a key.
 - **Stopping**: on SIGTERM the service ends open chats, which reconnect, and finishes running requests, changes whose client has gone, and what background work is at. Only a conversion by FFmpeg is cut off, and repeated from the beginning after the next start. After 15 s it exits anyway. Background work continues safely after a crash, but a change that is cut off may lack its chat mark.
 - **CDN**: once viewers no longer connect to SRS directly, URL signing moves to the CDN and the audience has to be counted without the chat of a single process.
 

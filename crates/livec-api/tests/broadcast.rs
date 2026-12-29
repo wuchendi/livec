@@ -2,28 +2,43 @@
 
 use std::{
     collections::HashMap,
+    os::unix::fs::PermissionsExt,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
 use axum::{
-    Router,
+    Json, Router,
     body::{Body, to_bytes},
-    http::{Request, StatusCode, request::Builder},
+    extract::Path,
+    http::{HeaderMap, Request, StatusCode, request::Builder},
+    response::Redirect,
+    routing::post,
 };
 use futures_util::{FutureExt, StreamExt};
 use livec_api::{
-    accounts::{Role, User},
-    credential::{hash, unix_now},
-    http::{App, Config, internal_router, public_router},
-    media::{Delivery, LiveStream, MediaError},
+    app::{App, Config},
+    http::{internal_router, public_router},
+    kit::credential::{hash, unix_now},
+    modules::{
+        account::{Role, User},
+        broadcast::{EndReason, PublishCredential, Status},
+        notification::{self, Alertmanager},
+        recording::ExpiredRecording,
+        room::{Changed, Mode, RoomEdit},
+        stage::Accepted,
+    },
     reconciler::Reconciler,
-    stage::{LiveKit, Person, Stage, StageError, StageState},
-    store::{Accepted, Changed, EndReason, ExpiredRecording, Mode, PublishCredential, RoomEdit, Status, Store},
+    servers::{
+        livekit::{LiveKit, Person, Stage, StageError, StageState},
+        srs::{Delivery, LiveStream, MediaError},
+    },
+    store::Store,
 };
 use livekit_api::access_token::TokenVerifier;
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, PgPool};
+use tempfile::TempDir;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -411,11 +426,22 @@ async fn deleting_and_starting_at_once_never_leaves_a_broadcast_in_a_deleted_roo
 }
 
 async fn app(pool: PgPool) -> Arc<App> {
+    app_with(pool, "/nonexistent".as_ref(), "http://127.0.0.1:9").await
+}
+
+async fn app_with(pool: PgPool, directory: &std::path::Path, telegram_url: &str) -> Arc<App> {
     let config = Config {
         playback_secret: "playback".into(),
         hook_secret: "hook".into(),
         stage_url: "wss://stage".into(),
         stage_verifier: TokenVerifier::with_api_key("k", "s"),
+        alertmanager: Alertmanager {
+            directory: directory.into(),
+            url: "http://127.0.0.1:9".into(),
+            callback: "http://api:8081/hooks/alerts?secret=hook".into(),
+            writing: tokio::sync::Mutex::default(),
+        },
+        telegram_url: telegram_url.into(),
     };
     let stage = LiveKit::new("http://127.0.0.1:9".into(), "k".into(), "s".into());
     Arc::new(App::new(Store::open(pool).await.unwrap(), stage, config))
@@ -944,8 +970,16 @@ async fn roles_limit_what_users_can_do(pool: PgPool) {
         }
     }
     let ban = format!("/api/users/{}/ban", Uuid::new_v4());
-    for (method, path) in [("GET", "/api/users"), ("POST", "/api/users"), ("GET", "/api/audit"), ("PUT", &ban), ("DELETE", &ban)]
-    {
+    for (method, path) in [
+        ("GET", "/api/users"),
+        ("POST", "/api/users"),
+        ("GET", "/api/audit"),
+        ("GET", "/api/notifications/channels"),
+        ("POST", "/api/notifications/channels"),
+        ("GET", "/api/notifications/deliveries"),
+        ("PUT", &ban),
+        ("DELETE", &ban),
+    ] {
         let user = json!({ "username": "x", "password": "long password", "role": "admin" });
         for token in ["ann", "vic"] {
             assert_eq!(send(&app, method, path, token, user.clone()).await.0, StatusCode::FORBIDDEN, "{token} {method} {path}");
@@ -2084,4 +2118,235 @@ async fn a_failed_commit_may_have_changed_the_replays(pool: PgPool) {
     hide_replays(&store.pool).await;
     assert!(store.save_recording(&unrecorded[0], Some(1000), 0).await.is_err());
     assert_eq!(replays(&app, room).await.1, json!([]));
+}
+
+const BOT: &str = "1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+/// Stands in for Telegram, which knows one bot and one chat, and for webhooks. Keeps the key and body of each request.
+async fn receiver() -> (String, Arc<Mutex<Vec<(String, Value)>>>) {
+    let received = Arc::new(Mutex::new(vec![]));
+    let keep = received.clone();
+    let hook = |headers: HeaderMap, Json(body): Json<Value>| async move {
+        let key = headers.get("authorization").map_or("", |key| key.to_str().unwrap()).to_owned();
+        keep.lock().unwrap().push((key, body));
+    };
+    let telegram = |Path(bot): Path<String>, Json(message): Json<Value>| async move {
+        match (bot == format!("bot{BOT}"), message["chat_id"] == -42) {
+            (true, true) => StatusCode::OK,
+            (true, false) => StatusCode::BAD_REQUEST,
+            (false, _) => StatusCode::UNAUTHORIZED,
+        }
+    };
+    let router = Router::new()
+        .route("/hook", post(hook))
+        .route("/moved", post(async || Redirect::temporary("/hook")))
+        .route("/{bot}/sendMessage", post(telegram));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async { axum::serve(listener, router).await });
+    (url, received)
+}
+
+#[sqlx::test]
+async fn admins_manage_notification_channels(pool: PgPool) {
+    let (url, received) = receiver().await;
+    let directory = TempDir::new().unwrap();
+    let app = app_with(pool, directory.path(), &url).await;
+    add_user(&app, "adm", Role::Admin).await;
+    let base = "/api/notifications/channels";
+    let call = async |method: &str, path: &str, body: Value| send(&app, method, path, "adm", body).await;
+    let hook = format!("{url}/hook");
+
+    for (body, expected) in [
+        (json!({ "kind": "webhook", "target": hook, "events": [] }), "no_events"),
+        (json!({ "kind": "webhook", "target": "example.com" }), "invalid_url"),
+        (json!({ "kind": "webhook", "target": "http://169.254.169.254/" }), "invalid_url"),
+        (json!({ "kind": "webhook", "target": hook, "secret": "a\nb" }), "invalid_key"),
+        (json!({ "kind": "telegram", "target": "7" }), "invalid_token"),
+        (json!({ "kind": "telegram", "target": "7", "secret": "1:short" }), "invalid_token"),
+        (json!({ "kind": "telegram", "target": "7", "secret": format!("{BOT}/../x") }), "invalid_token"),
+        (json!({ "kind": "telegram", "target": "0", "secret": BOT }), "invalid_chat"),
+        (json!({ "kind": "telegram", "target": "@group", "secret": BOT }), "invalid_chat"),
+    ] {
+        let mut new = json!({ "events": ["alert.firing"], "is_active": true });
+        new.as_object_mut().unwrap().extend(body.as_object().unwrap().clone());
+        assert_eq!(
+            call("POST", base, new.clone()).await,
+            (StatusCode::UNPROCESSABLE_ENTITY, json!({ "error": expected })),
+            "{new}"
+        );
+    }
+
+    let mut ids = vec![];
+    for (kind, target, secret) in
+        [("webhook", hook.as_str(), json!("key")), ("telegram", "7", json!(BOT)), ("browser", "", json!(null))]
+    {
+        let new = json!({ "kind": kind, "target": target, "secret": secret, "events": ["alert.firing"], "is_active": true });
+        let (status, body) = call("POST", base, new).await;
+        assert_eq!(status, StatusCode::CREATED);
+        ids.push(format!("{base}/{}", body["id"].as_str().unwrap()));
+    }
+    let [webhook, telegram, browser] = &ids[..] else { panic!("three channels") };
+    let list = call("GET", base, json!({})).await.1;
+    let shown: Vec<Value> = list.as_array().unwrap().iter().map(|c| json!([c["kind"], c["target"], c["has_secret"]])).collect();
+    assert_eq!(json!(shown), json!([["webhook", hook, true], ["telegram", "7", true], ["browser", "", false]]));
+    assert!(!list.to_string().contains(BOT) && !list.to_string().contains("\"key\""));
+
+    // Alertmanager gets the secrets in a file that nobody else reads
+    let file = directory.path().join("alertmanager.json");
+    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    let direct = || {
+        let configuration: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        configuration["receivers"][1].clone()
+    };
+    assert_eq!(direct()["telegram_configs"][0]["bot_token"], BOT);
+    assert_eq!(direct()["webhook_configs"][0]["url"], json!(hook));
+
+    // A test gives the real result
+    let test = async |channel: &str| {
+        let (status, body) = call("POST", &format!("{channel}/test"), json!({})).await;
+        assert_eq!(status, StatusCode::OK);
+        json!([body["status_code"], body["error"]])
+    };
+    let change = async |channel: &str, body: Value| assert_eq!(call("PATCH", channel, body).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(test(webhook).await, json!([200, null]));
+    let (key, body) = received.lock().unwrap().pop().unwrap();
+    assert_eq!((key.as_str(), &body["event"], &body["room"]), ("Bearer key", &json!("test"), &json!(null)));
+    // The key does not follow to another address
+    let moved = json!({ "target": format!("{url}/moved") });
+    assert_eq!(call("PATCH", webhook, moved).await.1, json!({ "error": "key_required" }));
+    change(webhook, json!({ "target": hook })).await;
+    change(webhook, json!({ "secret": "", "is_active": false })).await;
+    assert_eq!(test(webhook).await, json!([200, null]));
+    assert_eq!(received.lock().unwrap().pop().unwrap().0, "");
+    assert_eq!(direct()["webhook_configs"], json!([]));
+    change(webhook, json!({ "target": format!("{url}/moved") })).await;
+    assert_eq!(test(webhook).await, json!([307, "refused"]));
+    change(webhook, json!({ "target": "http://127.0.0.1:9/" })).await;
+    assert_eq!(test(webhook).await, json!([null, "unreachable"]));
+    assert!(received.lock().unwrap().is_empty());
+
+    assert_eq!(test(telegram).await, json!([400, "telegram_chat"]));
+    change(telegram, json!({ "target": "-42" })).await;
+    assert_eq!(test(telegram).await, json!([200, null]));
+    change(telegram, json!({ "secret": BOT.replace('a', "b") })).await;
+    assert_eq!(test(telegram).await, json!([401, "telegram_token"]));
+    assert_eq!(test(browser).await, json!([null, "no_browser"]));
+
+    assert_eq!(call("DELETE", telegram, json!({})).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(call("DELETE", telegram, json!({})).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(call("PATCH", telegram, json!({})).await.1, json!({ "error": "channel_not_found" }));
+    assert_eq!(direct()["telegram_configs"], json!([]));
+    // Deliveries stay after the channel is gone
+    let deliveries = call("GET", "/api/notifications/deliveries", json!({})).await.1;
+    assert_eq!((&deliveries["total"], &deliveries["page_size"]), (&json!(8), &json!(20)));
+    let results: Vec<Value> = deliveries["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .take(4)
+        .map(|d| json!([d["kind"], d["target"], d["event"], d["error"]]))
+        .collect();
+    let expected = json!([
+        ["browser", "", "test", "no_browser"],
+        ["telegram", "-42", "test", "telegram_token"],
+        ["telegram", "-42", "test", null],
+        ["telegram", "7", "test", "telegram_chat"],
+    ]);
+    assert_eq!(json!(results), expected);
+    assert_eq!(deliveries["items"][0]["text"], "收到这条消息，说明通知可以送达。");
+    let second = call("GET", "/api/notifications/deliveries?page=2", json!({})).await.1;
+    assert_eq!(second["items"], json!([]));
+    let entries = audit(&app.store, &["action", "detail"]).await;
+    assert_eq!(entries.last(), Some(&json!(["notification.delete", { "channel": "telegram" }])));
+    let entries = json!(entries).to_string();
+    assert!(!entries.contains("http") && !entries.contains("aaaa"));
+}
+
+#[sqlx::test]
+async fn channels_get_the_events_they_want(pool: PgPool) {
+    let (url, received) = receiver().await;
+    let directory = TempDir::new().unwrap();
+    let app = app_with(pool, directory.path(), &url).await;
+    let store = &app.store;
+    add_user(&app, "adm", Role::Admin).await;
+    let ann = add_user(&app, "ann", Role::Streamer).await;
+    let running = tokio::spawn({
+        let app = app.clone();
+        async move { notification::run(&app).await }
+    });
+    let all = [
+        "alert.firing",
+        "alert.resolved",
+        "broadcast.live",
+        "broadcast.interrupt",
+        "broadcast.resume",
+        "broadcast.end",
+        "replay.ready",
+        "replay.fail",
+    ];
+    for (kind, key, events, is_active) in [
+        ("webhook", "all", &all[..], true),
+        ("webhook", "end", &["broadcast.end"], true),
+        ("webhook", "off", &all[..], false),
+        ("browser", "", &["broadcast.live"], true),
+    ] {
+        let target = format!("{url}/hook");
+        let new = json!({ "kind": kind, "target": target, "secret": key, "events": events, "is_active": is_active });
+        assert_eq!(send(&app, "POST", "/api/notifications/channels", "adm", new).await.0, StatusCode::CREATED);
+    }
+    // The answer for an admin would not end, so this is not in the list of `roles_limit_what_users_can_do`
+    let refused = send(&app, "GET", "/api/notifications/events", "ann", json!({})).await.0;
+    assert_eq!(refused, StatusCode::FORBIDDEN);
+    let follow = request("GET", "/api/notifications/events", "adm").body(Body::empty()).unwrap();
+    let mut browser = public_router(app.clone()).oneshot(follow).await.unwrap().into_body().into_data_stream();
+
+    // A whole broadcast, whose end is late enough for a length
+    let (room, broadcast) = add_live(store, ann, Mode::Cohost).await;
+    assert!(store.host_lost(broadcast).await.unwrap());
+    let key = PublishCredential::Composite("composite");
+    assert!(store.accept_publisher(room, "d", key).await.unwrap());
+    assert!(store.picture_seen(broadcast, "d").await.unwrap());
+    store.end_broadcast(room, &by(ann)).await.unwrap();
+    let unrecorded = store.unrecorded_broadcasts().await.unwrap();
+    store.save_recording(&unrecorded[0], Some(3_720_000), 2).await.unwrap();
+    // Nobody saw this one
+    let empty = store.create_room(ann, "empty", Mode::Standard, "", None).await.unwrap();
+    store.create_broadcast(empty, None).await.unwrap().unwrap();
+    store.end_broadcast(empty, &by(ann)).await.unwrap();
+    // Alertmanager can send both kinds at once
+    let alert = |status, summary| json!({ "status": status, "annotations": { "summary": summary } });
+    let alerts = json!({ "alerts": [alert("firing", "a"), alert("resolved", "b"), alert("firing", "c")] });
+    for (secret, expected) in [("no", StatusCode::FORBIDDEN), ("hook", StatusCode::NO_CONTENT)] {
+        let request = Request::post(format!("/hooks/alerts?secret={secret}")).header("content-type", "application/json");
+        let request = request.body(Body::from(alerts.to_string())).unwrap();
+        assert_eq!(internal_router(app.clone()).oneshot(request).await.unwrap().status(), expected);
+    }
+
+    until(&store.pool, "SELECT count(*) = 9 FROM notification_deliveries").await;
+    let got = |key: &str| -> Vec<Value> {
+        let received = received.lock().unwrap();
+        let bodies = received.iter().filter(|(k, _)| k == &format!("Bearer {key}")).map(|(_, body)| body);
+        bodies.map(|body| json!([body["event"], body["text"], body["room"]["name"]])).collect()
+    };
+    let end = json!(["broadcast.end", "room，主播结束，时长 不到 1 分钟", "room"]);
+    let expected = json!([
+        ["broadcast.live", "room", "room"],
+        ["broadcast.interrupt", "room", "room"],
+        ["broadcast.resume", "room", "room"],
+        end,
+        ["replay.ready", "room，时长 1 小时 2 分，缺少片段 2 个", "room"],
+        ["alert.firing", "a\nc", null],
+        ["alert.resolved", "b", null],
+    ]);
+    assert_eq!(json!(got("all")), expected);
+    assert_eq!(got("end"), [end]);
+    assert!(got("off").is_empty());
+    let line = String::from_utf8(browser.next().await.unwrap().unwrap().to_vec()).unwrap();
+    let shown: Value = serde_json::from_str(line.trim().strip_prefix("data: ").unwrap()).unwrap();
+    assert_eq!((&shown["event"], &shown["room"]["id"]), (&json!("broadcast.live"), &json!(room)));
+
+    app.stop.cancel();
+    timeout(Duration::from_secs(1), running).await.unwrap().unwrap();
+    assert!(timeout(Duration::from_secs(1), browser.next()).await.unwrap().is_none());
 }

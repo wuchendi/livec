@@ -1,5 +1,6 @@
 import { Outlet } from '@tanstack/react-router'
 import {
+  BellIcon,
   LayoutListIcon,
   PlayIcon,
   RadioIcon,
@@ -10,6 +11,7 @@ import {
 import type { Role } from '@/features/auth/me'
 import { useMe } from '@/features/auth/me'
 import { UserMenu } from '@/features/auth/user-menu'
+import { BrowserNotices } from '@/features/notifications/browser-notices'
 import { RoomsPanel } from '@/features/rooms/rooms-panel'
 import { ModeToggle } from '@/shared/components/mode-toggle'
 import { shellLabelsZh } from '@/shared/components/shell/core/labels'
@@ -39,6 +41,12 @@ const SPACES: Record<Role, ShellSpace[]> = {
     { key: 'manage', href: '/manage', label: '房间管理', icon: LayoutListIcon },
     { key: 'users', href: '/users', label: '用户', icon: UsersIcon },
     { key: 'audit', href: '/audit', label: '操作记录', icon: ScrollTextIcon },
+    {
+      key: 'notifications',
+      href: '/notifications',
+      label: '通知',
+      icon: BellIcon,
+    },
   ],
 }
 
@@ -65,6 +73,7 @@ export function Shell() {
       labels={shellLabelsZh}
     >
       <Outlet />
+      {role === 'admin' && <BrowserNotices />}
     </AppShell>
   )
 }

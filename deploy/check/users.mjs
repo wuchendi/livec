@@ -18,7 +18,7 @@ try {
   await picture(admin, 'users');
 
   await signIn(streamer, '/studio', STREAMER, PASSWORD);
-  await check('streamer has no pages for admins', Promise.all(['用户', '房间管理', '操作记录'].map(name => gone(link(streamer, name)))));
+  await check('streamer has no pages for admins', Promise.all(['用户', '房间管理', '操作记录', '通知'].map(name => gone(link(streamer, name)))));
   await check('streamer sees no rooms of others', shows(streamer, '还没有房间'));
   const room = await createRoom(streamer, RUN);
   await call(streamer, 'PATCH', `/rooms/${room}`, { description: '每周五晚上八点' });

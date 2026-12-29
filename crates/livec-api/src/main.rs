@@ -8,12 +8,15 @@ use std::{
 use anyhow::Context;
 use clap::Parser;
 use livec_api::{
-    accounts::{Role, check_password},
-    http::{self, App, internal_router, public_router},
-    media::Srs,
+    app::{self, App},
+    http::{internal_router, public_router},
+    modules::{
+        account::{Role, check_password},
+        notification::{self, Alertmanager},
+        recording::Recorder,
+    },
     reconciler::Reconciler,
-    recorder::Recorder,
-    stage::LiveKit,
+    servers::{livekit::LiveKit, srs::Srs},
     store::Store,
 };
 use livekit_api::access_token::TokenVerifier;
@@ -64,6 +67,14 @@ struct Config {
     /// Directory shared with SRS and the file server
     #[arg(long, env = "LIVEC_RECORDINGS_DIR")]
     recordings_dir: PathBuf,
+    /// Directory shared with Alertmanager, for its configuration
+    #[arg(long, env = "LIVEC_ALERTING_DIR")]
+    alerting_dir: PathBuf,
+    #[arg(long, env = "LIVEC_ALERTMANAGER_URL", default_value = "http://alertmanager:9093")]
+    alertmanager_url: String,
+    /// Internal address of this service for Alertmanager
+    #[arg(long, env = "LIVEC_INTERNAL_URL", default_value = "http://api:8081")]
+    internal_url: String,
     /// Days until recordings and chat messages are deleted
     #[arg(long, env = "LIVEC_RECORDING_DAYS", default_value_t = 30, value_parser = clap::value_parser!(u16).range(1..))]
     recording_days: u16,
@@ -109,14 +120,22 @@ async fn main() -> anyhow::Result<()> {
     create_first_admin(&store, &config.admin_username, config.admin_password.as_deref()).await?;
 
     let stage = LiveKit::new(config.livekit_url, config.livekit_key.clone(), config.livekit_secret.clone());
-    let settings = http::Config {
+    let settings = app::Config {
         playback_secret: config.playback_secret,
+        alertmanager: Alertmanager {
+            directory: config.alerting_dir,
+            url: config.alertmanager_url,
+            callback: format!("{}/hooks/alerts?secret={}", config.internal_url, config.hook_secret),
+            writing: tokio::sync::Mutex::default(),
+        },
+        telegram_url: "https://api.telegram.org".into(),
         hook_secret: config.hook_secret,
         stage_url: config.livekit_public_url,
         stage_verifier: TokenVerifier::with_api_key(&config.livekit_key, &config.livekit_secret),
     };
     let app = Arc::new(App::new(store.clone(), stage.clone(), settings));
     let wake = app.wake.clone();
+    app.alertmanager.update(&app.store).await;
 
     let public = TcpListener::bind(config.listen).await.context("bind the public address")?;
     let internal = TcpListener::bind(config.internal_listen).await.context("bind the internal address")?;
@@ -140,7 +159,7 @@ async fn main() -> anyhow::Result<()> {
             async { serve(public, public_router(app.clone())).await.context("public server") },
             async { serve(internal, internal_router(app.clone())).await.context("internal server") },
             async {
-                tokio::join!(reconciler.run(wake, stop.clone()), recorder.run(stop.clone()));
+                tokio::join!(reconciler.run(wake, stop.clone()), recorder.run(stop.clone()), notification::run(&app));
                 Ok(())
             },
         )?;
