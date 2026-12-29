@@ -189,6 +189,6 @@ Supported browsers: current Chrome and Edge on desktop, Chrome on Android, Safar
 | 2 | Are 500 viewers, 5 co-host rooms and 4 people on stage enough? | Yes | Server and CDN sizing |
 | 3 | How long are recordings kept? | 30 days | Storage cost |
 | 4 | Is playback open to visitors? | No, confirmed on 2026-12-25; signed URLs are given to signed-in users only | Access rules |
-| 5 | Which licence does the repository use? | Private, all rights reserved | Repository setup |
+| 5 | Which licence does the repository use? | MIT | Repository setup |
 | 6 | What does the audience see when the streamer drops while guests remain? | The interrupted state (CO-11) | Broadcast state, player |
 | 7 | Which resolution and bitrate are supported? | 1080p30 at 4 Mbps | CDN bandwidth, composite cost |

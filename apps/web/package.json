@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "Web app of livec",
-  "license": "SEE LICENSE IN ../../LICENSE",
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "build": "vite build",
