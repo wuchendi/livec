@@ -13,7 +13,7 @@ secret() { openssl rand -hex 24; }
 
 # Starts a private copy of the services with an own database. Usage: start <project> <compose file>... -- <service>...
 start() {
-  [ -e ../web/dist/index.html ] || { echo "build first: cd web && bun run build"; exit 1; }
+  [ -e ../apps/web/dist/index.html ] || { echo "build first: bun run build"; exit 1; }
   P=$1; shift
   COMPOSE=(docker compose -p "$P" -f compose.yml -f compose.postgres.yml)
   while [ "$1" != -- ]; do COMPOSE+=(-f "$1"); shift; done; shift

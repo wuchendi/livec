@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-29 01:47 [progress]
+
+The repository has the directory layout of bks: `crates/livec-api`, `migrations`, `apps/web` in a Bun workspace, the page frame in `shared/components/shell`, the `Dockerfile` in the root, and `AGENTS.md`. The package files name version, license, repository and the version of Bun. Behaviour did not change. This completes 20261229-0139-directory-layout.
+
 ## 2026-12-28 14:51 [progress]
 
 A recorded file whose conversion fails is tried again every 5 minutes. Only when the broadcast ended over an hour ago is the replay published without it, and the audit entry gives the number of missing files. FFmpeg does not report a full disk, so its output is checked, and it has 30 minutes for each file. The cleanup runs beside the conversion, and one failed deletion does not stop the others. `/metrics` has the last complete rounds of the background work, the waiting replays, failed conversions and free space, which the alerts use. Verified with all three Compose checks, not on a full disk with the real service. This completes 20261228-1132-reliable-recordings and plan 20261228-1132-repository-audit; nothing was applied to the running site.

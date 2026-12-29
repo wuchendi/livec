@@ -2,9 +2,9 @@ name: Co-host
 on:
   push:
     branches: [main]
-    paths: ["deploy/**", .github/workflows/cohost.yml]
+    paths: ["deploy/**", Dockerfile, .github/workflows/cohost.yml]
   pull_request:
-    paths: ["deploy/**", .github/workflows/cohost.yml]
+    paths: ["deploy/**", Dockerfile, .github/workflows/cohost.yml]
   # Every night, because LiveKit and Egress change often
   schedule:
     - cron: "23 2 * * *"
@@ -25,5 +25,4 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       - run: bun install --frozen-lockfile && bun run build
-        working-directory: web
       - run: bash deploy/check/m3-cohost.sh

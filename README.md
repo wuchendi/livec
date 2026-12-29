@@ -7,7 +7,7 @@ Streamers go live from OBS or the browser, alone or with up to three guests. Vie
 ## Checks
 
 ```bash
-(cd web && bun install && bun run lint && bun run typecheck && bun run test && bun run build)
+bun install && bun run lint && bun run typecheck && bun run test && bun run build
 bash deploy/check/rust.sh          # format, lint and test the service
 bash deploy/check/alerts.sh        # configuration of Prometheus and its alert rules
 bash deploy/check/m2.sh            # core flow against a real SRS
@@ -31,7 +31,7 @@ nsl route livec-test 19851
 PORT=19852 FRONT=livec-grafana-1 bun deploy/dev/server.js   # the same for Grafana
 nsl route livec-metrics 19852
 for p in api live rtc livekit replay; do nsl route livec:/$p 19851; done
-(cd web && bun run dev)               # web app; keep running, in tmux
+bun run dev                           # web app; keep running, in tmux
 ```
 
 - Web app: `nsl get livec`. Last build of it, with the security headers: `nsl get livec-test`.

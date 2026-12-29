@@ -1,0 +1,29 @@
+{
+  "name": "livec",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Live streaming platform with co-hosting: Rust service (crates/) and React web app (apps/web).",
+  "homepage": "https://github.com/wuchendi",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/wuchendi/livec.git"
+  },
+  "license": "SEE LICENSE IN LICENSE",
+  "author": "wudi <wuchendi96@gmail.com>",
+  "type": "module",
+  "workspaces": [
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "bun run --filter '*' build",
+    "dev": "bun run --cwd apps/web dev",
+    "format": "bun run --filter '*' format",
+    "lint": "bun run --filter '*' lint",
+    "test": "bun run --filter '*' test",
+    "typecheck": "bun run --filter '*' typecheck"
+  },
+  "packageManager": "bun@1.4.4",
+  "engines": {
+    "bun": ">=1.4.4"
+  }
+}

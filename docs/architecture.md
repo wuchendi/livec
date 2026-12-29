@@ -36,14 +36,18 @@ HTTPS ends before the front. The front needs the original `Host`, because the se
 ## Code layout
 
 ```text
-crates/api/src         state rules and background work
-  http/                requests and media callbacks, by subject
-  store/               PostgreSQL access and the memory copy, by subject
-crates/api/migrations  schema
-web/src/features       web app, by subject
-web/src/shell          page frame
-deploy                 Compose and service configuration
-deploy/check           checks against real servers
+Cargo.toml, package.json   Rust and Bun workspaces
+Dockerfile                 image of the service
+crates/livec-api/src       state rules and background work
+  http/                    requests and media callbacks, by subject
+  store/                   PostgreSQL access and the memory copy, by subject
+migrations                 schema
+apps/web/src               web app
+  app/                     routes and providers
+  features/                by subject
+  shared/                  components, page frame (components/shell) and helpers
+deploy                     Compose and service configuration
+deploy/check               checks against real servers
 ```
 
 The service is one crate, `livec-api`. Split it when a second consumer needs the core.
