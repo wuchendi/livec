@@ -1,4 +1,6 @@
 import { VideoIcon } from 'lucide-react'
+import { Consent } from '@/features/effects/consent'
+import { EffectsDialog } from '@/features/effects/effects-dialog'
 import { ConfirmDialog } from '@/shared/components/confirm-dialog'
 import { Button } from '@/shared/components/ui/button'
 import type { Member } from './api'
@@ -8,21 +10,33 @@ import { useStage } from './use-stage'
 
 /** The streamer's own place on stage. */
 export function HostStage({ roomId }: { roomId: string }) {
-  const { room, join, leave } = useStage()
-  if (!room) {
+  const { room, devices, join, leave } = useStage()
+  if (!room || !devices) {
+    const proceed = devices?.camera.proceed
     return (
-      <Button
-        variant="outline"
-        disabled={join.isPending}
-        onClick={() => join.mutate(() => requestHostTicket(roomId))}
-      >
-        <VideoIcon />
-        {join.isPending ? '正在上台…' : '打开摄像头上台'}
-      </Button>
+      <div className="space-y-3">
+        {proceed && <Consent onProceed={proceed} />}
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="outline"
+            disabled={join.isPending}
+            onClick={() => join.mutate(() => requestHostTicket(roomId))}
+          >
+            <VideoIcon />
+            {join.isPending ? '正在上台…' : '打开摄像头上台'}
+          </Button>
+          {join.isPending && (
+            <Button variant="outline" onClick={leave}>
+              取消
+            </Button>
+          )}
+          <EffectsDialog isDisabled={join.isPending} />
+        </div>
+      </div>
     )
   }
   return (
-    <StageView room={room}>
+    <StageView room={room} devices={devices}>
       <ConfirmDialog
         trigger={
           <Button variant="outline" size="sm">
