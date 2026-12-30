@@ -49,6 +49,14 @@ CREATE TABLE room_invitations (
 );
 CREATE INDEX room_invitations_user ON room_invitations (user_id);
 
+-- Covers that hosts chose, as JPEG; deleted with their room
+CREATE TABLE room_covers (
+    room_id uuid PRIMARY KEY REFERENCES rooms (id),
+    -- Another one for each picture
+    version uuid NOT NULL,
+    picture bytea NOT NULL
+);
+
 CREATE TABLE broadcasts (
     id uuid PRIMARY KEY,
     room_id uuid NOT NULL REFERENCES rooms (id),
@@ -232,6 +240,7 @@ ALTER TABLE users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sessions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE rooms ENABLE ROW LEVEL SECURITY;
 ALTER TABLE room_invitations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE room_covers ENABLE ROW LEVEL SECURITY;
 ALTER TABLE broadcasts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE broadcast_minutes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE whip_credentials ENABLE ROW LEVEL SECURITY;

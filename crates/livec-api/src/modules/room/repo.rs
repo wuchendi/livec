@@ -43,6 +43,8 @@ pub struct Room {
     pub announcement: String,
     /// The reminder was sent or is not needed.
     pub is_reminded: bool,
+    /// Version of its own cover.
+    pub cover: Option<Uuid>,
     pub owner_id: Option<Uuid>,
     /// Username of the owner.
     pub owner: Option<String>,
@@ -98,6 +100,7 @@ pub(crate) async fn load_rooms(db: impl PgExecutor<'_>, only: Option<&[Uuid]>) -
     sqlx::query_as(
         "SELECT r.id, r.name, r.mode, r.access, r.password_hash, r.description, r.chat_pause_seconds, r.owner_id,
              (extract(epoch FROM r.announced_for) * 1000)::bigint AS announced_ms, r.announcement, r.is_reminded,
+             (SELECT c.version FROM room_covers c WHERE c.room_id = r.id) AS cover,
              ARRAY (SELECT i.user_id FROM room_invitations i JOIN users g ON g.id = i.user_id
                  WHERE i.room_id = r.id AND g.banned_at IS NULL ORDER BY i.user_id) AS invited,
              u.username AS owner, b.id AS broadcast_id, b.status, b.end_reason,
@@ -225,6 +228,7 @@ impl Store {
             return Ok(Changed::Busy);
         }
         sqlx::query("UPDATE rooms SET deleted_at = now() WHERE id = $1").bind(room).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM room_covers WHERE room_id = $1").bind(room).execute(&mut *tx).await?;
         record_by(&mut tx, by, "room.delete", Subject::room(room)).await?;
         self.commit_replays(tx, &[room]).await?;
         self.after_change().await;

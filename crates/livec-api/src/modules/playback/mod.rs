@@ -26,6 +26,7 @@ use crate::{
     modules::room::{Holder, Mode},
 };
 pub(crate) use players::Players;
+pub(crate) use transcoder::run_ffmpeg;
 pub use transcoder::{Transcoder, Transcoding};
 
 /// HLS, replays and downloads are checked for every file, so this has to cover a whole show with breaks.
