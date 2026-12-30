@@ -278,8 +278,8 @@ it.each([
   room = { ...room, access }
   service()
   open('/')
-  const table = await screen.findByRole('table', { name: '房间' })
-  expect(await within(table).findByRole('img', { name: label })).toBeDefined()
+  const list = await screen.findByRole('list', { name: '房间' })
+  expect(await within(list).findByRole('img', { name: label })).toBeDefined()
   expect(screen.getAllByRole('img', { name: label })).toHaveLength(2)
 })
 

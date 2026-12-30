@@ -222,3 +222,26 @@ test('an expired session leads back to the sign-in', async () => {
   await screen.findByLabelText('用户名')
   expect(screen.queryByRole('navigation')).toBeNull()
 })
+
+test('explains covers and announcements', async () => {
+  const at_ms = new Date(2027, 0, 2, 20, 15).getTime()
+  serve((request) =>
+    request.startsWith('GET /api/audit')
+      ? page([
+          entry(5, 'room.uncover'),
+          entry(4, 'room.cover'),
+          entry(3, 'room.unannounce'),
+          entry(2, 'room.announce', { detail: { at_ms, text: '新年' } }),
+        ])
+      : read(request, ROOM),
+  )
+  open('/audit')
+  for (const text of [
+    '移除封面',
+    '设置封面',
+    '取消预告',
+    '预告直播',
+    '开播时间：2027/1/2 20:15:00，内容：新年',
+  ])
+    expect(await screen.findByText(text)).toBeTruthy()
+})

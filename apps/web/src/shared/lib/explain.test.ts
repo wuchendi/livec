@@ -9,6 +9,7 @@ it.each([
     '主播的另一个房间还在直播，请先结束那一场',
   ],
   [new HttpError(401, 'signed_out'), '登录已过期，请重新登录'],
+  [new HttpError(413, ''), '文件太大了，请换一个小一点的'],
   [new HttpError(502, 'Service unavailable'), '服务暂时不可用，请稍后再试'],
   [
     new DOMException('', 'NotAllowedError'),
@@ -18,6 +19,11 @@ it.each([
 ])('explains %s', (error, text) => expect(explain(error)).toBe(text))
 
 it.each([
+  'invalid_time',
+  'invalid_announcement',
+  'invalid_picture',
+  'cover_not_found',
+  'broadcast_not_found',
   'recording_not_found',
   'clip_not_found',
   'invalid_range',

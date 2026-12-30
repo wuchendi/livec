@@ -80,7 +80,7 @@ export function Shell() {
       labels={shellLabelsZh}
     >
       <Outlet />
-      {role === 'admin' && <BrowserNotices />}
+      {role !== 'viewer' && <BrowserNotices />}
     </AppShell>
   )
 }

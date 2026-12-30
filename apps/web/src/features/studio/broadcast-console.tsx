@@ -1,6 +1,8 @@
 import { Link } from '@tanstack/react-router'
+import { ExternalLinkIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Chat } from '@/features/chat/chat'
+import { Figures } from '@/features/figures/figures'
 import type { Room } from '@/features/rooms/api'
 import {
   isActive,
@@ -18,6 +20,7 @@ import { PageHeader } from '@/shared/components/shell/layout/page-header'
 import { Button, buttonVariants } from '@/shared/components/ui/button'
 import { explain } from '@/shared/lib/explain'
 import { cn } from '@/shared/lib/utils'
+import { AnnouncementEditor } from './announcement-editor'
 import { BrowserPublisher } from './browser-publisher'
 import { ObsAddress } from './obs-address'
 
@@ -108,9 +111,15 @@ export function BroadcastConsole({ roomId }: { roomId: string }) {
             </Section>
           </>
         )}
+        <Section title="预告">
+          <AnnouncementEditor room={room} />
+        </Section>
         <div className="h-96">
           <Chat room={room} />
         </div>
+        <Section title="数据">
+          <Figures roomId={roomId} />
+        </Section>
       </PageBody>
     </>
   )
@@ -127,7 +136,8 @@ function Actions({ room }: { room: Room }) {
         target="_blank"
         className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }))}
       >
-        观众页面
+        <ExternalLinkIcon className="sm:hidden" />
+        <span className="max-sm:sr-only">观众页面</span>
       </Link>
       {isActive(room) ? (
         <ConfirmDialog
