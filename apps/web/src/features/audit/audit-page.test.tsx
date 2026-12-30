@@ -87,6 +87,43 @@ test('lists what happened, page by page', async () => {
   expect(requests).toContain('GET /api/audit?page=2')
 })
 
+test('explains who may enter a room and who was refused', async () => {
+  serve((request) =>
+    request.startsWith('GET /api/audit')
+      ? page([
+          entry(5, 'room.refuse_password', {
+            actor: null,
+            detail: { reason: 'wrong_password' },
+          }),
+          entry(4, 'room.uninvite', { detail: { user: 'bob' } }),
+          entry(3, 'room.invite', { detail: { user: 'ann' } }),
+          entry(2, 'room.update', {
+            detail: {
+              changes: { access: ['open', 'password'] },
+              is_password_reset: true,
+            },
+          }),
+          entry(1, 'room.create', {
+            detail: { name: '晚间节目', access: 'private' },
+          }),
+        ])
+      : read(request, ROOM),
+  )
+  open('/audit')
+  await screen.findByText('房间密码被拒')
+  for (const text of [
+    '未登录',
+    '原因：密码错误',
+    '取消邀请',
+    '用户：bob',
+    '邀请用户',
+    '用户：ann',
+    '重置了密码，访问权限：公开 → 密码',
+    '名称：晚间节目，访问权限：私密',
+  ])
+    expect(screen.getByText(text)).toBeTruthy()
+})
+
 test('filters start on the first page', async () => {
   const requests = serve((request) =>
     request.startsWith('GET /api/audit')

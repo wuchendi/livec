@@ -5,6 +5,7 @@ import { CollectionTable } from '@/shared/components/shell/collection/collection
 import type { ShellColumn } from '@/shared/components/shell/collection/columns'
 import { useShellNavigate } from '@/shared/components/shell/router'
 import { formatDate } from '@/shared/lib/format'
+import { AccessIcon } from './access-icon'
 import type { Room, Scope } from './api'
 import { MODE_LABELS, useRoomsQuery } from './api'
 import { StatusBadge } from './status-badge'
@@ -14,7 +15,12 @@ const COLUMNS: ShellColumn<Room>[] = [
     key: 'name',
     header: '房间',
     width: 'minmax(6rem,1fr)',
-    cell: (room) => room.name,
+    cell: (room) => (
+      <span className="flex items-center gap-1.5">
+        <span className="truncate">{room.name}</span>
+        <AccessIcon access={room.access} />
+      </span>
+    ),
   },
   {
     key: 'mode',
