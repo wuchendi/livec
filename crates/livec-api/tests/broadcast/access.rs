@@ -591,6 +591,76 @@ async fn viewers_of_a_lower_quality_who_lose_access_lose_it(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn a_new_password_ends_lower_qualities(pool: PgPool) {
+    let mut low = Low::new(pool, |_| {}).await;
+    let (app, room, stream) = (low.app.clone(), low.room, low.stream(720));
+    add_user(&app, "adm", Role::Admin).await;
+    low.show(stream, 0);
+    change(&app, room, json!({ "access": "password", "password": "first" })).await;
+    let path = format!("/api/rooms/{room}/playback/720");
+    let refused = (StatusCode::FORBIDDEN, json!({ "error": "room_password" }));
+    assert_eq!(body(answer(&app, "POST", &path, "", json!({})).await).await, refused);
+
+    let guest = Viewer::guest().with_pass(&app, room, "first").await;
+    let mut addresses = vec![];
+    for (name, cookies) in [("guest", &*guest.cookies), ("host", "__Host-livec=adm")] {
+        let (status, playback) = body(answer(&app, "POST", &path, cookies, json!({})).await).await;
+        assert_eq!(status, StatusCode::OK, "{playback}");
+        for way in ["flv", "whep"] {
+            let (client, address) = (format!("{name}-{way}"), playback[way].as_str().unwrap().to_owned());
+            assert!(play(&app, &client, stream, &address).await, "{client}");
+            low.list(&client, stream);
+            addresses.push(address);
+        }
+    }
+    low.reconciler.round().await.unwrap();
+    assert!(low.media.disconnected.lock().unwrap().is_empty());
+
+    change(&app, room, json!({ "password": "second" })).await;
+    low.reconciler.round().await.unwrap();
+    assert_eq!(*low.media.disconnected.lock().unwrap(), ["guest-flv", "guest-whep"]);
+    for address in &addresses[..2] {
+        assert!(!play(&app, "again", stream, address).await, "{address}");
+    }
+    assert_eq!(body(answer(&app, "POST", &path, &guest.cookies, json!({})).await).await, refused);
+    let guest = Viewer::guest().with_pass(&app, room, "second").await;
+    assert_eq!(answer(&app, "POST", &path, &guest.cookies, json!({})).await.status(), StatusCode::OK);
+}
+
+#[sqlx::test]
+async fn the_transcoder_needs_no_access(pool: PgPool) {
+    let mut low = Low::new(pool, |_| {}).await;
+    let (app, room, stream) = (low.app.clone(), low.room, low.stream(720));
+    let other = app.store.create_room(app.store.room(room).unwrap().owner_id.unwrap(), "b", Mode::Standard, "", None).await;
+    let other = other.unwrap();
+    low.show(stream, 0);
+    let first = json!({ "access": "password", "password": "first" });
+    change(&app, room, first.clone()).await;
+    change(&app, other, first).await;
+    let path = format!("/api/rooms/{room}/playback/720");
+    assert_eq!(answer(&app, "POST", &path, "__Host-livec=ann", json!({})).await.status(), StatusCode::OK);
+    let key = low.key().await;
+    let read = format!("?transcoder={key}");
+    assert!(low.connect("on_play", room.into(), read.clone()).await);
+    low.list("ffmpeg", room.into());
+
+    for closed in [json!({ "name": "a" }), json!({ "password": "second" }), json!({ "access": "private" })] {
+        change(&app, room, closed.clone()).await;
+        low.reconciler.round().await.unwrap();
+        assert!(low.media.disconnected.lock().unwrap().is_empty(), "after {closed}");
+        // Its key opens only the original of this room, and only in the way that FFmpeg reads it
+        assert!(low.connect("on_play", room.into(), read.clone()).await, "after {closed}");
+        assert!(!low.connect("on_play", room.into(), String::new()).await);
+        assert!(!low.connect("on_play", room.into(), format!("?transcoder={}", "0".repeat(64))).await);
+        assert!(!low.connect("on_play", other.into(), read.clone()).await);
+        for quality in [720, 480] {
+            assert!(!low.connect("on_play", low.stream(quality), format!("?vhost=low&transcoder={key}")).await);
+        }
+        assert_eq!(answer(&app, "GET", &format!("/api/rooms/{room}{read}"), "", json!({})).await.status(), StatusCode::FORBIDDEN);
+    }
+}
+
+#[sqlx::test]
 async fn an_open_room_that_becomes_private_keeps_who_is_invited(pool: PgPool) {
     let mut show = Show::new(pool).await;
     let (app, room) = (show.app.clone(), show.room);

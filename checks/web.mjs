@@ -99,6 +99,32 @@ await delayBelow(viewer, 'HLS', 12000);
 await check('the guest returns to WHEP without action', playsOver(guest, 'WHEP', 75));
 await delayBelow(guest, 'WHEP', 500);
 
+const setPassword = password => call(streamer, 'PATCH', `/rooms/${room}`, { access: 'password', password });
+const enter = async password => { await guest.getByLabel('房间密码', { exact: true }).fill(password); await button(guest, '进入').click(); };
+await setPassword('first pass');
+await check('a password keeps the guest out', shows(guest, '这个房间需要密码', 10).then(() => enter('first pass')));
+await check('the password brings the picture', playsOver(guest, 'WHEP'));
+// The page learns nothing from the service meanwhile, so only the server can end the media
+const held = [], detail = `**/api/rooms/${room}`;
+await guest.route(detail, route => { held.push(route); });
+await setPassword('second pass');
+await check('a new password ends the media at the server', guest.evaluate(async () => {
+  const start = performance.now();
+  let bytes = 0, at = start;
+  while (performance.now() - at < 2000) {
+    const now = (await window.received('video'))?.bytesReceived ?? bytes;
+    if (now !== bytes) { bytes = now; at = performance.now(); }
+    if (at - start > 10000) throw new Error('it still sends');
+    await new Promise(r => setTimeout(r, 100));
+  }
+  return at - start;
+}).then(ms => console.log(`media ended after ${ms.toFixed(0)} ms`)));
+await guest.unroute(detail);
+for (const route of held) await route.continue().catch(() => {});
+await check('the page asks for the new password', shows(guest, '这个房间需要密码', 10).then(() => enter('second pass')));
+await check('the new password brings the picture back over WHEP', playsOver(guest, 'WHEP'));
+await call(streamer, 'PATCH', `/rooms/${room}`, { access: 'open' });
+
 await viewer.unrouteAll();
 await viewer.reload();
 await check('viewer plays over WHEP again', playsOver(viewer, 'WHEP'));
@@ -172,7 +198,12 @@ if (isPrivate) {
   await guest.waitForTimeout(6000);
   const downloadThroughput = bytes / 6 * 0.6;
   console.log(`the original takes ${(bytes / 6 / 125).toFixed(0)} kbit/s; the network gets 60 % of it`);
+  // Chrome slows down only new connections, so the player changes to 480p before and returns to the original afterwards
+  await choose(guest, '480p');
+  await showsLines(guest, 480);
   await network.send('Network.emulateNetworkConditions', { offline: false, latency: 0, uploadThroughput: -1, downloadThroughput });
+  await choose(guest, '自动');
+  await check('the guest returns to the original', saysQuality(guest, '自动（原画）'));
   await check('a slow network brings the guest to 480p', saysQuality(guest, '自动（480p）', 50));
   await network.send('Network.emulateNetworkConditions', { offline: false, latency: 0, uploadThroughput: -1, downloadThroughput: -1 });
   await check('480p plays over FLV', showsLines(guest, 480).then(() => playsOver(guest, 'FLV')));

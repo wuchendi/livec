@@ -99,14 +99,17 @@ A module has only the files that it needs: `mod.rs` with its routes and handlers
 
 ## Measured media behaviour
 
-Measured on 2026-12-25 with SRS 7.0-r0, LiveKit 1.14.1, Egress 1.16.0 and Chrome 158 on one 8-core host. Inputs were 1080p30 at 4 Mbps over RTMP and 720p30 from the browser.
+Measured with SRS 7.0-r0, LiveKit 1.14.1 and Egress 1.16.0 in Chrome on one 8-core host. Inputs on 2026-12-25 were 1080p30 at 4 Mbps over RTMP and 720p30 from the browser. On 2026-12-30, with the settings for low delay below, they were a simple 720p30 picture with a clock from the browser in `checks/web.sh`, and 1080p30 at 4 Mbps over RTMP in `checks/transcode.sh`.
 
-| Path | Delay |
-|---|---|
-| RTMP to HTTP-FLV / HLS | 1.5 s / 8.8 s |
-| Browser to HTTP-FLV / HLS | 0.5 s / 9.6 s |
-| Between browsers on a stage | 50 to 70 ms |
-| Composite to HTTP-FLV / HLS | 1.6 s / 9.1 s |
+| Path | Delay | Measured |
+|---|---|---|
+| RTMP to HTTP-FLV / HLS | 1.5 s / 8.8 s | 2026-12-25 |
+| Browser to WHEP | 0.05 s | 2026-12-30 |
+| Browser to HTTP-FLV / HLS | 0.7 to 0.9 s / 10.1 to 10.6 s | 2026-12-30, two runs; FLV had 0.3 to 0.4 s with a single viewer |
+| Browser to 480p over WHEP | 0.1 s | 2026-12-30 |
+| 720p or 480p over HTTP-FLV, compared with the original | 0.02 s more | 2026-12-30 |
+| Between browsers on a stage | 50 to 70 ms | 2026-12-25 |
+| Composite to HTTP-FLV / HLS | 1.6 s / 9.1 s | 2026-12-25 |
 
 One composite of four simple test pictures takes 1.6 to 2.1 cores and about 860 MB. Real cameras cost more.
 

@@ -129,7 +129,7 @@ it('renames a room', async () => {
 
 /** Opens the menu of modes and gives its texts. */
 async function modes() {
-  await user.click(await screen.findByRole('combobox'))
+  await user.click(await screen.findByRole('combobox', { name: '直播模式' }))
   return (await screen.findAllByRole('option')).map((o) => o.textContent)
 }
 
@@ -143,7 +143,10 @@ it('offers co-hosting where it runs', async () => {
   await user.click(screen.getByRole('button', { name: '创建' }))
   await waitFor(() =>
     expect(changes).toEqual([
-      ['POST /api/rooms', { name: '新节目', mode: 'cohost', description: '' }],
+      [
+        'POST /api/rooms',
+        { name: '新节目', mode: 'cohost', description: '', access: 'open' },
+      ],
     ]),
   )
 })
@@ -163,9 +166,9 @@ it('switches a co-host room to standard where co-hosting does not run', async ()
   service()
   open('/studio')
   await user.click(await screen.findByRole('button', { name: '编辑 晚间节目' }))
-  expect((await screen.findByRole('combobox')).textContent).toContain(
-    '连麦直播',
-  )
+  expect(
+    (await screen.findByRole('combobox', { name: '直播模式' })).textContent,
+  ).toContain('连麦直播')
   expect(screen.getByText(/没有启用连麦/)).toBeDefined()
   await modes()
   await user.click(screen.getByRole('option', { name: '单人直播' }))
@@ -174,7 +177,12 @@ it('switches a co-host room to standard where co-hosting does not run', async ()
     expect(changes).toEqual([
       [
         'PATCH /api/rooms/r1',
-        { name: '晚间节目', mode: 'standard', description: '' },
+        {
+          name: '晚间节目',
+          mode: 'standard',
+          description: '',
+          access: 'open',
+        },
       ],
     ]),
   )
