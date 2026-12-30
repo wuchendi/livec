@@ -42,6 +42,7 @@ bash checks/rust.sh          # format, lint and test the service
 bash checks/alerts.sh        # configuration of Prometheus and Alertmanager, and the alert rules
 bash checks/core.sh          # core flow against a real SRS
 bash checks/cohost.sh        # co-host show in a browser
+bash checks/effects.sh       # effects of camera and microphone in a browser
 bash checks/recording.sh     # recording and replay
 bash checks/install.sh       # installation, upgrade, backup and restore
 bash checks/web.sh           # web app in a browser, against the development site
@@ -49,7 +50,7 @@ bash checks/web.sh users     # the same for users and roles
 bash checks/web.sh publish   # the same for publishing from a phone and sharing a screen
 ```
 
-The scripts need Docker, npm and access to the image and npm registries. They build the images themselves and publish no host ports. `web.sh` and `web.sh publish` cannot run at the same time, because both go live as admin.
+The scripts need Docker, npm and access to the image and npm registries; `effects.sh` also downloads a photo from Wikimedia Commons. They build the images themselves and publish no host ports. `web.sh` and `web.sh publish` cannot run at the same time, because both go live as admin.
 
 After a push to `main`, CI publishes the images as `ghcr.io/wuchendi/livec-api` and `livec-front`.
 

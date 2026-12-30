@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-30 10:26 [progress]
+
+Security fix: a path with encoded slashes reached the management API of SRS through the front without a sign-in, where somebody could list and disconnect streams and viewers. The front now passes only fixed paths to SRS for FLV and WHIP. Every installation has to be updated. Verified by hand on the development site; a check follows with the low-delay playback.
+
 ## 2026-12-30 09:17 [decision]
 
 Meetings are built on LiveKit as a part of the product instead of running a separate conferencing system. Effects run in the browser of the user, several qualities are transcoded on the server on demand, and adaptive quality is no longer out of scope. The requirements have milestones M5 to M7, and plan 20261230-0917-live-extension-and-meetings splits them into ten tasks.

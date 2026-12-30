@@ -73,12 +73,14 @@
 		}
 	}
 
-	# SRS asks the service about each of these connections
+	# SRS asks the service about each of these connections. It reads encoded paths differently, which could open its
+	# management API, so it only gets paths written here
 	@flv {
 		method GET
-		path_regexp ^/live/[0-9a-f-]{36}\.flv$
+		path_regexp flv ^/live/([0-9a-f-]{36})\.flv$
 	}
 	handle @flv {
+		rewrite /live/{re.flv.1}.flv
 		import srs
 	}
 	@publish {
@@ -86,6 +88,7 @@
 		path /rtc/v1/whip/
 	}
 	handle @publish {
+		rewrite /rtc/v1/whip/
 		import srs
 	}
 
