@@ -27,17 +27,24 @@ use crate::{
     error::ApiError,
     kit::client::Client,
     modules::{
-        account, audit, broadcast, chat, hook, notification, playback, recording,
+        account, audit, broadcast, chat, hook, notification, playback, recording, report,
         room::{self, Room},
-        stage,
+        stage, word,
     },
 };
 
 const REQUEST_SECONDS: u64 = 10;
 const MAX_BODY: usize = 64 * 1024;
+/// The longest list of blocked words has about 200 KB.
+const MAX_WORDS_BODY: usize = 256 * 1024;
 
 pub fn public_router(app: Arc<App>) -> Router {
-    Router::new()
+    // Both read the body, so the limit of its size is outside
+    let change = |routes: Router<Arc<App>>, max_body| {
+        let changes = middleware::from_fn_with_state(app.changes.clone(), finish_changes);
+        routes.layer(changes).layer(DefaultBodyLimit::max(max_body))
+    };
+    let routes = Router::new()
         .route("/livez", get(|| async { "ok" }))
         .merge(account::router())
         .merge(audit::router())
@@ -46,11 +53,12 @@ pub fn public_router(app: Arc<App>) -> Router {
         .merge(notification::router())
         .merge(playback::router())
         .merge(recording::router())
+        .merge(report::router())
         .merge(room::router())
-        .merge(stage::router())
+        .merge(stage::router());
+    change(routes, MAX_BODY)
+        .merge(change(word::router(), MAX_WORDS_BODY))
         .with_state(app.clone())
-        .layer(middleware::from_fn_with_state(app.changes.clone(), finish_changes))
-        .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(middleware::from_fn(limit_time))
         .layer(middleware::from_fn(auth::refuse_other_sites))
         .layer(middleware::from_fn_with_state(app, log_request))

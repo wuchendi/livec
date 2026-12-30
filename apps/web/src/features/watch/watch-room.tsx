@@ -6,8 +6,9 @@ import { Chat } from '@/features/chat/chat'
 import { LivePlayer } from '@/features/player/live-player'
 import { ReplayList } from '@/features/replay/replay-list'
 import type { Room } from '@/features/rooms/api'
-import { isActive, useRoomQuery } from '@/features/rooms/api'
+import { isActive, isRefusal, useRoomQuery } from '@/features/rooms/api'
 import { Online } from '@/features/rooms/online'
+import { RefusedRoom } from '@/features/rooms/refused-room'
 import { StatusBadge } from '@/features/rooms/status-badge'
 import { GuestStage } from '@/features/stage/guest-stage'
 import { ModeToggle } from '@/shared/components/mode-toggle'
@@ -44,13 +45,20 @@ export function WatchRoom({ roomId }: { roomId: string }) {
     return (
       <>
         <PageHeader title="直播间" actions={guestActions} />
-        <Notice title="打不开这个房间" description={explain(error)}>
-          {!isGuest && (
-            <Link to="/" className={cn(buttonVariants({ variant: 'outline' }))}>
-              返回房间列表
-            </Link>
-          )}
-        </Notice>
+        {isRefusal(error) ? (
+          <RefusedRoom roomId={roomId} refusal={error} />
+        ) : (
+          <Notice title="打不开这个房间" description={explain(error)}>
+            {!isGuest && (
+              <Link
+                to="/"
+                className={cn(buttonVariants({ variant: 'outline' }))}
+              >
+                返回房间列表
+              </Link>
+            )}
+          </Notice>
+        )}
       </>
     )
   }
