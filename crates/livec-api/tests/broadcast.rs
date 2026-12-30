@@ -2,6 +2,8 @@
 
 #[path = "broadcast/access.rs"]
 mod access;
+#[path = "broadcast/transcodes.rs"]
+mod transcodes;
 
 use std::{
     collections::HashMap,
@@ -22,11 +24,15 @@ use futures_util::{FutureExt, StreamExt};
 use livec_api::{
     app::{App, Config},
     http::{internal_router, public_router},
-    kit::credential::{hash, unix_now},
+    kit::{
+        credential::{hash, unix_now},
+        stream::Stream,
+    },
     modules::{
         account::{Role, User},
         broadcast::{EndReason, PublishCredential, Status},
         notification::{self, Alertmanager},
+        playback::Transcoding,
         recording::ExpiredRecording,
         room::{Access, Changed, Mode, RoomEdit},
         stage::Accepted,
@@ -34,7 +40,7 @@ use livec_api::{
     reconciler::Reconciler,
     servers::{
         livekit::{LiveKit, Person, Stage, StageError, StageState},
-        srs::{Delivery, LiveStream, MediaError, Player},
+        srs::{Delivery, LiveStream, MediaError, Player, Transcoded},
     },
     store::Store,
 };
@@ -60,13 +66,14 @@ const VHOST: &str = "__defaultVhost__";
 struct FakeMedia {
     streams: Arc<Mutex<Option<HashMap<String, LiveStream>>>>,
     players: Arc<Mutex<Option<Vec<Player>>>>,
+    transcodes: Arc<Mutex<HashMap<String, Transcoded>>>,
     disconnected: Arc<Mutex<Vec<String>>>,
 }
 
 impl FakeMedia {
     fn show(&self, streams: &[(Uuid, &str, bool)]) {
         let map = streams.iter().map(|(room, client, has_picture)| {
-            (room.to_string(), LiveStream { client_id: (*client).into(), has_picture: *has_picture })
+            (room.to_string(), LiveStream { client_id: (*client).into(), short_side: has_picture.then_some(1080) })
         });
         *self.streams.lock().unwrap() = Some(map.collect());
     }
@@ -79,6 +86,10 @@ impl FakeMedia {
 impl Delivery for FakeMedia {
     async fn live_streams(&self) -> Result<HashMap<String, LiveStream>, MediaError> {
         self.streams.lock().unwrap().clone().ok_or_else(|| MediaError::Answer("down".into()))
+    }
+
+    async fn transcodes(&self) -> Result<HashMap<String, Transcoded>, MediaError> {
+        Ok(self.transcodes.lock().unwrap().clone())
     }
 
     async fn players(&self) -> Result<Vec<Player>, MediaError> {
@@ -463,6 +474,13 @@ fn config(directory: &std::path::Path, telegram_url: &str) -> Config {
         },
         telegram_url: telegram_url.into(),
         has_cohost: true,
+        transcoding: Transcoding {
+            ffmpeg: "/nonexistent".into(),
+            rtmp_url: "rtmp://srs".into(),
+            limit: 2,
+            keep: Duration::from_secs(60),
+            start_within: Duration::from_secs(5),
+        },
     }
 }
 

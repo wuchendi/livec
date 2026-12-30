@@ -20,6 +20,7 @@ use crate::{
         audit::Subject,
         chat::Presence,
         notification::{Alertmanager, Sender},
+        playback::{Transcoder, Transcoding},
         room::Mode,
     },
     servers::livekit::LiveKit,
@@ -39,11 +40,13 @@ pub struct Config {
     pub telegram_url: String,
     /// This installation offers co-hosting.
     pub has_cohost: bool,
+    pub transcoding: Transcoding,
 }
 
 pub struct App {
     pub store: Store,
     pub signer: PlaybackSigner,
+    pub transcoder: Arc<Transcoder>,
     pub wake: Arc<Notify>,
     /// Ends the open chats, which would otherwise keep the service from stopping.
     pub stop: CancellationToken,
@@ -84,6 +87,7 @@ impl App {
             store,
             stage,
             signer: PlaybackSigner::new(&config.playback_secret),
+            transcoder: Arc::new(Transcoder::new(config.transcoding)),
             wake: Arc::new(Notify::new()),
             stop: CancellationToken::new(),
             changes: TaskTracker::new(),

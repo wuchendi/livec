@@ -55,6 +55,7 @@ pub struct Metrics {
     requests: Histograms,
     broadcasts: Family<Label, Gauge<i64, AtomicI64>>,
     online: Gauge<i64, AtomicI64>,
+    transcodes: Gauge<i64, AtomicI64>,
     playback: Family<Label, Counter<f64, AtomicU64>>,
     first_picture: Histogram,
     refresh: Histogram,
@@ -71,6 +72,7 @@ impl Metrics {
             requests,
             broadcasts: Family::default(),
             online: Gauge::default(),
+            transcodes: Gauge::default(),
             playback: Family::default(),
             first_picture: Histogram::new([0.25, 0.5, 1.0, 2.0, 3.0, 5.0, 8.0, 15.0, 30.0]),
             refresh,
@@ -84,6 +86,7 @@ impl Metrics {
         registry.register("request_seconds", "Time to answer a request, by kind of status", self.requests.clone());
         registry.register("broadcasts", "Broadcasts that have not ended, by status", self.broadcasts.clone());
         registry.register("people_online", "People in rooms, without the owners", self.online.clone());
+        registry.register("transcodes", "Lower qualities that are produced now", self.transcodes.clone());
         registry.register("playback_seconds", "Time that players report, playing or stalled", self.playback.clone());
         registry.register("first_picture_seconds", "Time until players show a picture", self.first_picture.clone());
         registry.register("refresh_seconds", "Time to read the rooms into memory", self.refresh.clone());
@@ -115,13 +118,14 @@ impl Metrics {
     }
 
     /// Gives everything as text, with the state of this moment.
-    pub fn render(&self, broadcasts: &HashMap<Status, usize>, online: usize) -> Result<String, fmt::Error> {
+    pub fn render(&self, broadcasts: &HashMap<Status, usize>, online: usize, transcodes: usize) -> Result<String, fmt::Error> {
         let number = |count: usize| i64::try_from(count).unwrap_or(i64::MAX);
         for (status, name) in [(Status::Ready, "ready"), (Status::Live, "live"), (Status::Interrupted, "interrupted")] {
             let count = broadcasts.get(&status).copied().unwrap_or_default();
             self.broadcasts.get_or_create(&[("status", name)]).set(number(count));
         }
         self.online.set(number(online));
+        self.transcodes.set(number(transcodes));
         let mut text = String::new();
         encode(&mut text, &self.registry)?;
         Ok(text)

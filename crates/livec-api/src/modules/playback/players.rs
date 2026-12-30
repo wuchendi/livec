@@ -8,14 +8,14 @@ use std::{
 
 use uuid::Uuid;
 
-use crate::{modules::room::Holder, servers::srs::Player};
+use crate::{kit::stream::Stream, modules::room::Holder, servers::srs::Player};
 
 /// The media server may list a player only a moment after its callback.
 const UNLISTED: Duration = Duration::from_secs(10);
 
 struct Connection {
-    room: Uuid,
-    holder: Holder,
+    /// Room and holder; missing for a transcode, which the service itself lets in.
+    viewer: Option<(Uuid, Holder)>,
     since: Instant,
 }
 
@@ -29,14 +29,22 @@ impl Players {
     }
 
     pub fn add(&self, client: &str, room: Uuid, holder: Holder) {
-        self.connections().insert(client.to_owned(), Connection { room, holder, since: Instant::now() });
+        self.insert(client, Some((room, holder)));
+    }
+
+    pub fn add_transcode(&self, client: &str) {
+        self.insert(client, None);
+    }
+
+    fn insert(&self, client: &str, viewer: Option<(Uuid, Holder)>) {
+        self.connections().insert(client.to_owned(), Connection { viewer, since: Instant::now() });
     }
 
     pub fn is_empty(&self) -> bool {
         self.connections().is_empty()
     }
 
-    /// Gives room and holder of the listed players and forgets those that are gone. An unknown one counts as a guest without a
+    /// Gives room and holder of the listed viewers and forgets those that are gone. An unknown one counts as a guest without a
     /// pass, unless it just connected.
     pub fn identify(&self, listed: &[Player]) -> Vec<(String, (Uuid, Holder))> {
         self.identify_at(listed, Instant::now())
@@ -48,9 +56,9 @@ impl Players {
         connections
             .retain(|id, connection| ids.contains(id.as_str()) || now.saturating_duration_since(connection.since) < UNLISTED);
         let identified = listed.iter().filter_map(|player| {
-            let known = connections.get(&player.client_id).map(|c| (c.room, c.holder.clone()));
-            let unknown = || player.is_settled.then_some((player.stream.parse().ok()?, Holder::default()));
-            Some((player.client_id.clone(), known.or_else(unknown)?))
+            let unknown = || player.is_settled.then_some((player.stream.parse::<Stream>().ok()?.room, Holder::default()));
+            let viewer = connections.get(&player.client_id).map_or_else(unknown, |known| known.viewer.clone());
+            Some((player.client_id.clone(), viewer?))
         });
         identified.collect()
     }
@@ -75,5 +83,15 @@ mod tests {
         assert!(!players.is_empty());
         players.identify_at(&[listed("b", true)], later(60));
         assert!(players.is_empty());
+    }
+
+    #[test]
+    fn viewers_of_lower_qualities_belong_to_the_room_and_transcodes_to_nobody() {
+        let players = Players::default();
+        let room = Uuid::new_v4();
+        let listed = |id: &str, stream: String| Player { client_id: id.into(), stream, is_settled: true };
+        players.add_transcode("ffmpeg");
+        let answer = players.identify(&[listed("ffmpeg", room.to_string()), listed("viewer", format!("{room}-720"))]);
+        assert_eq!(answer, [("viewer".into(), (room, Holder::default()))]);
     }
 }

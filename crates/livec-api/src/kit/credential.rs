@@ -6,6 +6,8 @@ use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use super::stream::Stream;
+
 pub fn random_secret() -> String {
     hex::encode(rand::random::<[u8; 32]>())
 }
@@ -54,22 +56,23 @@ impl PlaybackSigner {
     }
 
     /// Parameters of an FLV or WHEP address. `holder` has the parameters that tell for whom it is, or is empty.
-    pub fn query(&self, room: Uuid, holder: &str, expires: u64) -> String {
+    pub fn query(&self, stream: impl Into<Stream>, holder: &str, expires: u64) -> String {
         let signed = format!("exp={expires}{holder}");
-        let signature = self.sign(CONNECTION, &room.to_string(), &signed);
+        let signature = self.sign(CONNECTION, &stream.into().to_string(), &signed);
         format!("{signed}&sig={signature}")
     }
 
     /// Checks the parameters of an FLV or WHEP address. They must be exactly as signed, so nothing can be added or repeated.
-    pub fn verify(&self, room: Uuid, query: &str, now: u64) -> bool {
+    pub fn verify(&self, stream: impl Into<Stream>, query: &str, now: u64) -> bool {
         let Some((signed, signature)) = query.rsplit_once("&sig=") else { return false };
         let expires = signed.strip_prefix("exp=").and_then(|rest| rest.split('&').next()?.parse::<u64>().ok());
-        expires.is_some_and(|expires| expires > now) && self.is_signed(CONNECTION, &room.to_string(), signed, signature)
+        expires.is_some_and(|expires| expires > now) && self.is_signed(CONNECTION, &stream.into().to_string(), signed, signature)
     }
 
-    /// Path of the playlist of a live room.
-    pub fn live(&self, room: Uuid, expires: u64) -> String {
-        self.playlist("live", &room.to_string(), expires)
+    /// Path of the playlist of a live stream.
+    pub fn live(&self, stream: impl Into<Stream>, expires: u64) -> String {
+        let stream = stream.into();
+        self.playlist(stream.app(), &stream.to_string(), expires)
     }
 
     /// Path of the playlist of a replay.
@@ -82,11 +85,11 @@ impl PlaybackSigner {
         format!("/{kind}/{subject}/{expires}/{}/index.m3u8", self.sign(kind, subject, &expires.to_string()))
     }
 
-    /// Gives the room of a playlist or segment when its path is signed.
-    pub fn verify_file(&self, path: &str, now: u64) -> Option<Uuid> {
+    /// Gives the stream of a playlist or segment when its path is signed; for a replay, the original of its room.
+    pub fn verify_file(&self, path: &str, now: u64) -> Option<Stream> {
         let parts: Vec<&str> = path.split('/').collect();
-        let (kind, room, subject, [expires, signature, file]) = match parts[..] {
-            ["", "live", room, ref rest @ ..] => ("live", room, room.to_owned(), rest.try_into().ok()?),
+        let (kind, stream, subject, [expires, signature, file]) = match parts[..] {
+            ["", kind @ ("live" | "low"), stream, ref rest @ ..] => (kind, stream, stream.to_owned(), rest.try_into().ok()?),
             ["", "replay", room, broadcast, ref rest @ ..] => {
                 ("replay", room, format!("{room}/{broadcast}"), rest.try_into().ok()?)
             }
@@ -97,7 +100,7 @@ impl PlaybackSigner {
             && file.chars().all(|c| c.is_ascii_alphanumeric() || "-.".contains(c));
         let is_valid = expires.parse::<u64>().is_ok_and(|expires| expires > now);
         let is_open = is_plain && is_valid && self.is_signed(kind, &subject, expires, signature);
-        is_open.then(|| room.parse().ok()).flatten()
+        is_open.then(|| stream.parse().ok()).flatten()
     }
 }
 
@@ -113,9 +116,12 @@ mod tests {
     fn file_signature_covers_the_directory() {
         let signer = PlaybackSigner::new("secret");
         let (room, broadcast) = (Uuid::new_v4(), Uuid::new_v4());
-        for path in [signer.live(room, 100), signer.replay(room, broadcast, 100)] {
-            assert_eq!(signer.verify_file(&path, 99), Some(room));
-            assert_eq!(signer.verify_file(&path.replace("index.m3u8", "0-00001.ts"), 99), Some(room));
+        let (original, low) = (Stream::from(room), Stream { room, quality: Some(720) });
+        let paths =
+            [(signer.live(room, 100), original), (signer.live(low, 100), low), (signer.replay(room, broadcast, 100), original)];
+        for (path, stream) in paths {
+            assert_eq!(signer.verify_file(&path, 99), Some(stream));
+            assert_eq!(signer.verify_file(&path.replace("index.m3u8", "0-00001.ts"), 99), Some(stream));
             assert_eq!(signer.verify_file(&path, 100), None, "expired");
             assert_eq!(signer.verify_file(&path.replace("/100/", "/200/"), 99), None, "changed expiry");
             for id in [room, broadcast].map(|id| id.to_string()).iter().filter(|id| path.contains(*id)) {
@@ -174,6 +180,20 @@ mod tests {
             String::new(),
         ] {
             assert!(!signer.verify(room, &changed, 99), "{changed}");
+        }
+    }
+
+    #[test]
+    fn a_signature_opens_one_quality() {
+        let signer = PlaybackSigner::new("secret");
+        let room = Uuid::new_v4();
+        let streams = [None, Some(720), Some(480)].map(|quality| Stream { room, quality });
+        let signature = |path: &str| path.rsplit('/').nth(1).unwrap().to_owned();
+        for (own, other) in streams.iter().flat_map(|own| streams.iter().map(move |other| (*own, *other))) {
+            assert_eq!(signer.verify(other, &signer.query(own, "", 100), 99), own == other, "{own} as {other}");
+            let (path, wrong) = (signer.live(own, 100), signer.live(other, 100));
+            let changed = path.replace(&signature(&path), &signature(&wrong));
+            assert_eq!(signer.verify_file(&changed, 99).is_some(), own == other, "{own} with the signature of {other}");
         }
     }
 
