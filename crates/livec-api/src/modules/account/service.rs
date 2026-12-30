@@ -17,7 +17,7 @@ pub enum AccountError {
     Hash(String),
 }
 
-pub(super) type Result<T> = std::result::Result<T, AccountError>;
+pub(crate) type Result<T> = std::result::Result<T, AccountError>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum WeakPassword {
@@ -47,13 +47,13 @@ async fn password_work<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'sta
     tokio::task::spawn_blocking(work).await.map_err(|e| AccountError::Hash(e.to_string()))
 }
 
-pub(super) async fn hash_password(password: &str) -> Result<String> {
+pub(crate) async fn hash_password(password: &str) -> Result<String> {
     let password = password.to_owned();
     let hashed = password_work(move || Argon2::default().hash_password(password.as_bytes()).map(|h| h.to_string()));
     hashed.await?.map_err(|e| AccountError::Hash(e.to_string()))
 }
 
-pub(super) async fn is_password(password: &str, stored: String) -> Result<bool> {
+pub(crate) async fn is_password(password: &str, stored: String) -> Result<bool> {
     let password = password.to_owned();
     password_work(move || Argon2::default().verify_password(password.as_bytes(), stored.as_str()).is_ok()).await
 }

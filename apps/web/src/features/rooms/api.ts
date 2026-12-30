@@ -36,7 +36,8 @@ export interface Room {
 
 export interface RoomDetail {
   room: Room
-  playback: { flv: string; hls: string }
+  /** Signed addresses; `whep` is null in co-host rooms. */
+  playback: { whep: string | null; flv: string; hls: string }
 }
 
 export const isActive = (room: Room) =>

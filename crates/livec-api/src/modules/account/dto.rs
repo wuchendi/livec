@@ -1,8 +1,17 @@
-//! Requests about users and sessions.
+//! Requests and answers about users and sessions.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-use super::Role;
+use super::{Role, User};
+
+/// The signed-in user, and what the web app may offer.
+#[derive(Serialize)]
+pub struct Me {
+    #[serde(flatten)]
+    pub user: User,
+    /// This installation offers co-hosting.
+    pub cohost: bool,
+}
 
 #[derive(Deserialize)]
 pub struct Login {
