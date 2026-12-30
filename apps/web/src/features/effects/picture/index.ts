@@ -21,7 +21,9 @@ export interface PictureEffects {
   stop: () => void
 }
 
-const PATIENCE_MS = 20_000
+/** Seconds without a picture, until the first one with new settings and after it. */
+const PATIENCE = 20
+const SILENCE = 5
 
 const changesNothing = (settings: PictureSettings) =>
   !settings.smooth &&
@@ -41,8 +43,13 @@ export function startPicture(
 ): Promise<PictureEffects> {
   let output: PictureOutput | undefined
   let way: Way | undefined
+  /** Shows its last picture until the way in the page has one. */
+  let silentWay: Way | undefined
+  let isInWorker = false
   let change: Change = { id: 0, imageId: 0, settings }
-  let patience: ReturnType<typeof setTimeout> | undefined
+  let watch: ReturnType<typeof setInterval> | undefined
+  let isWaiting = false
+  let silence = 0
   let isStopped = false
   let resolve: (effects: PictureEffects) => void
 
@@ -55,17 +62,19 @@ export function startPicture(
   }
 
   function detach() {
-    const former = way
-    way = undefined
-    clearTimeout(patience)
-    return former
+    const former = [silentWay, way]
+    silentWay = way = undefined
+    clearInterval(watch)
+    return () => {
+      for (const each of former) each?.stop()
+    }
   }
 
   /** Shows the plain camera before the processed track ends. */
   function showCamera(state: 'plain' | 'failed') {
-    const former = detach()
+    const stopFormer = detach()
     show(camera, state)
-    former?.stop()
+    stopFormer()
   }
 
   function fail(error: unknown) {
@@ -73,8 +82,31 @@ export function startPicture(
     showCamera('failed')
   }
 
+  function wait() {
+    isWaiting = true
+    silence = 0
+  }
+
+  /** The worker does not come back, because it would fail again. */
+  function goToPage() {
+    silentWay = way
+    void silentWay?.releaseCamera()
+    wait()
+    open(false)
+  }
+
+  /** Acts when no picture comes from a camera that delivers. Counts seconds, because the clock goes on while a device sleeps. */
+  function check() {
+    if (output && (camera.muted || camera.readyState === 'ended')) silence = 0
+    else if (++silence >= (isWaiting ? PATIENCE : SILENCE)) {
+      if (isInWorker) goToPage()
+      else fail(new Error('No picture in time'))
+    }
+  }
+
   /** Runs a report only while its way is in use, so a failure counts once. */
-  function open(isInWorker: boolean) {
+  function open(inWorker: boolean) {
+    isInWorker = inWorker
     const ifCurrent =
       <T extends unknown[]>(run: (...args: T) => void) =>
       (...args: T) => {
@@ -82,17 +114,16 @@ export function startPicture(
       }
     const report: Report = {
       picture: ifCurrent((track, { id, isReduced }) => {
-        if (id === change.id) clearTimeout(patience)
+        if (id === change.id) isWaiting = false
+        if (!isWaiting) silence = 0
         show(track, isReduced ? 'reduced' : 'full')
+        silentWay?.stop()
+        silentWay = undefined
       }),
       fail: ifCurrent(fail),
     }
-    const giveUp = ifCurrent(() => {
-      way?.stop()
-      open(false)
-    })
-    const own = isInWorker
-      ? openWorkerWay(camera, change, report, giveUp)
+    const own = inWorker
+      ? openWorkerWay(camera, change, report, ifCurrent(goToPage))
       : openPageWay(camera, change, report)
     way = own
   }
@@ -105,11 +136,9 @@ export function startPicture(
       settings: { ...next },
     }
     if (changesNothing(next)) return showCamera('plain')
-    clearTimeout(patience)
-    patience = setTimeout(
-      () => fail(new Error('No picture in time')),
-      PATIENCE_MS,
-    )
+    clearInterval(watch)
+    watch = setInterval(check, 1000)
+    wait()
     if (way) way.change(change)
     else open('OffscreenCanvas' in globalThis)
   }
@@ -125,13 +154,14 @@ export function startPicture(
     setCamera(next) {
       if (isStopped) return
       camera = next
+      silence = 0
       if (way) way.setCamera(next)
       if (output!.state === 'plain' || output!.state === 'failed')
         show(next, output!.state)
     },
     stop() {
       isStopped = true
-      detach()?.stop()
+      detach()()
     },
   }
 

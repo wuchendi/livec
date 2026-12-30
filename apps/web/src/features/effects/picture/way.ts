@@ -25,6 +25,7 @@ export interface Way {
 }
 
 export interface Report {
+  /** After every new picture, so that a silent way can be noticed. */
   picture: (track: MediaStreamTrack, drawn: Drawn) => void
   fail: (error: unknown) => void
 }
@@ -76,7 +77,6 @@ export type ToWorker =
   | { type: 'camera'; feed: Feed }
   | { type: 'release' }
   | { type: 'change'; change: Change }
-  | { type: 'ping' }
   | { type: 'stop' }
 
 export type FromWorker =
@@ -85,4 +85,3 @@ export type FromWorker =
   | { type: 'picture'; drawn: Drawn }
   | { type: 'failed'; message: string }
   | { type: 'released' }
-  | { type: 'pong' }

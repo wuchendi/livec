@@ -8,6 +8,7 @@ import type { PictureSettings } from '@/features/effects/settings'
 /** Stand-ins for the media classes that the test environment lacks. */
 export class FakeTrack extends EventTarget {
   isStopped = false
+  muted = false
   private isEnabled = true
   constructor(
     readonly kind: 'video' | 'audio',
@@ -20,6 +21,9 @@ export class FakeTrack extends EventTarget {
   }
   set enabled(isEnabled) {
     this.isEnabled = isEnabled
+  }
+  get readyState() {
+    return this.isStopped ? 'ended' : 'live'
   }
   /** Tells whether sound comes out, also when `enabled` is hidden. */
   isSilent = () => !this.isEnabled || this.isStopped

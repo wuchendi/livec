@@ -2,21 +2,25 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { Report } from './measure'
 import { measurePlayback } from './measure'
 
-let video: { currentTime: number; paused: boolean }
+let player: { position: () => number; isPaused: () => boolean }
+let position: number
+let isPaused: boolean
 let reports: Report[]
 let stop: () => void
 
 beforeEach(() => {
   vi.useFakeTimers()
-  video = { currentTime: 0, paused: false }
+  position = 0
+  isPaused = false
+  player = { position: () => position, isPaused: () => isPaused }
   reports = []
-  stop = measurePlayback(video as HTMLVideoElement, (r) => reports.push(r))
+  stop = measurePlayback(player, (r) => reports.push(r))
 })
 afterEach(() => vi.useRealTimers())
 
 function pass(ms: number, isMoving: boolean) {
   for (let i = 0; i < ms; i += 250) {
-    if (isMoving) video.currentTime += 0.25
+    if (isMoving) position += 0.25
     vi.advanceTimersByTime(250)
   }
 }
@@ -45,9 +49,11 @@ it('reports every 30 s and starts over', () => {
 
 it('does not count pauses by the viewer or a sleeping computer', () => {
   pass(1000, true)
-  video.paused = true
-  pass(5000, false)
-  video.paused = false
+  isPaused = true
+  pass(2000, false)
+  // Over WebRTC pictures go on arriving
+  pass(3000, true)
+  isPaused = false
   vi.setSystemTime(Date.now() + 3_600_000)
   const now = performance.now()
   vi.spyOn(performance, 'now').mockImplementation(() => now + 3_600_000)

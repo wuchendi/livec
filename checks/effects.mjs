@@ -187,8 +187,6 @@ await check('the viewer hears the changed volume', (async () => expect(Math.abs(
 await call(streamer, 'POST', '/users', { username: 'second', password: 'rain on a tin roof', role: 'streamer' });
 const second = await open('second', true);
 await signIn(second, '/studio', 'second', 'rain on a tin roof');
-const { id: other } = await call(second, 'POST', '/rooms', { name: 'background', mode: 'standard' });
-await second.goto(`${SITE}/rooms/${other}`);
 const { webSocketDebuggerUrl } = await (await fetch('http://127.0.0.1:9223/json/version')).json();
 const socket = new WebSocket(webSocketDebuggerUrl), answers = new Map();
 await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
@@ -222,6 +220,9 @@ const movement = () => second.evaluate(async () => {
 });
 
 for (const way of ['worker', 'fallback']) {
+  // A room of its own, because SRS may still hold the stream of the former tab for some seconds
+  const { id: other } = await call(second, 'POST', '/rooms', { name: way, mode: 'standard' });
+  await second.goto(`${SITE}/rooms/${other}`);
   const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
   const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
   const run = async expression => (await send('Runtime.evaluate', { expression, userGesture: true, awaitPromise: true, returnByValue: true }, sessionId)).result.value;
@@ -266,6 +267,29 @@ await worker.evaluate(() => { for (const context of self.contexts) context.getEx
 await check('after a lost WebGL context the viewer sees the plain camera', watches(isPlain));
 await check('the streamer is told so', shows(streamer, '背景特效已停止'));
 await check('the broadcast goes on', (async () => expect(whips() === 1 && await status() === 'live', `${whips()} ${await status()}`))());
+
+// Chrome can lose track of a picture on its way through the graphics card; then it takes no more of them
+await openDialog();
+await slide('磨皮', 'ArrowLeft');
+await closeDialog();
+await check('a change brings the effects back', watches(isGreyPicture));
+await streamer.getByText('背景特效已停止').waitFor({ state: 'detached' });
+await streamer.workers().at(-1).evaluate(() => { WritableStreamDefaultWriter.prototype.write = () => new Promise(() => {}); });
+const frames = () => viewer.evaluate(() => document.querySelector('video').getVideoPlaybackQuality().totalVideoFrames);
+const counts = [];
+await check('when the browser takes no more pictures, others follow and never show the room', until(async () => {
+  const seen = await look(viewer, '直播画面');
+  // The player may connect again meanwhile and then has no picture
+  expect(!seen || isGreyPicture(seen), JSON.stringify(seen));
+  counts.push(await frames());
+  return counts;
+}, () => requests.some(url => programs.fallback.test(url)) && counts.at(-1) - counts.at(-7) > 20));
+console.log('frames for the viewer, twice per second:', counts.join(' '));
+await check('the streamer is told of no failure', (async () => expect(!await streamer.getByText('背景特效已停止').count(), 'told'))());
+await streamer.workers().find(w => programs.fallback.test(w.url())).evaluate(() => { self.postMessage = () => {}; });
+await check('when the page has no pictures either, the viewer sees the plain camera', watches(isPlain, viewer));
+await check('the streamer is told so again', shows(streamer, '背景特效已停止'));
+await check('the broadcast still goes on', (async () => expect(whips() === 1 && await status() === 'live', `${whips()} ${await status()}`))());
 await button(streamer, '停止推流').click();
 await check('stopping releases the devices', released());
 await call(streamer, 'DELETE', `/rooms/${room}/broadcast`);

@@ -14,7 +14,6 @@ let engine: Engine | undefined
 let writer: WritableStreamDefaultWriter<VideoFrame> | undefined
 let closeFeed: (() => void) | undefined
 let pumping: Promise<void> | undefined
-let reported: Drawn | undefined
 const nextTimestamp = createTimeline()
 
 /** The former camera is stopped but still read, so that pictures on their way get closed. */
@@ -37,9 +36,16 @@ function open(feed: Feed) {
   pumping = pump(
     pictures.getReader(),
     writer!,
-    (picture) => {
+    (picture, waited) => {
       const { displayWidth, displayHeight, timestamp, duration } = picture
-      if (isOpen) drawn = engine!.draw(picture, displayWidth, displayHeight)
+      if (isOpen)
+        drawn = engine!.draw(
+          picture,
+          displayWidth,
+          displayHeight,
+          true,
+          isNew ? undefined : waited,
+        )
       if (!isOpen || !drawn) return
       const made = new VideoFrame(canvas, {
         timestamp: nextTimestamp(timestamp, isNew),
@@ -49,14 +55,7 @@ function open(feed: Feed) {
       return made
     },
     () => {
-      if (
-        !isOpen ||
-        !drawn ||
-        (drawn.id === reported?.id && drawn.isReduced === reported.isReduced)
-      )
-        return
-      reported = drawn
-      post({ type: 'picture', drawn })
+      if (isOpen && drawn) post({ type: 'picture', drawn })
     },
   ).catch((error) => {
     if (isOpen) fail(error)
@@ -82,8 +81,7 @@ self.onmessage = ({ data }: MessageEvent<ToWorker>) => {
     else if (data.type === 'release') {
       closeFeed?.()
       post({ type: 'released' })
-    } else if (data.type === 'ping') post({ type: 'pong' })
-    else {
+    } else {
       closeFeed?.()
       engine?.close()
       void Promise.resolve(pumping).then(() => self.close())

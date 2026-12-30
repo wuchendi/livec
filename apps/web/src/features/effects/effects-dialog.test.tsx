@@ -125,6 +125,13 @@ it('shows only the sound of a shared screen', async () => {
   expect(screen.queryByLabelText('特效预览')).toBeNull()
 })
 
+it('tells that the microphone of the broadcast is off', async () => {
+  render(<EffectsDialog outputs={{ picture: running().picture }} />)
+  await openDialog()
+  expect(screen.getByText('麦克风现在没有打开。')).toBeDefined()
+  expect(screen.queryByText('没有找到麦克风。')).toBeNull()
+})
+
 it('says why there is no picture', async () => {
   getUserMedia.mockRejectedValue(new DOMException('', 'NotAllowedError'))
   render(<EffectsDialog />)

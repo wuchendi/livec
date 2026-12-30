@@ -158,8 +158,9 @@ it('removes picture, chat and stage once access is lost', async () => {
 }, 30_000)
 
 it('stops a replay once access is lost and starts it anew', async () => {
-  const close = vi.fn()
-  const connect = vi.spyOn(connections, 'hls').mockResolvedValue(close)
+  const connect = vi
+    .spyOn(connections, 'hls')
+    .mockResolvedValue({ show: vi.fn() })
   service()
   open('/rooms/r1/replays/a')
   await screen.findByLabelText('回放画面')
@@ -167,12 +168,12 @@ it('stops a replay once access is lost and starts it anew', async () => {
   refusal = 'room_password'
   await screen.findByLabelText('房间密码', {}, POLLED)
   expect(screen.queryByLabelText('回放画面')).toBeNull()
-  expect(close).toHaveBeenCalledOnce()
+  expect(connect.mock.calls[0]![1].aborted).toBe(true)
   replayUrl = '/replay/a/new/index.m3u8'
   await enter('rain')
   await screen.findByLabelText('回放画面')
   await waitFor(() => expect(connect).toHaveBeenCalledTimes(2))
-  expect(connect.mock.lastCall![1]).toBe(replayUrl)
+  expect(connect.mock.lastCall![0]).toBe(replayUrl)
 }, 20_000)
 
 it('creates a room with a password', async () => {

@@ -31,12 +31,12 @@ export const Field = ({ label, hint, ...input }: FieldProps) => (
 interface SelectFieldProps<Value extends string> {
   id: string
   label: string
-  /** Texts by value, in the order of the menu. */
-  options: Record<Value, string>
+  /** Texts by value, in the order of the menu; only those that can be chosen. */
+  options: Partial<Record<Value, string>>
   value: Value
   onChange: (value: Value) => void
   isDisabled: boolean
-  hint?: string
+  hint?: string | undefined
 }
 
 export function SelectField<Value extends string>({

@@ -22,6 +22,7 @@ export function openPageWay(
   // Only for the pace: pictures of a slow camera are drawn repeatedly. Browsers may stop telling, so drawing does not wait for it
   let isNew = false
   let isTold = false
+  let reported: { id: number; time: number } | undefined
 
   function show(track: MediaStreamTrack) {
     video.srcObject = new MediaStream([track])
@@ -44,7 +45,11 @@ export function openPageWay(
         isNew = false
         const { videoWidth, videoHeight } = video
         const drawn = engine!.draw(video, videoWidth, videoHeight, isCounted)
-        if (drawn) report.picture(output!, drawn)
+        const time = video.currentTime
+        if (drawn && (drawn.id !== reported?.id || time !== reported.time)) {
+          reported = { id: drawn.id, time }
+          report.picture(output!, drawn)
+        }
       }
     } catch (error) {
       return report.fail(error)

@@ -27,7 +27,7 @@ start() {
   # Docker refuses more processors than its host has; LIVEC_CHECK_CPUS simulates a smaller host
   local cpus=${LIVEC_CHECK_CPUS:-$(docker info --format '{{.NCPU}}')}
   # No ports of this machine. Only what the checks start has the label. Egress refuses a composite that costs more processors
-  # than it has; the default is 4
+  # than it has; the default is 4. LiveKit does not know the * of SRS, and finds its own address without node_ip
   docker compose --env-file /dev/null -p "$P" -f docker-compose.yml config --format json | jq --argjson cpus "$cpus" '
     {"ai-agent": "true"} as $label
     | .services[] |= (del(.ports) | .labels = $label | if .cpus then .cpus = ([.cpus, $cpus] | min) else . end)
@@ -35,7 +35,8 @@ start() {
     | .services |= with_entries(if .value.build then .value.image = "ai-agent/livec-\(.key)" | .value.build.labels = $label else . end)
     | .services.front.networks.default = {aliases: ["site.internal"]}
     | if .services.egress and $cpus < 4 then .services.egress.environment.EGRESS_CONFIG_BODY +=
-      "\ncpu_cost:\n  room_composite_cpu_cost: \($cpus)\n" else . end' >"$OUT/$P.json"
+      "\ncpu_cost:\n  room_composite_cpu_cost: \($cpus)\n" else . end
+    | if .services.livekit then .services.livekit.environment.LIVEKIT_CONFIG |= sub("\n *node_ip:[^\n]*"; "") else . end' >"$OUT/$P.json"
   "${COMPOSE[@]}" build --quiet api front >/dev/null
   "${COMPOSE[@]}" up -d --quiet-pull "$@" >"$OUT/$P-start.log" 2>&1 || { tail -5 "$OUT/$P-start.log"; exit 1; }
   "${RUN[@]}" -d --network "${P}_default" --name "$P-tools" --entrypoint sleep "$CURL_IMAGE" 600 >/dev/null
@@ -90,6 +91,14 @@ start_chrome() { # start_chrome <name> [docker argument]...; CHROME_FLAGS replac
     ${CHROME_FLAGS-$FULL_SPEED} about:blank >/dev/null
   for _ in $(seq 40); do docker logs "$name" 2>&1 | grep -q 'DevTools listening' && return; sleep 0.5; done
   echo "Chrome did not start"; exit 1
+}
+# Starts Chrome in the network of the private copy, and waits until that serves the web app
+start_chrome_inside() {
+  # Browsers allow cameras and the session cookie only over HTTPS
+  # OWN_CERTIFICATE makes the browser accept one that no public authority signed
+  export SITE=https://site.internal OWN_CERTIFICATE=1
+  start_chrome "$P-chrome" --network "${P}_default"
+  until_ok "site is up" 20 'curl_in -fk -o /dev/null https://site.internal/ && [ "$(api GET /livez)" = ok ]'
 }
 # Runs a script against a Chrome container. Usage: drive <chrome> <script> <seconds> [docker argument]...
 drive() {
