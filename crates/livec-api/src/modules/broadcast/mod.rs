@@ -30,6 +30,7 @@ pub(crate) fn router() -> Router<Arc<App>> {
 }
 
 async fn start(Host(user): Host, State(app): AppState, Path(id): Path<Uuid>) -> Result<StatusCode, ApiError> {
+    app.check_mode(app.store.room(id).ok_or(ApiError::NO_ROOM)?.mode)?;
     if app.store.create_broadcast(id, Some(&user)).await?.is_none() {
         let room = app.store.room(id).ok_or(ApiError::NO_ROOM)?;
         return Err(ApiError::conflict(if room.is_active() { "broadcast_active" } else { "other_broadcast_active" }));

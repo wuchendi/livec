@@ -221,7 +221,7 @@ impl Setup {
     fn measured(&self, name: &str) -> Option<u64> {
         let store = &self.recorder.store;
         let metrics = Metrics::new(store.refresh_seconds.clone(), store.background.clone());
-        let text = metrics.render(&HashMap::new(), 0).unwrap();
+        let text = metrics.render(&HashMap::new(), 0, 0).unwrap();
         text.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(' ')?.parse().ok())
     }
 

@@ -11,13 +11,15 @@ use axum::{
 use livekit_api::webhooks::WebhookReceiver;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use uuid::Uuid;
 
 use super::{broadcast::PublishCredential, room::Holder};
 use crate::{
     app::{App, AppState},
     error::ApiError,
-    kit::credential::{hash, unix_now},
+    kit::{
+        credential::{hash, unix_now},
+        stream::Stream,
+    },
 };
 
 pub(crate) fn router() -> Router<Arc<App>> {
@@ -48,42 +50,48 @@ impl HookAuth {
 struct Hook {
     action: String,
     client_id: String,
+    vhost: String,
     app: String,
     stream: String,
     #[serde(default)]
     param: String,
 }
 
-#[derive(Default, Deserialize)]
-struct HookParams {
-    key: Option<String>,
-    token: Option<String>,
-    composite: Option<String>,
-    exp: Option<u64>,
-    sig: Option<String>,
-    #[serde(flatten)]
-    holder: Holder,
+impl Hook {
+    /// The stream, when the names are exactly those that the service puts into addresses.
+    fn stream(&self) -> Option<Stream> {
+        self.stream.parse().ok().filter(|stream: &Stream| self.vhost == stream.vhost() && self.app == stream.app())
+    }
+
+    /// The parameters after those that name the stream. For WebRTC the media server passes on the whole query.
+    fn params(&self, stream: Stream) -> Option<&str> {
+        let webrtc = || self.param.strip_prefix(&format!("app={}&stream={stream}&", stream.app()));
+        self.param.strip_prefix('?').or_else(webrtc)?.strip_prefix(stream.vhost_parameter())
+    }
 }
 
 async fn srs_hook(State(app): AppState, Query(auth): Query<HookAuth>, Json(hook): Json<Hook>) -> Result<Json<Value>, ApiError> {
     auth.check(&app)?;
-    let allowed = match Uuid::parse_str(&hook.stream) {
-        Ok(room) if hook.app == "live" => handle_hook(&app, room, &hook).await?,
-        _ => false,
+    let allowed = match hook.stream() {
+        Some(stream) => handle_hook(&app, stream, &hook).await?,
+        None => false,
     };
     tracing::info!(action = hook.action, stream = hook.stream, client = hook.client_id, allowed, "media callback");
     Ok(Json(json!({ "code": i32::from(!allowed) })))
 }
 
-async fn handle_hook(app: &App, room: Uuid, hook: &Hook) -> Result<bool, ApiError> {
-    let query = format!("http://srs/?{}", hook.param.trim_start_matches('?'));
-    let params = query.parse().ok().and_then(|uri| Query::<HookParams>::try_from_uri(&uri).ok()).map(|q| q.0).unwrap_or_default();
+async fn handle_hook(app: &App, stream: Stream, hook: &Hook) -> Result<bool, ApiError> {
+    let (room, params) = (stream.room, hook.params(stream));
+    let transcoder_key = params.and_then(|params| params.strip_prefix("transcoder="));
     match hook.action.as_str() {
+        // Transcodes never change a broadcast
+        "on_publish" if stream.quality.is_some() => Ok(transcoder_key.is_some_and(|key| app.transcoder.may_publish(stream, key))),
+        "on_unpublish" if stream.quality.is_some() => Ok(true),
         "on_publish" => {
-            let credential = match (&params.key, &params.token, &params.composite) {
-                (Some(key), None, None) => PublishCredential::StreamKey(key),
-                (None, Some(token), None) => PublishCredential::Whip(token),
-                (None, None, Some(key)) => PublishCredential::Composite(key),
+            let credential = match params.and_then(|params| params.split_once('=')) {
+                Some(("key", key)) => PublishCredential::StreamKey(key),
+                Some(("token", token)) => PublishCredential::Whip(token),
+                Some(("composite", key)) => PublishCredential::Composite(key),
                 _ => return Ok(false),
             };
             let accepted = app.store.accept_publisher(room, &hook.client_id, credential).await?;
@@ -96,11 +104,15 @@ async fn handle_hook(app: &App, room: Uuid, hook: &Hook) -> Result<bool, ApiErro
             app.store.publisher_lost(room, &hook.client_id).await?;
             Ok(true)
         }
+        "on_play" if stream.quality.is_none() && transcoder_key.is_some_and(|key| app.transcoder.may_read(room, key)) => {
+            app.store.players().add_transcode(&hook.client_id);
+            Ok(true)
+        }
         "on_play" => {
-            let (Some(expires), Some(signature), holder) = (params.exp, &params.sig, params.holder) else { return Ok(false) };
-            if !app.signer.verify(room, &holder.to_query(), expires, signature, unix_now())
-                || !app.store.admits(room, &holder).await?
-            {
+            let Some(query) = params.filter(|query| app.signer.verify(stream, query, unix_now())) else { return Ok(false) };
+            let address = format!("/?{query}").parse().ok();
+            let Some(Query(holder)) = address.and_then(|uri| Query::<Holder>::try_from_uri(&uri).ok()) else { return Ok(false) };
+            if !app.store.admits(room, &holder).await? || !app.transcoder.watched(stream) {
                 return Ok(false);
             }
             app.store.players().add(&hook.client_id, room, holder);

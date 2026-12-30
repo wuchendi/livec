@@ -1,7 +1,41 @@
 import { fireEvent, screen } from '@testing-library/react'
-import { expect, it } from 'vitest'
+import userEvent from '@testing-library/user-event'
+import { expect, it, vi } from 'vitest'
+import type { Connect } from '@/features/player/keep-playing'
 import type { Room } from '@/features/rooms/api'
 import { open, ROOM, read, serve } from '@/test/app'
+
+// Every connection plays over WHEP
+vi.mock('@/features/player/connections', () => {
+  const whep: Connect = async () => ({
+    show: () => {},
+    position: () => performance.now(),
+  })
+  return {
+    supportedKinds: () => ['whep'],
+    connections: { whep },
+  }
+})
+
+const LIVE: Room = { ...ROOM, status: 'live' }
+const START_480 = 'POST /api/rooms/r1/playback/480'
+const ADDRESSES = { whep: '/low', flv: '/low', hls: '/low' }
+
+const menu = () =>
+  screen.findByRole('button', { name: /^清晰度：/ }, { timeout: 8000 })
+/** Opens the menu with the keyboard and gives its entries. */
+async function openMenu() {
+  ;(await menu()).focus()
+  await userEvent.keyboard('{Enter}')
+  const items = await screen.findAllByRole('menuitemradio')
+  return items.map((item) => item.textContent)
+}
+const choose = async (name: string) => {
+  await openMenu()
+  await userEvent.click(screen.getByRole('menuitemradio', { name }))
+}
+const shows = (text: string) =>
+  vi.waitFor(async () => expect((await menu()).textContent).toBe(text), 5000)
 
 it.each([
   [{ status: null, end_reason: null }, '还没有开播'],
@@ -60,3 +94,52 @@ it('shows the description with its line breaks', async () => {
   const section = await screen.findByRole('region', { name: '简介' })
   expect(section.textContent).toBe('每周五\n八点')
 })
+
+it('offers the qualities of the room only', async () => {
+  serve((request) => read(request, LIVE, [480]))
+  open('/rooms/r1')
+  expect(await openMenu()).toEqual(['自动', '原画', '480p'])
+  await shows('自动（原画）')
+})
+
+it('hides the menu without lower qualities', async () => {
+  serve((request) => read(request, LIVE))
+  open('/rooms/r1')
+  await screen.findByLabelText('直播画面')
+  expect(screen.queryByRole('button', { name: /^清晰度：/ })).toBeNull()
+})
+
+it('keeps the chosen quality after an interruption', async () => {
+  let room = LIVE
+  const requests = serve((request) =>
+    request === START_480 ? [200, ADDRESSES] : read(request, room, [480]),
+  )
+  open('/rooms/r1')
+  await choose('480p')
+  await shows('480p')
+  room = { ...room, status: 'interrupted' }
+  await screen.findByText(/主播暂时离开，/, {}, { timeout: 8000 })
+  room = LIVE
+  await shows('480p')
+  expect(requests.filter((request) => request === START_480)).toHaveLength(2)
+}, 20_000)
+
+it('returns to the original when a quality is refused', async () => {
+  const requests = serve((request) =>
+    request === START_480
+      ? [503, { error: 'quality_busy' }]
+      : read(request, LIVE, [480]),
+  )
+  open('/rooms/r1')
+  await choose('480p')
+  expect(
+    await screen.findByText(
+      '看其他清晰度的直播间太多了，现在只能看原画',
+      {},
+      { timeout: 5000 },
+    ),
+  ).toBeDefined()
+  await shows('原画')
+  await new Promise((resolve) => setTimeout(resolve, 1000))
+  expect(requests.filter((request) => request === START_480)).toHaveLength(1)
+}, 20_000)

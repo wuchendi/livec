@@ -30,6 +30,7 @@ use crate::{
         room::{Room, load_rooms},
         word::{BlockedWords, load_words},
     },
+    servers::srs::LiveStream,
 };
 
 pub(crate) type Result<T> = std::result::Result<T, sqlx::Error>;
@@ -61,6 +62,8 @@ struct Memory {
     words: tokio::sync::RwLock<BlockedWords>,
     chat: Chat,
     players: Players,
+    /// Broadcasts in the media server at the last look, by stream name.
+    live_streams: Mutex<HashMap<String, LiveStream>>,
     /// Tells that somebody may have lost the access to a room.
     access: watch::Sender<()>,
     notices: Notices,
@@ -137,6 +140,14 @@ impl Store {
 
     pub(crate) fn players(&self) -> &Players {
         &self.memory.players
+    }
+
+    pub(crate) fn set_live_streams(&self, streams: HashMap<String, LiveStream>) {
+        *self.memory.live_streams.lock().unwrap_or_else(PoisonError::into_inner) = streams;
+    }
+
+    pub(crate) fn live_stream(&self, room: Uuid) -> Option<LiveStream> {
+        self.memory.live_streams.lock().unwrap_or_else(PoisonError::into_inner).get(&room.to_string()).cloned()
     }
 
     /// Makes open chats and the reconciler check again who may stay. Changes of rooms do this with their refresh.

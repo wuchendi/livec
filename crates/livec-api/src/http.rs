@@ -81,7 +81,7 @@ async fn metrics(State(app): AppState) -> Result<String, StatusCode> {
         *broadcasts.entry(status).or_default() += 1;
     }
     let online = app.presence.count().values().sum();
-    app.metrics.render(&broadcasts, online).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    app.metrics.render(&broadcasts, online, app.transcoder.count()).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 /// Covers everything until the response starts, so the chat may stay open longer. A change goes on without its answer.

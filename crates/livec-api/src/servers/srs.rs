@@ -15,7 +15,15 @@ pub enum MediaError {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LiveStream {
     pub client_id: String,
+    /// Of the picture in pixels, once there is one.
+    pub short_side: Option<u32>,
+}
+
+/// A lower quality that FFmpeg publishes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Transcoded {
     pub has_picture: bool,
+    pub viewers: usize,
 }
 
 /// A connection that watches a stream.
@@ -28,8 +36,10 @@ pub struct Player {
 }
 
 pub trait Delivery: Send + Sync {
-    /// Lists streams that have a publisher, by stream name.
+    /// Lists broadcasts that have a publisher, by stream name.
     fn live_streams(&self) -> impl Future<Output = Result<HashMap<String, LiveStream>, MediaError>> + Send;
+    /// Lists lower qualities that are published, by stream name.
+    fn transcodes(&self) -> impl Future<Output = Result<HashMap<String, Transcoded>, MediaError>> + Send;
     fn players(&self) -> impl Future<Output = Result<Vec<Player>, MediaError>> + Send;
     fn disconnect(&self, client_id: &str) -> impl Future<Output = Result<(), MediaError>> + Send;
 }
@@ -37,6 +47,7 @@ pub trait Delivery: Send + Sync {
 /// More than the service needs to answer a callback.
 const SETTLED_SECONDS: f64 = 3.0;
 
+#[derive(Clone)]
 pub struct Srs {
     base_url: String,
     client: reqwest::Client,
@@ -52,6 +63,9 @@ struct StreamList {
 #[derive(Deserialize)]
 struct SrsStream {
     name: String,
+    app: String,
+    /// Players and the publisher.
+    clients: usize,
     publish: SrsPublish,
     video: Option<SrsVideo>,
 }
@@ -66,6 +80,8 @@ struct SrsPublish {
 struct SrsVideo {
     #[serde(default)]
     width: u32,
+    #[serde(default)]
+    height: u32,
 }
 
 #[derive(Deserialize)]
@@ -90,22 +106,41 @@ impl Srs {
         let client = reqwest::Client::builder().timeout(Duration::from_secs(3)).build()?;
         Ok(Self { base_url, client })
     }
-}
 
-impl Delivery for Srs {
-    async fn live_streams(&self) -> Result<HashMap<String, LiveStream>, MediaError> {
+    /// Lists the streams of an app that have a publisher.
+    async fn published(&self, app: &str) -> Result<impl Iterator<Item = SrsStream>, MediaError> {
         let url = format!("{}/api/v1/streams/?count=10000", self.base_url);
         let list: StreamList = self.client.get(url).send().await?.error_for_status()?.json().await?;
         if list.code != 0 || list.streams.len() < list.total {
             return Err(MediaError::Answer(format!("code {}, {} of {} streams", list.code, list.streams.len(), list.total)));
         }
-        Ok(list
-            .streams
-            .into_iter()
-            .filter(|s| s.publish.active)
+        Ok(list.streams.into_iter().filter(move |s| s.publish.active && s.app == app))
+    }
+}
+
+impl SrsStream {
+    fn short_side(&self) -> Option<u32> {
+        self.video.as_ref().map(|v| v.width.min(v.height)).filter(|side| *side > 0)
+    }
+}
+
+impl Delivery for Srs {
+    async fn live_streams(&self) -> Result<HashMap<String, LiveStream>, MediaError> {
+        let streams = self.published("live").await?;
+        Ok(streams
             .filter_map(|s| {
-                let has_picture = s.video.is_some_and(|v| v.width > 0);
-                Some((s.name, LiveStream { client_id: s.publish.cid?, has_picture }))
+                let short_side = s.short_side();
+                Some((s.name, LiveStream { client_id: s.publish.cid?, short_side }))
+            })
+            .collect())
+    }
+
+    async fn transcodes(&self) -> Result<HashMap<String, Transcoded>, MediaError> {
+        let streams = self.published("low").await?;
+        Ok(streams
+            .map(|s| {
+                let transcoded = Transcoded { has_picture: s.short_side().is_some(), viewers: s.clients.saturating_sub(1) };
+                (s.name, transcoded)
             })
             .collect())
     }

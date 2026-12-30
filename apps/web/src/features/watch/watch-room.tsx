@@ -5,6 +5,7 @@ import { SignInLink } from '@/features/auth/sign-in-link'
 import { Chat } from '@/features/chat/chat'
 import { ReportRoom } from '@/features/moderation/report-dialog'
 import { LivePlayer } from '@/features/player/live-player'
+import type { Choice } from '@/features/player/quality-menu'
 import { ReplayList } from '@/features/replay/replay-list'
 import type { Room } from '@/features/rooms/api'
 import { isActive, isRefusal, useRoomQuery } from '@/features/rooms/api'
@@ -65,7 +66,9 @@ export function WatchRoom({ roomId }: { roomId: string }) {
     )
   }
   const room = data?.room
-  const screen = <Screen roomId={roomId} room={room} />
+  const screen = (
+    <Screen roomId={roomId} room={room} qualities={data?.qualities ?? []} />
+  )
   return (
     <>
       <PageHeader
@@ -112,16 +115,29 @@ export function WatchRoom({ roomId }: { roomId: string }) {
 }
 
 /** The live picture, or why there is none. Never taller than the window below the header. */
-function Screen({ roomId, room }: { roomId: string; room?: Room }) {
+function Screen({
+  roomId,
+  room,
+  qualities,
+}: {
+  roomId: string
+  room?: Room
+  qualities: number[]
+}) {
   // Kept here, because an interruption removes the player
   const [isMuted, setIsMuted] = useState(true)
+  const [choice, setChoice] = useState<Choice>('auto')
   return (
     <div className="relative mx-auto aspect-video max-w-[calc((100dvh-6rem)*16/9)] overflow-hidden rounded-lg bg-stage text-stage-foreground">
       {room?.status === 'live' ? (
         <LivePlayer
+          key={roomId}
           roomId={roomId}
           isMuted={isMuted}
           onMutedChange={setIsMuted}
+          qualities={qualities}
+          choice={choice}
+          onChoiceChange={setChoice}
         />
       ) : (
         <p
