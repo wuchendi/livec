@@ -94,6 +94,21 @@ CREATE TABLE recordings (
     deleted_at timestamptz
 );
 
+-- Cut from a replay and deleted with it. Those without a result wait to be made
+CREATE TABLE clips (
+    id uuid PRIMARY KEY,
+    broadcast_id uuid NOT NULL REFERENCES recordings (broadcast_id),
+    name text NOT NULL,
+    -- The wanted range of the replay; the clip begins and ends at keyframes around it
+    start_ms bigint NOT NULL,
+    end_ms bigint NOT NULL,
+    -- Missing until it is made
+    duration_ms bigint,
+    is_failed boolean NOT NULL DEFAULT false,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX clips_broadcast ON clips (broadcast_id);
+
 CREATE TABLE messages (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     room_id uuid NOT NULL REFERENCES rooms (id),
@@ -205,6 +220,7 @@ ALTER TABLE broadcasts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE whip_credentials ENABLE ROW LEVEL SECURITY;
 ALTER TABLE stage_members ENABLE ROW LEVEL SECURITY;
 ALTER TABLE recordings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE clips ENABLE ROW LEVEL SECURITY;
 ALTER TABLE messages ENABLE ROW LEVEL SECURITY;
 ALTER TABLE mutes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE blocked_words ENABLE ROW LEVEL SECURITY;
