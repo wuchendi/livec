@@ -1,0 +1,138 @@
+import type { PictureSettings } from '../settings'
+import { openPageWay } from './page-way'
+import type { Change, Report, Way } from './way'
+import { openWorkerWay } from './worker-way'
+
+/** `reduced` has cheaper effects, because the device is too slow. `failed` is the plain camera, although effects are chosen. */
+export type PictureState = 'plain' | 'full' | 'reduced' | 'failed'
+
+export interface PictureOutput {
+  track: MediaStreamTrack
+  state: PictureState
+}
+
+export interface PictureEffects {
+  readonly output: PictureOutput
+  /** The former picture goes on until the first one with these settings. Tries again after a failure. */
+  change: (settings: PictureSettings) => void
+  setCamera: (camera: MediaStreamTrack) => void
+  stop: () => void
+}
+
+const PATIENCE_MS = 20_000
+
+const changesNothing = (settings: PictureSettings) =>
+  !settings.smooth &&
+  !settings.brighten &&
+  (settings.filter === 'none' || !settings.strength) &&
+  settings.background === 'none'
+
+/**
+ * Puts effects on the picture of a camera. Resolves with the first output, so the room is never shown before its background is there.
+ * The caller owns the camera and stops it after `stop`. To pause the picture, disable the output, because the camera may be read through a copy.
+ */
+export function startPicture(
+  camera: MediaStreamTrack,
+  settings: PictureSettings,
+  onChange: (output: PictureOutput) => void,
+): Promise<PictureEffects> {
+  let output: PictureOutput | undefined
+  let way: Way | undefined
+  let change: Change = { id: 0, imageId: 0, settings }
+  let patience: ReturnType<typeof setTimeout> | undefined
+  let isStopped = false
+  let resolve: (effects: PictureEffects) => void
+
+  function show(track: MediaStreamTrack, state: PictureState) {
+    if (output?.track === track && output.state === state) return
+    const isFirst = !output
+    output = { track, state }
+    if (isFirst) resolve(effects)
+    else onChange(output)
+  }
+
+  function detach() {
+    const former = way
+    way = undefined
+    clearTimeout(patience)
+    return former
+  }
+
+  /** Shows the plain camera before the processed track ends. */
+  function showCamera(state: 'plain' | 'failed') {
+    const former = detach()
+    show(camera, state)
+    former?.stop()
+  }
+
+  function fail(error: unknown) {
+    console.error('Picture effects failed', error)
+    showCamera('failed')
+  }
+
+  /** Runs a report only while its way is in use, so a failure counts once. */
+  function open(isInWorker: boolean) {
+    const ifCurrent =
+      <T extends unknown[]>(run: (...args: T) => void) =>
+      (...args: T) => {
+        if (way === own) run(...args)
+      }
+    const report: Report = {
+      picture: ifCurrent((track, { id, isReduced }) => {
+        if (id === change.id) clearTimeout(patience)
+        show(track, isReduced ? 'reduced' : 'full')
+      }),
+      fail: ifCurrent(fail),
+    }
+    const giveUp = ifCurrent(() => {
+      way?.stop()
+      open(false)
+    })
+    const own = isInWorker
+      ? openWorkerWay(camera, change, report, giveUp)
+      : openPageWay(camera, change, report)
+    way = own
+  }
+
+  function apply(next: PictureSettings) {
+    const isSameImage = next.image === change.settings.image
+    change = {
+      id: change.id + 1,
+      imageId: change.imageId + (isSameImage ? 0 : 1),
+      settings: { ...next },
+    }
+    if (changesNothing(next)) return showCamera('plain')
+    clearTimeout(patience)
+    patience = setTimeout(
+      () => fail(new Error('No picture in time')),
+      PATIENCE_MS,
+    )
+    if (way) way.change(change)
+    else open('OffscreenCanvas' in globalThis)
+  }
+
+  const effects: PictureEffects = {
+    get output() {
+      return output!
+    },
+    change(next) {
+      if (!isStopped) apply(next)
+    },
+    setCamera(next) {
+      if (isStopped) return
+      camera = next
+      if (way) way.setCamera(next)
+      if (output!.state === 'plain' || output!.state === 'failed')
+        show(next, output!.state)
+    },
+    stop() {
+      isStopped = true
+      detach()?.stop()
+    },
+  }
+
+  return new Promise((done) => {
+    resolve = done
+    apply(settings)
+  })
+}
