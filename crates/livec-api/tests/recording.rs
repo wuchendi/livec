@@ -14,7 +14,7 @@ use livec_api::{
     modules::{
         account::{Role, User},
         broadcast::PublishCredential,
-        recording::Recorder,
+        recording::{Exporter, Exporting, FileState, Media, NewClip, Range, Recorder},
         room::{Changed, Mode},
     },
     store::Store,
@@ -171,6 +171,64 @@ impl Setup {
     fn published(&self) -> Vec<String> {
         let entries = fs::read_dir(self.ready("")).unwrap();
         let mut names: Vec<_> = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        names
+    }
+
+    /// Makes clips and MP4 files with the settings of the recorder.
+    fn exporter(&self) -> Exporter {
+        self.exporter_with(0)
+    }
+
+    fn exporter_with(&self, reserve: u64) -> Exporter {
+        let Recorder { directory, ffmpeg, time_limit, .. } = &self.recorder;
+        let (directory, ffmpeg) = (directory.clone(), ffmpeg.clone());
+        Exporter::new(Exporting { directory, ffmpeg, time_limit: *time_limit, reserve })
+    }
+
+    /// Lets the exporter make what waits, one clip and one MP4 file in each round.
+    async fn export(&self, exporter: &Exporter) {
+        while exporter.round(&self.recorder.store, &CancellationToken::new()).await.unwrap() {}
+    }
+
+    /// Stores the broadcast as a replay. Each text of a part is a segment of 6 s.
+    async fn add_replay(&self, parts: &[&[&str]]) -> Media {
+        fs::create_dir_all(self.ready("")).unwrap();
+        let mut playlist = String::from("#EXTM3U\n");
+        for (index, part) in parts.iter().enumerate() {
+            playlist += if index > 0 { "#EXT-X-DISCONTINUITY\n" } else { "" };
+            for (number, text) in part.iter().enumerate() {
+                let name = format!("{index}-{number:05}.ts");
+                fs::write(self.ready(&name), format!("{text:<188}")).unwrap();
+                playlist += &format!("#EXTINF:6.000000,\n{name}\n");
+            }
+        }
+        fs::write(self.ready("index.m3u8"), playlist + "#EXT-X-ENDLIST\n").unwrap();
+        let broadcast = self.recorder.store.unrecorded_broadcasts().await.unwrap().remove(0);
+        let segments = i64::try_from(parts.iter().map(|part| part.len()).sum::<usize>()).unwrap();
+        self.recorder.store.save_recording(&broadcast, Some(segments * 6000), 0).await.unwrap();
+        Media::Replay(self.broadcast)
+    }
+
+    async fn add_clip(&self, start_ms: i64, end_ms: i64) -> Uuid {
+        let store = &self.recorder.store;
+        match store.create_clip(self.room, self.broadcast, "clip", Range { start_ms, end_ms }, None).await.unwrap() {
+            NewClip::Added(id) => id,
+            refused => unreachable!("{refused:?}"),
+        }
+    }
+
+    /// The length of each clip and whether it failed, in the order of their starts.
+    async fn clips(&self) -> Vec<(Option<i64>, bool)> {
+        let replays = self.recorder.store.recordings(self.room).await.unwrap();
+        replays.iter().flat_map(|replay| &replay.clips).map(|clip| (clip.duration_ms, clip.is_failed)).collect()
+    }
+
+    /// Lists a directory of the volume, in order, without what the fake FFmpeg adds.
+    fn list(&self, directory: &str) -> Vec<String> {
+        let Ok(entries) = fs::read_dir(self.dir.path().join(directory)) else { return vec![] };
+        let mut names: Vec<_> = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+        names.retain(|name| !name.ends_with(".starts"));
         names.sort();
         names
     }
@@ -855,4 +913,315 @@ async fn free_space_is_measured(pool: PgPool) {
     assert_eq!(free(), None);
     assert_eq!(s.recorder.store.background.cleaned.get(), 1);
     assert_eq!(s.count("SELECT count(*) FROM audit_log WHERE action = 'old'").await, 0, "the round goes on");
+}
+
+#[sqlx::test]
+async fn cuts_a_clip_at_the_keyframes_around_its_range(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    s.add_replay(&[&["a", "b"], &["c", "d"]]).await;
+    let one = s.add_clip(8000, 11_500).await;
+    let two = s.add_clip(9000, 14_500).await;
+    assert_eq!(s.clips().await, [(None, false), (None, false)]);
+    s.export(&s.exporter()).await;
+    assert_eq!(s.clips().await, [(Some(4000), false), (Some(8000), false)]);
+
+    assert_eq!(s.list(&format!("clips/{one}")), ["0-00001.ts", "0-00002.ts", "index.m3u8"]);
+    let files = ["0-00001.ts", "0-00002.ts", "1-00000.ts", "1-00001.ts"];
+    assert_eq!(s.list(&format!("clips/{two}")), [&files[..], &["index.m3u8"]].concat());
+    let directory = s.dir.path().join(format!("clips/{two}"));
+    let texts = files.map(|file| fs::read_to_string(directory.join(file)).unwrap().trim_end().to_owned());
+    assert_eq!(texts, ["b", "b", "c", "c"]);
+    let playlist = fs::read_to_string(directory.join("index.m3u8")).unwrap();
+    assert!(playlist.contains("0-00002.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:2.000000,\n1-00000.ts"), "{playlist}");
+    assert!(playlist.ends_with("1-00001.ts\n#EXT-X-ENDLIST\n"));
+}
+
+#[sqlx::test]
+async fn a_restart_repeats_a_clip_that_was_cut_off(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    s.add_replay(&[&["slow", "b"]]).await;
+    let first = s.add_clip(0, 5000).await;
+    let second = s.add_clip(6000, 9000).await;
+    let work = s.dir.path().join(format!("clips/{first}.tmp"));
+    let (stop, exporter) = (CancellationToken::new(), s.exporter());
+    let cancel = async {
+        let process = slow_process(&work.join("source.m3u8")).await;
+        assert_eq!(s.list("clips"), [format!("{first}.tmp")], "one after the other");
+        stop.cancel();
+        process
+    };
+    let ((), process) = tokio::join!(exporter.run(&s.recorder.store, &stop), cancel);
+    until(|| !process.exists()).await;
+    assert_eq!(s.clips().await, [(None, false), (None, false)]);
+    assert!(s.list("clips").is_empty());
+
+    // A killed service leaves its work, and maybe a clip whose result was not stored
+    fs::write(s.ready("0-00000.ts"), format!("{:<188}", "a")).unwrap();
+    for left in [work, s.dir.path().join(format!("clips/{first}")), s.dir.path().join("downloads/x.tmp")] {
+        fs::create_dir_all(&left).unwrap();
+        fs::write(left.join("9-00000.ts"), "left").unwrap();
+    }
+    let (stop, exporter) = (CancellationToken::new(), s.exporter());
+    let cancel = async {
+        while s.clips().await != [(Some(6000), false), (Some(4000), false)] {
+            sleep(Duration::from_millis(5)).await;
+        }
+        stop.cancel();
+    };
+    timeout(Duration::from_secs(5), async { tokio::join!(exporter.run(&s.recorder.store, &stop), cancel) }).await.unwrap();
+    let mut expected = [first.to_string(), second.to_string()];
+    expected.sort();
+    assert_eq!(s.list("clips"), expected);
+    assert!(!s.list(&format!("clips/{first}")).contains(&"9-00000.ts".into()) && s.list("downloads").is_empty());
+}
+
+#[sqlx::test]
+async fn a_slow_replay_does_not_delay_clips(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    let replay = s.add_replay(&[&["a"]]).await;
+    s.add_broadcast(1).await;
+    s.execute("UPDATE broadcasts SET created_at = created_at - interval '1 min' WHERE created_at = ended_at").await;
+    let slow = s.record(3620, 3600, "", "slow");
+    let stop = CancellationToken::new();
+    let run = s.run(&stop);
+    let process = slow_process(&slow).await;
+    s.add_clip(0, 2000).await;
+    let exporter = s.exporter();
+    exporter.request_file(replay).await.unwrap();
+    s.export(&exporter).await;
+    assert_eq!(s.clips().await, [(Some(2000), false)]);
+    assert!(matches!(exporter.file_state(replay).await.unwrap(), FileState::Ready(_)));
+    assert!(process.exists(), "still converting");
+    stop.cancel();
+    run.await.unwrap();
+}
+
+#[sqlx::test]
+async fn a_failed_clip_leaves_nothing(pool: PgPool) {
+    let mut s = Setup::new(pool).await;
+    s.add_replay(&[&["", "good"]]).await;
+    for cut in ["broken", "no segments", "empty playlist", "cut playlist", "empty segment", "cut segment", "missing segment"] {
+        fs::write(s.ready("0-00000.ts"), format!("{cut:<188}")).unwrap();
+        s.add_clip(0, 5000).await;
+        s.export(&s.exporter()).await;
+        assert_eq!(s.clips().await.last(), Some(&(None, true)), "{cut}");
+        assert!(s.list("clips").is_empty(), "{cut}");
+    }
+    let failed = s.clips().await.len();
+    s.add_clip(6000, 9000).await;
+    s.export(&s.exporter_with(u64::MAX / 2)).await;
+    assert!(s.clips().await.iter().all(|clip| *clip == (None, true)), "no space");
+    assert!(s.list("clips").is_empty());
+
+    s.recorder.time_limit = Duration::from_millis(300);
+    fs::write(s.ready("0-00000.ts"), format!("{:<188}", "slow")).unwrap();
+    s.add_clip(0, 5000).await;
+    s.export(&s.exporter()).await;
+    assert_eq!(s.clips().await.iter().filter(|clip| clip.1).count(), failed + 2, "time limit");
+    s.add_clip(6000, 9000).await;
+    s.export(&s.exporter()).await;
+    assert_eq!(s.clips().await.last(), Some(&(Some(4000), false)), "others go on");
+    assert_eq!(s.failures(), Some(0), "only recorded files count");
+}
+
+#[sqlx::test]
+async fn makes_an_mp4_file_on_request(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    let replay = s.add_replay(&[&["a", "b"], &["c"]]).await;
+    let clip = Media::Clip(s.add_clip(0, 4000).await);
+    let exporter = s.exporter();
+    s.export(&exporter).await;
+    for media in [replay, clip] {
+        assert_eq!(exporter.file_state(media).await.unwrap(), FileState::None);
+        for _ in 0..2 {
+            assert_eq!(exporter.request_file(media).await.unwrap(), FileState::Preparing);
+        }
+    }
+    s.export(&exporter).await;
+    assert_eq!(s.list("downloads").len(), 2);
+    let path = s.dir.path().join(format!("downloads/{}.mp4", s.broadcast));
+    let text = String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned();
+    let order: Vec<_> = ["moov", "mdat", "a  ", "b  ", "c  "].iter().map(|part| text.find(part).unwrap()).collect();
+    assert!(order.is_sorted(), "{text}");
+
+    // Finished files stay after a restart
+    let ready = FileState::Ready(fs::metadata(&path).unwrap().len());
+    let exporter = s.exporter();
+    assert_eq!(exporter.file_state(replay).await.unwrap(), ready);
+    assert_eq!(exporter.request_file(replay).await.unwrap(), ready);
+    assert!(!exporter.round(&s.recorder.store, &CancellationToken::new()).await.unwrap(), "nothing to do");
+}
+
+#[sqlx::test]
+async fn a_failed_mp4_file_leaves_nothing(pool: PgPool) {
+    let mut s = Setup::new(pool).await;
+    let replay = s.add_replay(&[&["", "good"]]).await;
+    let failed = FileState::Failed("conversion_failed");
+    let exporter = s.exporter();
+    for cut in ["broken", "no index", "late index", "cut file", "short file", "no file"] {
+        fs::write(s.ready("0-00000.ts"), format!("{cut:<188}")).unwrap();
+        assert_eq!(exporter.request_file(replay).await.unwrap(), FileState::Preparing);
+        s.export(&exporter).await;
+        assert_eq!(exporter.file_state(replay).await.unwrap(), failed, "{cut}");
+        assert!(s.list("downloads").is_empty(), "{cut}");
+    }
+    assert!(s.exporter_with(u64::MAX / 2).request_file(replay).await.is_err_and(|error| error.to_string() == "disk_full"));
+
+    s.recorder.time_limit = Duration::from_millis(300);
+    fs::write(s.ready("0-00000.ts"), format!("{:<188}", "slow")).unwrap();
+    let exporter = s.exporter();
+    exporter.request_file(replay).await.unwrap();
+    s.export(&exporter).await;
+    assert_eq!(exporter.file_state(replay).await.unwrap(), failed, "time limit");
+    assert!(s.list("downloads").is_empty());
+
+    fs::write(s.ready("0-00000.ts"), format!("{:<188}", "a")).unwrap();
+    exporter.request_file(replay).await.unwrap();
+    s.export(&exporter).await;
+    assert!(matches!(exporter.file_state(replay).await.unwrap(), FileState::Ready(_)), "asked again");
+}
+
+#[sqlx::test]
+async fn stopping_cuts_off_an_mp4_file(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    let replay = s.add_replay(&[&["slow"]]).await;
+    let (stop, exporter) = (CancellationToken::new(), s.exporter());
+    exporter.request_file(replay).await.unwrap();
+    let list = s.dir.path().join(format!("downloads/{}.tmp/v.txt", s.broadcast));
+    let cancel = async {
+        let process = slow_process(&list).await;
+        stop.cancel();
+        process
+    };
+    let ((), process) = tokio::join!(exporter.run(&s.recorder.store, &stop), cancel);
+    until(|| !process.exists()).await;
+    assert!(s.list("downloads").is_empty());
+    assert_eq!(s.exporter().file_state(replay).await.unwrap(), FileState::None, "forgotten after a restart");
+}
+
+#[sqlx::test]
+async fn only_some_mp4_files_wait(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    s.add_replay(&[&["a"]]).await;
+    let mut clips = vec![];
+    for _ in 0..11 {
+        clips.push(Media::Clip(s.add_clip(0, 2000).await));
+        s.export(&s.exporter()).await;
+    }
+    let exporter = s.exporter();
+    for clip in &clips[..10] {
+        assert_eq!(exporter.request_file(*clip).await.unwrap(), FileState::Preparing);
+    }
+    assert!(exporter.request_file(clips[10]).await.is_err_and(|error| error.to_string() == "files_waiting"));
+    assert_eq!(exporter.request_file(clips[0]).await.unwrap(), FileState::Preparing, "waits already");
+    s.export(&exporter).await;
+    assert_eq!(exporter.request_file(clips[10]).await.unwrap(), FileState::Preparing);
+}
+
+impl Setup {
+    /// Makes a clip, and an MP4 file of it and of the replay. Gives the names in `clips` and `downloads`.
+    async fn add_exports(&self) -> (Uuid, Vec<String>) {
+        let replay = self.add_replay(&[&["a", "b"]]).await;
+        let clip = self.add_clip(0, 4000).await;
+        let exporter = self.exporter();
+        self.export(&exporter).await;
+        for media in [replay, Media::Clip(clip)] {
+            exporter.request_file(media).await.unwrap();
+        }
+        self.export(&exporter).await;
+        assert_eq!((self.list("clips").len(), self.list("downloads").len()), (1, 2));
+        (clip, self.list("downloads"))
+    }
+}
+
+#[sqlx::test]
+async fn a_deleted_clip_takes_its_files_along(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    let (clip, _) = s.add_exports().await;
+    assert!(s.clean().await);
+    assert_eq!((s.list("clips").len(), s.list("downloads").len()), (1, 2));
+    assert!(s.recorder.store.delete_clip(s.room, clip, None).await.unwrap());
+    assert!(s.clips().await.is_empty());
+    assert!(s.clean().await);
+    assert!(s.list("clips").is_empty());
+    assert_eq!(s.list("downloads"), [format!("{}.mp4", s.broadcast)]);
+    assert!(s.ready("index.m3u8").exists());
+}
+
+#[sqlx::test]
+async fn clips_and_mp4_files_end_with_their_replay(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    s.add_exports().await;
+    s.add_clip(0, 4000).await;
+    s.age_everything(31).await;
+    assert!(s.clean().await);
+    assert!(s.list("clips").is_empty() && s.list("downloads").is_empty() && s.list("ready").is_empty());
+    assert_eq!(s.count("SELECT count(*) FROM clips").await, 0);
+}
+
+#[sqlx::test]
+async fn clips_and_mp4_files_end_with_their_room(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    s.add_exports().await;
+    s.add_clip(0, 4000).await;
+    assert_eq!(s.recorder.store.delete_room(s.room, None).await.unwrap(), Changed::Yes);
+    assert!(s.recorder.store.waiting_clip().await.unwrap().is_none());
+    assert!(s.clean().await);
+    assert!(s.list("clips").is_empty() && s.list("downloads").is_empty() && s.list("ready").is_empty());
+    assert_eq!(s.count("SELECT count(*) FROM clips").await, 0);
+}
+
+#[sqlx::test]
+async fn a_clip_that_is_deleted_while_it_is_made_leaves_nothing(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    s.add_replay(&[&["wait"]]).await;
+    let clip = s.add_clip(0, 4000).await;
+    let source = s.dir.path().join(format!("clips/{clip}.tmp/source.m3u8"));
+    let delete = async {
+        until(|| starts(&source) > 0).await;
+        assert!(s.recorder.store.delete_clip(s.room, clip, None).await.unwrap());
+        assert!(s.clean().await);
+        assert!(source.exists(), "unfinished work belongs to the exporter");
+        fs::write(source.with_file_name("go"), "").unwrap();
+    };
+    let exporter = s.exporter();
+    tokio::join!(s.export(&exporter), delete);
+    assert!(s.clean().await);
+    assert!(s.list("clips").is_empty());
+}
+
+#[sqlx::test]
+async fn mp4_files_go_after_their_time(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    let (clip, files) = s.add_exports().await;
+    for file in &files {
+        set_age(&s.dir.path().join("downloads").join(file), 6 * 3600 - 60);
+    }
+    assert!(s.clean().await);
+    assert_eq!(s.list("downloads"), files);
+    set_age(&s.dir.path().join(format!("downloads/{clip}.mp4")), 6 * 3600 + 1);
+    // Files without a row, as after a crash
+    let gone = Uuid::new_v4();
+    fs::create_dir(s.dir.path().join(format!("clips/{gone}"))).unwrap();
+    fs::write(s.dir.path().join(format!("downloads/{gone}.mp4")), "").unwrap();
+    assert!(s.clean().await);
+    assert_eq!(s.list("downloads"), [format!("{}.mp4", s.broadcast)]);
+    assert_eq!(s.list("clips"), [clip.to_string()]);
+}
+
+#[sqlx::test]
+async fn cleans_up_beside_a_clip_that_cannot_be_deleted(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    for directory in ["clips", "downloads"] {
+        fs::create_dir(s.dir.path().join(directory)).unwrap();
+    }
+    let blocked = [format!("clips/{}", Uuid::new_v4()), format!("downloads/{}.mp4", Uuid::new_v4())];
+    fs::write(s.dir.path().join(&blocked[0]), "").unwrap();
+    fs::create_dir(s.dir.path().join(&blocked[1])).unwrap();
+    for _ in 0..5 {
+        fs::create_dir(s.dir.path().join(format!("clips/{}", Uuid::new_v4()))).unwrap();
+        fs::write(s.dir.path().join(format!("downloads/{}.mp4", Uuid::new_v4())), "").unwrap();
+    }
+    assert!(!s.clean().await);
+    assert_eq!((s.list("clips").len(), s.list("downloads").len()), (1, 1));
 }
