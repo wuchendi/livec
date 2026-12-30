@@ -2,6 +2,10 @@
 
 #[path = "broadcast/access.rs"]
 mod access;
+#[path = "broadcast/announcements.rs"]
+mod announcements;
+#[path = "broadcast/figures.rs"]
+mod figures;
 #[path = "broadcast/moderation.rs"]
 mod moderation;
 #[path = "broadcast/transcodes.rs"]
@@ -27,12 +31,13 @@ use livec_api::{
     app::{App, Config},
     http::{internal_router, public_router},
     kit::{
-        credential::{hash, unix_now},
+        credential::{hash, unix_ms, unix_now},
         stream::Stream,
     },
     modules::{
         account::{Role, User},
         broadcast::{EndReason, PublishCredential, Status},
+        figure,
         notification::{self, Alertmanager},
         playback::Transcoding,
         recording::ExpiredRecording,
@@ -1099,6 +1104,9 @@ async fn roles_limit_what_users_can_do(pool: PgPool) {
         ("GET", format!("{room}/mutes")),
         ("PUT", format!("{room}/mutes/{}", Uuid::new_v4())),
         ("DELETE", format!("{room}/mutes/{}", Uuid::new_v4())),
+        ("DELETE", format!("{room}/announcement")),
+        ("GET", format!("{room}/figures")),
+        ("GET", format!("{room}/figures/{}", Uuid::new_v4())),
     ];
     for (method, path) in &managing {
         for token in ["bob", "vic"] {
@@ -1896,6 +1904,7 @@ async fn stored(pool: &PgPool) -> Vec<Value> {
         "sessions",
         "rooms",
         "broadcasts",
+        "broadcast_minutes",
         "whip_credentials",
         "stage_members",
         "recordings",
@@ -1958,6 +1967,7 @@ async fn a_change_without_its_entry_does_not_happen(pool: PgPool) {
     store.accept_member(show, seats[1], None).await.unwrap();
     store.mute_user(stage, fay, None).await.unwrap();
     store.invite(empty, "fay", None).await.unwrap();
+    store.set_announcement(empty, unix_ms() + 3_600_000, "", &by(ann)).await.unwrap();
     let (stage_path, empty_path) = (format!("/api/rooms/{stage}"), format!("/api/rooms/{empty}"));
     assert_eq!(
         send(&app, "POST", &format!("{stage_path}/messages"), "vic", json!({ "text": "hi" })).await.0,
@@ -1990,6 +2000,8 @@ async fn a_change_without_its_entry_does_not_happen(pool: PgPool) {
         ("POST", format!("{empty_path}/invitations"), "ann", json!({ "username": "vic" }), &["room.invite"]),
         ("DELETE", format!("{empty_path}/invitations/{fay}"), "ann", none.clone(), &["room.uninvite"]),
         ("POST", format!("{empty_path}/stream-key"), "ann", none.clone(), &["room.reset_key"]),
+        ("PUT", format!("{empty_path}/announcement"), "ann", json!({ "at_ms": unix_ms() + 3_600_000 }), &["room.announce"]),
+        ("DELETE", format!("{empty_path}/announcement"), "ann", none.clone(), &["room.unannounce"]),
         ("DELETE", empty_path, "ann", none.clone(), &["room.delete"]),
         ("POST", format!("/api/rooms/{idle}/broadcast"), "fay", none.clone(), &["broadcast.start"]),
         ("POST", format!("{stage_path}/stage/seat"), "vic", none.clone(), &["stage.request"]),
@@ -2525,8 +2537,9 @@ async fn channels_get_the_events_they_want(pool: PgPool) {
         let new = json!({ "kind": kind, "target": target, "secret": key, "events": events, "is_active": is_active });
         assert_eq!(send(&app, "POST", "/api/notifications/channels", "adm", new).await.0, StatusCode::CREATED);
     }
-    // The answer for an admin would not end, so this is not in the list of `roles_limit_what_users_can_do`
-    let refused = send(&app, "GET", "/api/notifications/events", "ann", json!({})).await.0;
+    // The answer for the others would not end, so this is not in the list of `roles_limit_what_users_can_do`
+    add_user(&app, "vic", Role::Viewer).await;
+    let refused = send(&app, "GET", "/api/notifications/events", "vic", json!({})).await.0;
     assert_eq!(refused, StatusCode::FORBIDDEN);
     let follow = request("GET", "/api/notifications/events", "adm").body(Body::empty()).unwrap();
     let mut browser = public_router(app.clone()).oneshot(follow).await.unwrap().into_body().into_data_stream();
