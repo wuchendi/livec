@@ -35,7 +35,8 @@ export function useChat(roomId: string, isGuest: boolean) {
         `/rooms/${roomId}/messages${query}`,
         onEvent,
         controller.signal,
-        () => setIsConnected(false),
+        // The room can close and open again before the page notices
+        { onDisconnect: () => setIsConnected(false), canRegainAccess: true },
       )
     }
     void start()

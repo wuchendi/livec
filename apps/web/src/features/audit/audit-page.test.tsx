@@ -124,6 +124,34 @@ test('explains who may enter a room and who was refused', async () => {
     expect(screen.getByText(text)).toBeTruthy()
 })
 
+test('explains reports and changes of the blocked words', async () => {
+  serve((request) =>
+    request.startsWith('GET /api/audit')
+      ? page([
+          entry(4, 'report.settle', {
+            detail: { kind: 'message', user: 'ann', outcome: 'dismissed' },
+          }),
+          entry(3, 'report.create', { detail: { kind: 'room', user: null } }),
+          entry(2, 'word.update', {
+            detail: { added: ['bad', 'worse'], removed: ['old'] },
+          }),
+          entry(1, 'word.update', { detail: { added: ['old'], removed: [] } }),
+        ])
+      : read(request, ROOM),
+  )
+  open('/audit')
+  await screen.findByText('处理举报')
+  for (const text of [
+    '用户：ann，对象：消息，结果：已驳回',
+    '提交举报',
+    '对象：房间',
+    '新增：bad、worse，删除：old',
+    '新增：old',
+  ])
+    expect(screen.getByText(text)).toBeTruthy()
+  expect(screen.getAllByText('修改屏蔽词')).toHaveLength(2)
+})
+
 test('filters start on the first page', async () => {
   const requests = serve((request) =>
     request.startsWith('GET /api/audit')

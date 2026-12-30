@@ -33,6 +33,7 @@ it('shows guests only the broadcast', async () => {
   )
   expect(screen.queryByRole('navigation')).toBeNull()
   expect(screen.queryByLabelText('消息')).toBeNull()
+  expect(screen.queryByRole('button', { name: /举报|管理/ })).toBeNull()
   expect(requests.filter((r) => /rooms\?|recordings|stage/.test(r))).toEqual([])
 })
 

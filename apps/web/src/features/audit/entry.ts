@@ -1,6 +1,8 @@
 import type { Role } from '@/features/auth/me'
 import { ROLE_LABELS } from '@/features/auth/me'
 import { pauseText } from '@/features/chat/pause'
+import type { Outcome, ReportKind } from '@/features/moderation/api'
+import { OUTCOME_LABELS, REPORT_KINDS } from '@/features/moderation/api'
 import type { ChannelKind } from '@/features/notifications/api'
 import { KIND_LABELS } from '@/features/notifications/api'
 import type { Access, Mode } from '@/features/rooms/api'
@@ -30,7 +32,7 @@ export interface Entry {
     > | null
     guest?: string
     status?: string
-    user?: string
+    user?: string | null
     text?: string
     role?: Role
     is_password_reset?: boolean
@@ -42,6 +44,12 @@ export interface Entry {
     /** Whether a channel sends something. */
     is_active?: boolean
     source?: string
+    /** What a report is about. */
+    kind?: ReportKind
+    outcome?: Outcome
+    /** Blocked words. */
+    added?: string[]
+    removed?: string[]
   } | null
 }
 
@@ -56,6 +64,8 @@ export const KINDS = {
   replay: '回放',
   user: '用户',
   notification: '通知',
+  report: '举报',
+  word: '屏蔽词',
 }
 export type Kind = keyof typeof KINDS
 
@@ -98,6 +108,9 @@ const ACTIONS: Record<string, string> = {
   'notification.create': '新建通知',
   'notification.update': '修改通知',
   'notification.delete': '删除通知',
+  'report.create': '提交举报',
+  'report.settle': '处理举报',
+  'word.update': '修改屏蔽词',
 }
 
 const REASONS: Record<string, string> = {
@@ -167,6 +180,10 @@ export function detailText({ detail }: Entry): string {
     detail.duration_ms && `时长：${formatDuration(detail.duration_ms)}`,
     detail.missing_parts && `缺少片段：${detail.missing_parts} 个`,
     detail.channel && `通道：${KIND_LABELS[detail.channel]}`,
+    detail.kind && `对象：${REPORT_KINDS[detail.kind]}`,
+    detail.outcome && `结果：${OUTCOME_LABELS[detail.outcome]}`,
+    detail.added?.length && `新增：${detail.added.join('、')}`,
+    detail.removed?.length && `删除：${detail.removed.join('、')}`,
     detail.is_active === false && '已停用',
     ...changes,
   ]

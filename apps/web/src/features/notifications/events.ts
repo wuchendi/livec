@@ -7,6 +7,7 @@ export const EVENT_LABELS = {
   'replay.fail': '回放生成失败',
   'alert.firing': '告警',
   'alert.resolved': '告警恢复',
+  'report.create': '收到举报',
 }
 export type EventName = keyof typeof EVENT_LABELS
 
