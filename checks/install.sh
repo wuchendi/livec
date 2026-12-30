@@ -31,8 +31,11 @@ rm .env
 # Labels what the check starts, and publishes no ports of this machine
 sed 's/=$/=x/' .env.example >.env.x
 services=$(docker compose --env-file .env.x config --format json)
-ports=$(jq -r '.services[] | .ports // [] | .[] | "\(.host_ip):\(.published)/\(.protocol)"' <<<"$services" | LC_ALL=C sort | tr '\n' ' ')
-[ "$ports" = "0.0.0.0:443/tcp 0.0.0.0:80/tcp 0.0.0.0:8000/udp 127.0.0.1:3000/tcp " ] && pass "only the intended ports are public" || fail "ports: $ports"
+ports() { jq -r '.services[] | .ports // [] | .[] | "\(.host_ip):\(.published)/\(.protocol)"' | LC_ALL=C sort | tr '\n' ' '; }
+default=$(ports <<<"$services") cohost=$(COMPOSE_PROFILES=database,monitoring,cohost docker compose --env-file .env.x config --format json | ports)
+[ "$default" = "0.0.0.0:443/tcp 0.0.0.0:80/tcp 0.0.0.0:8000/udp 127.0.0.1:3000/tcp " ] \
+  && [ "$cohost" = "0.0.0.0:443/tcp 0.0.0.0:7881/tcp 0.0.0.0:7882/udp 0.0.0.0:80/tcp 0.0.0.0:8000/udp 127.0.0.1:3000/tcp " ] \
+  && pass "only the intended ports are public" || fail "ports: $default, with cohost: $cohost"
 {
   jq -r '"services:", (.services | keys[] | "  \(.): {labels: {ai-agent: \"true\"}, ports: !reset []\(if . == "api" or . == "front" then ", pull_policy: never, image: ai-agent/livec-\(.), build: {labels: {ai-agent: \"true\"}}" else "" end)}"),
     "volumes:", (.volumes | keys[] | "  \(.): {labels: {ai-agent: \"true\"}}"), "networks: {default: {labels: {ai-agent: \"true\"}}}"' <<<"$services"

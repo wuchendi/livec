@@ -14,13 +14,53 @@ curl_in -o /dev/null -H 'Origin: http://front:8080' -H 'Content-Type: applicatio
   -H 'X-Forwarded-For: 192.0.2.66, 203.0.113.7, 127.0.0.1' -d '{"username":"admin","password":"wrong"}' http://front:8080/api/session
 entry=$(api GET '/api/audit?kind=session&search=admin' | jq -r '.items[] | select(.action == "session.refuse") | .ip')
 [ "$entry" = 203.0.113.7 ] && pass "the log has the real address of a client" || fail "address: $entry"
+
+# Before anything is published over RTMP, because SRS refuses WebRTC players of such a stream without asking the service
 new_room
+offer='v=0
+o=- 1 1 IN IP4 0.0.0.0
+s=-
+t=0 0
+a=group:BUNDLE 0
+m=video 9 UDP/TLS/RTP/SAVPF 106
+c=IN IP4 0.0.0.0
+a=ice-ufrag:abcd
+a=ice-pwd:abcdefghijklmnopqrstuvwx
+a=fingerprint:sha-256 AB:AB
+a=setup:actpass
+a=mid:0
+a=recvonly
+a=rtcp-mux
+a=rtpmap:106 H264/90000
+a=fmtp:106 packetization-mode=1;profile-level-id=42e01f'
+rtc() { curl_in -o /dev/null -w '%{http_code}' -X "$1" --data-binary "${3:-$offer}" "http://front:8080$2" || true; } # rtc <method> <path> [body]
+whep=$(api GET "/api/rooms/$ROOM" | jq -r .playback.whep) unsigned="app=live&stream=$ROOM"
+[ "$(rtc POST "$whep")" = 201 ] && pass "WHEP accepts a signed address" || fail "signed WHEP: $(rtc POST "$whep")"
+for path in "/rtc/v1/whep/?$unsigned" "/rtc/v1/whep/?$unsigned&action=publish" "/rtc/v1/whip/?$unsigned&action=play" "${whep/sig=/sig=00}" \
+  "${whep/exp=/exp=9}" "${whep/app=live/app=other}" "$whep&vhost=other" "$whep&stream=$(cat /proc/sys/kernel/random/uuid)" "$whep&stream=$ROOM" "$whep&exp=9999999999" "$whep&sig=00"; do
+  result=$(rtc POST "$path"); [ "$result" = 401 ] || fail "${path%%sig=*}: $result"
+done
+pass "WHEP refuses every address that is not signed"
+for method in GET PUT PATCH DELETE OPTIONS; do [ "$(rtc $method "$whep")" = 404 ] || fail "$method for WHEP: $(rtc $method "$whep")"; done
+for path in play publish whip-play whep/x; do [ "$(rtc POST "/rtc/v1/$path/?$unsigned")" = 404 ] || fail "/rtc/v1/$path/ is open"; done
+for path in whep whip; do [ "$(rtc POST "/rtc/v1/$path/?$unsigned" "$(printf %070000d 0)")" = 413 ] || fail "a large body for $path"; done
+for path in clients%2f..%2f..%2f..%2flive%2f versions/%2e%2e/%2e%2e/%2e%2e/live/; do
+  [ "$(code "/api/v1/$path$ROOM.flv")" = 401 ] || fail "an encoded path opens the management API"
+done
+pass "only POST at WHEP is open, and nothing else of SRS"
+
+new_room
+[ "$(api GET /api/me | jq .cohost)" = false ] || fail "co-hosting is offered"
+refused() { [ "$(api "$1" "$2" '{"name":"check","mode":"cohost"}' | jq -r .error)" = mode_unavailable ]; }
+refused POST /api/rooms && refused PATCH "/api/rooms/$ROOM" && pass "co-hosting is refused without its services" || fail "co-hosting without its services"
 [ "$(curl_in -o /dev/null -w '%{http_code}' -X POST -H "Cookie: $COOKIE" "http://api:8080/api/rooms/$ROOM/broadcast")" = 403 ] \
   && pass "a change without an origin is refused" || fail "request without an origin"
 obs "$KEY"; rejected && pass "publishing without a broadcast is rejected" || fail "publishing without a broadcast"
 [ "$(api_code POST "/api/rooms/$ROOM/broadcast")" = 201 ] || fail "create broadcast"
 [ "$(api_code POST "/api/rooms/$ROOM/broadcast")" = 409 ] && pass "second active broadcast is refused" || fail "second broadcast"
-obs wrong; rejected && pass "wrong key is rejected" || fail "wrong key"
+# The key of a composite is only there for the log
+COMPOSITE=$(secret)
+obs "wrong&composite=$COMPOSITE"; rejected && pass "wrong key is rejected" || fail "wrong key"
 
 obs "$KEY"; expect "goes live" live 6
 playback=$(api GET "/api/rooms/$ROOM")
@@ -42,6 +82,31 @@ curl_in http://api:8081/metrics | grep -qx 'livec_broadcasts{status="live"} 1' &
 background='^livec_(reconcile_success_timestamp_seconds|recorder_success_timestamp_seconds|replay_failures_total|replays_waiting|recordings_free_bytes) [0-9]+$'
 until_ok "background work is measured" 15 '[ "$(curl_in http://api:8081/metrics | grep -cE "$background")" = 5 ]'
 curl_in http://srs:9972/metrics | grep -q '^srs_streams.* 1$' && pass "SRS is measured" || fail "metrics of SRS"
+
+# Through the front as a guest, whose cookie is in PASS
+as_guest() { curl_in -o /dev/null -w '%{http_code}' --max-time 2 -H "Cookie: $PASS" "http://front:8080$1" || true; }
+enter() { # enter <password>; sets PASS
+  PASS=$(curl_in -i -H 'Origin: http://front:8080' -H 'Content-Type: application/json' -d "{\"password\":\"$1\"}" \
+    "http://front:8080/api/rooms/$ROOM/entry" | sed -n 's/^set-cookie: \([^;]*\).*/\1/Ip')
+}
+ROOM_PASSWORD=$(secret) NEW_ROOM_PASSWORD=$(secret) PASS=
+set_password() { api PATCH "/api/rooms/$ROOM" "{\"access\":\"password\",\"password\":\"$1\"}"; }
+set_password "$ROOM_PASSWORD"
+[ "$(as_guest "/api/rooms/$ROOM")$(as_guest "$hls")" = 403403 ] && pass "a room with a password refuses a guest" || fail "guest in a room with a password"
+enter "$ROOM_PASSWORD"; [ -n "$PASS" ] || fail "no pass for the right password"
+guest_flv=$(curl_in -H "Cookie: $PASS" "http://front:8080/api/rooms/$ROOM" | jq -r .playback.flv)
+[ "$(as_guest "$hls")" = 200 ] && pass "the password opens the room and its HLS files" || fail "HLS with a pass: $(as_guest "$hls")"
+docker exec "$P-tools" sh -c "curl -sN --max-time 40 -o /tmp/guest.flv 'http://front:8080$guest_flv'" &
+player=$!
+until_ok "FLV plays with the pass" 5 '[ "$(docker exec "$P-tools" sh -c "wc -c </tmp/guest.flv" 2>/dev/null || echo 0)" -gt 20000 ]'
+# Longer than a round, which must leave the player alone
+sleep 6; kill -0 "$player" 2>/dev/null && pass "a player with access goes on" || fail "a player with access was disconnected"
+set_password "$NEW_ROOM_PASSWORD"; changed=$SECONDS
+until_ok "a new password ends the running FLV" 5 '! kill -0 "$player" 2>/dev/null'
+echo "FLV ended after $((SECONDS - changed)) s"
+[ "$(as_guest "/api/rooms/$ROOM")$(as_guest "$hls")" = 403403 ] && pass "the old pass opens nothing" || fail "the old pass still works"
+[ "$(as_guest "$guest_flv")" != 200 ] && pass "the old FLV address is refused" || fail "the old FLV address still works"
+api PATCH "/api/rooms/$ROOM" '{"access":"open"}'
 
 docker rm -f "$P-obs" >/dev/null; expect "lost publisher interrupts" interrupted 5
 obs "$KEY"; expect "returning publisher resumes" live 6
@@ -68,7 +133,7 @@ rejected && pass "ending disconnects the publisher" || fail "publisher still con
 obs "$KEY"; rejected && pass "publisher cannot return" || fail "publisher returned"
 
 logs=$("${COMPOSE[@]}" logs --no-color 2>&1)
-for value in "$KEY" "$signature" "${flv##*sig=}" "${COOKIE#*=}" "$LIVEC_HOOK_SECRET" "$LIVEC_ADMIN_PASSWORD"; do
+for value in "$KEY" "$COMPOSITE" "$signature" "${whep##*sig=}" "${flv##*sig=}" "${COOKIE#*=}" "${PASS#*=}" "$ROOM_PASSWORD" "$NEW_ROOM_PASSWORD" "${guest_flv##*sig=}" "$LIVEC_HOOK_SECRET" "$LIVEC_ADMIN_PASSWORD"; do
   ! grep -qF "$value" <<<"$logs" || fail "a secret is in the logs: $(grep -m1 -F "$value" <<<"$logs" | sed "s/$value/<secret>/g" | cut -c1-300)"
 done
 pass "no secret is in the logs"

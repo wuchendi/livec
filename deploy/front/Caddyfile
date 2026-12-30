@@ -51,10 +51,11 @@
 		}
 	}
 
-	# Live HLS and replays: /<kind>/<id>/<expiry>/<signature>/<file>. The service checks every file
+	# /live/<room>/<expiry>/<signature>/<file> and /replay/<room>/<broadcast>/<expiry>/<signature>/<file>. The service checks
+	# every file, with the cookies of the viewer
 	@files {
 		method GET HEAD
-		path_regexp file ^/(live|replay)/([0-9a-f-]{36})/\d+/[0-9a-f]+/([\w.-]+)$
+		path_regexp file ^/(?:(live)|(replay)/[0-9a-f-]{36})/([0-9a-f-]{36})/\d+/[0-9a-f]+/([\w.-]+)$
 	}
 	handle @files {
 		route {
@@ -62,7 +63,7 @@
 				uri /authorize/files
 			}
 			header Cache-Control private
-			rewrite /{re.file.1}/{re.file.2}/{re.file.3}
+			rewrite /{re.file.1}{re.file.2}/{re.file.3}/{re.file.4}
 			handle /live/* {
 				import srs
 			}
@@ -89,6 +90,21 @@
 	}
 	handle @publish {
 		rewrite /rtc/v1/whip/
+		request_body {
+			max_size 64KB
+		}
+		import srs
+	}
+	# Closing the connection ends it, so there is no DELETE
+	@watch {
+		method POST
+		path /rtc/v1/whep/
+	}
+	handle @watch {
+		rewrite /rtc/v1/whep/
+		request_body {
+			max_size 64KB
+		}
 		import srs
 	}
 
