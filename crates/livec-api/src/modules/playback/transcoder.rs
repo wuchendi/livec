@@ -11,7 +11,7 @@ use std::{
 };
 
 use tokio::{
-    io::{self, AsyncBufReadExt, BufReader},
+    io::{self, AsyncBufReadExt, AsyncReadExt, BufReader},
     process::Command,
     sync::{Notify, watch},
     time::{sleep, timeout},
@@ -135,7 +135,7 @@ impl Transcoder {
             let command = transcoder.command(stream, quality, &key);
             if let Some(result) = stop.run_until_cancelled(run_ffmpeg(command)).await {
                 match result {
-                    Ok(()) => tracing::info!(%stream, "transcode ended by itself"),
+                    Ok(_) => tracing::info!(%stream, "transcode ended by itself"),
                     Err(error) => {
                         let error = error.to_string().replace(&key, "***");
                         tracing::warn!(%stream, error, "transcode failed");
@@ -253,20 +253,32 @@ impl Transcoder {
     }
 }
 
-/// Runs until FFmpeg ends, and kills it when this is dropped.
-async fn run_ffmpeg(mut command: Command) -> io::Result<()> {
-    let mut child = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true).spawn()?;
-    let mut last = VecDeque::new();
-    if let Some(errors) = child.stderr.take() {
-        // It may report a damaged picture now and then for hours
-        let mut lines = BufReader::new(errors).split(b'\n');
-        while let Some(line) = lines.next_segment().await? {
-            last.push_back(String::from_utf8_lossy(&line).into_owned());
-            if last.len() > ERROR_LINES {
-                last.pop_front();
+/// Runs until FFmpeg ends and gives its output, and kills it when this is dropped.
+pub(crate) async fn run_ffmpeg(mut command: Command) -> io::Result<Vec<u8>> {
+    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true).spawn()?;
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+    let output = async {
+        let mut output = Vec::new();
+        if let Some(mut stdout) = stdout {
+            stdout.read_to_end(&mut output).await?;
+        }
+        io::Result::Ok(output)
+    };
+    let errors = async {
+        let mut last = VecDeque::new();
+        if let Some(errors) = stderr {
+            // It may report a damaged picture now and then for hours
+            let mut lines = BufReader::new(errors).split(b'\n');
+            while let Some(line) = lines.next_segment().await? {
+                last.push_back(String::from_utf8_lossy(&line).into_owned());
+                if last.len() > ERROR_LINES {
+                    last.pop_front();
+                }
             }
         }
-    }
+        Ok(last)
+    };
+    let (output, last) = tokio::try_join!(output, errors)?;
     let status = child.wait().await?;
-    if status.success() { Ok(()) } else { Err(io::Error::other(format!("{status}: {}", Vec::from(last).join("; ")))) }
+    if status.success() { Ok(output) } else { Err(io::Error::other(format!("{status}: {}", Vec::from(last).join("; ")))) }
 }

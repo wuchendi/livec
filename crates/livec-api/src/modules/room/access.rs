@@ -142,6 +142,7 @@ mod tests {
             announced_ms: None,
             announcement: String::new(),
             is_reminded: false,
+            cover: None,
             owner_id: Some(owner.id),
             owner: None,
             broadcast_id: None,

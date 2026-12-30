@@ -6,6 +6,8 @@ mod access;
 mod announcements;
 #[path = "broadcast/clips.rs"]
 mod clips;
+#[path = "broadcast/covers.rs"]
+mod covers;
 #[path = "broadcast/figures.rs"]
 mod figures;
 #[path = "broadcast/moderation.rs"]
@@ -39,6 +41,7 @@ use livec_api::{
     modules::{
         account::{Role, User},
         broadcast::{EndReason, PublishCredential, Status},
+        cover::Taking,
         figure,
         notification::{self, Alertmanager},
         playback::Transcoding,
@@ -49,7 +52,7 @@ use livec_api::{
     reconciler::Reconciler,
     servers::{
         livekit::{LiveKit, Person, Stage, StageError, StageState},
-        srs::{Delivery, LiveStream, MediaError, Player, Transcoded},
+        srs::{Delivery, LiveStream, MediaError, Player, Segment, Transcoded},
     },
     store::Store,
 };
@@ -103,6 +106,11 @@ impl Delivery for FakeMedia {
 
     async fn players(&self) -> Result<Vec<Player>, MediaError> {
         self.players.lock().unwrap().clone().ok_or_else(|| MediaError::Answer("down".into()))
+    }
+
+    async fn last_segment(&self, room: Uuid) -> Result<Option<Segment>, MediaError> {
+        let has_stream = self.live_streams().await?.contains_key(&room.to_string());
+        Ok(has_stream.then(|| Segment { url: room.to_string(), duration: Duration::from_secs(2) }))
     }
 
     async fn disconnect(&self, client_id: &str) -> Result<(), MediaError> {
@@ -489,6 +497,13 @@ fn config(directory: &std::path::Path, telegram_url: &str) -> Config {
             limit: 2,
             keep: Duration::from_secs(60),
             start_within: Duration::from_secs(5),
+        },
+        taking: Taking {
+            ffmpeg: "/nonexistent".into(),
+            refresh: Duration::from_secs(25),
+            max_age: Duration::from_secs(60),
+            time_limit: Duration::from_secs(5),
+            keep: Duration::from_secs(60),
         },
         exporting: Exporting {
             directory: directory.into(),
@@ -1911,6 +1926,7 @@ async fn stored(pool: &PgPool) -> Vec<Value> {
         "users",
         "sessions",
         "rooms",
+        "room_covers",
         "broadcasts",
         "broadcast_minutes",
         "whip_credentials",

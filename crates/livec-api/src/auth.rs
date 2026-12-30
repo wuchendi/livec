@@ -127,6 +127,13 @@ async fn room_in_path(parts: &mut Parts, app: &Arc<App>) -> Result<Room, ApiErro
     id.and_then(|id| app.store.room(id)).ok_or(ApiError::NO_ROOM)
 }
 
+/// What the user and the cookies of a request give to enter the room with.
+pub fn holder(app: &App, headers: &HeaderMap, room: &Room, user: Option<&User>) -> Holder {
+    let pass = cookie_value(headers, &pass_cookie(room.id));
+    let has_pass = pass.zip(room.password_hash.as_ref()).is_some_and(|(pass, hash)| app.signer.verify_pass(room.id, hash, pass));
+    Holder { user: user.map(|user| user.id), entry: room.entry().filter(|_| has_pass) }
+}
+
 /// Somebody who may enter the room `id` in the path, which exists.
 pub struct Visitor {
     pub room: Room,
@@ -141,10 +148,7 @@ impl Visitor {
             Some(Token(token)) => app.store.session_user(&token).await?,
             None => None,
         };
-        let pass = cookie_value(headers, &pass_cookie(room.id));
-        let has_pass =
-            pass.zip(room.password_hash.as_ref()).is_some_and(|(pass, hash)| app.signer.verify_pass(room.id, hash, pass));
-        let holder = Holder { user: user.as_ref().map(|user| user.id), entry: room.entry().filter(|_| has_pass) };
+        let holder = holder(app, headers, &room, user.as_ref());
         room.admit(&holder, user.as_ref())?;
         Ok(Self { room, user, holder })
     }

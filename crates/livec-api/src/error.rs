@@ -39,6 +39,7 @@ impl ApiError {
     pub const UNKNOWN_BROADCAST: Self = Self::Refused(StatusCode::NOT_FOUND, "broadcast_not_found");
     pub const NO_REPLAY: Self = Self::Refused(StatusCode::NOT_FOUND, "recording_not_found");
     pub const NO_CLIP: Self = Self::Refused(StatusCode::NOT_FOUND, "clip_not_found");
+    pub const NO_COVER: Self = Self::Refused(StatusCode::NOT_FOUND, "cover_not_found");
     pub const NO_BROADCAST: Self = Self::conflict("no_broadcast");
     pub const TIMEOUT: Self = Self::Refused(StatusCode::SERVICE_UNAVAILABLE, "timeout");
     pub const INTERNAL: Self = Self::Refused(StatusCode::INTERNAL_SERVER_ERROR, "internal");

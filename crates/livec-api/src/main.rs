@@ -12,6 +12,7 @@ use livec_api::{
     http::{internal_router, public_router},
     modules::{
         account::{Role, check_password},
+        cover::Taking,
         figure,
         notification::{self, Alertmanager},
         playback::Transcoding,
@@ -35,6 +36,13 @@ const CONVERT_WITHIN: Duration = Duration::from_secs(30 * 60);
 const KEEP_TRANSCODE: Duration = Duration::from_secs(15);
 /// With one more request to the media server, this stays below the time limit of a request.
 const START_TRANSCODE_WITHIN: Duration = Duration::from_secs(7);
+/// Pictures of live broadcasts. Together with the time that taking one needs, this is about every 30 s.
+const REFRESH_PICTURE: Duration = Duration::from_secs(25);
+/// The oldest picture of a live broadcast that anybody gets.
+const MAX_PICTURE_AGE: Duration = Duration::from_secs(60);
+const TAKE_PICTURE_WITHIN: Duration = Duration::from_secs(5);
+/// How long pictures are taken after somebody asked for the room.
+const KEEP_TAKING: Duration = Duration::from_secs(60);
 /// Spares the disk from copying the good parts of a long broadcast again and again.
 const RETRY_AFTER: Duration = Duration::from_secs(5 * 60);
 /// Space that clips and MP4 files leave for running recordings.
@@ -155,6 +163,13 @@ async fn main() -> anyhow::Result<()> {
             keep: KEEP_TRANSCODE,
             start_within: START_TRANSCODE_WITHIN,
         },
+        taking: Taking {
+            ffmpeg: "ffmpeg".into(),
+            refresh: REFRESH_PICTURE,
+            max_age: MAX_PICTURE_AGE,
+            time_limit: TAKE_PICTURE_WITHIN,
+            keep: KEEP_TAKING,
+        },
         exporting: Exporting {
             directory: config.recordings_dir.clone(),
             ffmpeg: "ffmpeg".into(),
@@ -198,6 +213,7 @@ async fn main() -> anyhow::Result<()> {
                     room::remind(&app),
                     figure::run(&app),
                     app.transcoder.run(&store, &media, &stop),
+                    app.covers.run(&store, &media, &stop),
                 );
                 Ok(())
             },
