@@ -165,6 +165,7 @@ impl Recorder {
         }
         complete &= succeeded(&self.store.delete_old_messages(self.keep_days).await, "old messages");
         complete &= succeeded(&self.store.delete_old_audit_entries().await, "old audit entries");
+        complete &= succeeded(&self.store.delete_old_reports().await, "old reports");
         complete &= succeeded(&self.store.delete_old_deliveries().await, "old deliveries");
         self.clean_raw(stop).await && complete
     }

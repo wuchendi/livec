@@ -28,6 +28,7 @@ use crate::{
         playback::Players,
         recording::Recording,
         room::{Room, load_rooms},
+        word::{BlockedWords, load_words},
     },
 };
 
@@ -56,6 +57,8 @@ struct Memory {
     /// The replays of the rooms that somebody asked for. Calls for one room share its cell and so its load.
     replays: Mutex<HashMap<Uuid, Arc<OnceCell<Vec<Recording>>>>>,
     sessions: Mutex<Sessions>,
+    /// Locked during a change of the list, so that changes reach the memory in their order.
+    words: tokio::sync::RwLock<BlockedWords>,
     chat: Chat,
     players: Players,
     /// Tells that somebody may have lost the access to a room.
@@ -84,6 +87,7 @@ impl Store {
         let refresh_seconds = Histogram::new([0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0]);
         let store = Self { pool, refresh_seconds, background: Background::default(), memory: Arc::default() };
         store.refresh().await?;
+        *store.words().write().await = BlockedWords::new(&load_words(&store.pool).await?);
         Ok(store)
     }
 
@@ -121,6 +125,10 @@ impl Store {
         if let Err(error) = self.refresh().await {
             tracing::warn!(%error, "rooms not refreshed after a change");
         }
+    }
+
+    pub(crate) fn words(&self) -> &tokio::sync::RwLock<BlockedWords> {
+        &self.memory.words
     }
 
     pub fn chat(&self) -> &Chat {

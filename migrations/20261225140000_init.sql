@@ -117,6 +117,37 @@ CREATE TABLE mutes (
 );
 CREATE INDEX mutes_user ON mutes (user_id);
 
+-- Texts of users must not contain them
+CREATE TABLE blocked_words (
+    word text COLLATE "C" PRIMARY KEY
+);
+
+-- What users told the admins. Names and texts are copies, so reports still read well after everything else is gone.
+CREATE TABLE reports (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    kind text NOT NULL CHECK (kind IN ('room', 'message', 'user')),
+    room_id uuid NOT NULL REFERENCES rooms (id),
+    room text NOT NULL,
+    -- The reported person, or the author of the reported message
+    user_id uuid REFERENCES users (id) ON DELETE SET NULL,
+    username text,
+    -- No reference, because messages are deleted
+    message_id bigint,
+    message text,
+    reporter_id uuid REFERENCES users (id) ON DELETE SET NULL,
+    reporter text NOT NULL,
+    reason text NOT NULL,
+    settled_at timestamptz,
+    -- Username of the admin
+    settled_by text,
+    outcome text CHECK (outcome IN ('acted', 'dismissed')),
+    CHECK ((settled_at IS NULL) = (settled_by IS NULL) AND (settled_at IS NULL) = (outcome IS NULL))
+);
+CREATE INDEX reports_created ON reports (created_at);
+CREATE INDEX reports_user ON reports (user_id);
+CREATE INDEX reports_reporter ON reports (reporter_id);
+
 -- Texts are copies, so entries still read well after a user or room changes
 CREATE TABLE audit_log (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -176,6 +207,8 @@ ALTER TABLE stage_members ENABLE ROW LEVEL SECURITY;
 ALTER TABLE recordings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE messages ENABLE ROW LEVEL SECURITY;
 ALTER TABLE mutes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE blocked_words ENABLE ROW LEVEL SECURITY;
+ALTER TABLE reports ENABLE ROW LEVEL SECURITY;
 ALTER TABLE audit_log ENABLE ROW LEVEL SECURITY;
 ALTER TABLE notification_channels ENABLE ROW LEVEL SECURITY;
 ALTER TABLE notification_deliveries ENABLE ROW LEVEL SECURITY;
