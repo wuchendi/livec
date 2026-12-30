@@ -258,10 +258,9 @@ it('uses the track that a worker with its own classes sends', async () => {
   expect((await starting).output.track).toBe(track)
 })
 
-const failures: [string, () => Promise<unknown> | void][] = [
+const failures: [string, () => void][] = [
   ['an error', () => worker().answer({ type: 'failed', message: 'lost' })],
   ['a dead worker', () => worker().onerror?.(new Event('error'))],
-  ['5 s without a picture', async () => vi.advanceTimersByTimeAsync(5000)],
 ]
 it.each(failures)(
   'returns to the camera once after %s, and can try again',
@@ -269,7 +268,7 @@ it.each(failures)(
     const effects = await start()
     const broken = worker()
     const { onerror } = broken
-    await breakIt()
+    breakIt()
     broken.answer({ type: 'failed', message: 'again' })
     onerror?.(new Event('error'))
     await vi.advanceTimersByTimeAsync(60_000)
@@ -297,6 +296,7 @@ it('can try again right when it hears of a failure', async () => {
 })
 
 it('waits for pictures while the camera is muted, ended or just changed', async () => {
+  fakePage()
   const effects = await start()
   camera.muted = true
   await vi.advanceTimersByTimeAsync(60_000)
@@ -310,30 +310,20 @@ it('waits for pictures while the camera is muted, ended or just changed', async 
   const next = new Camera()
   effects.setCamera(asTrack(next))
   await vi.advanceTimersByTimeAsync(3000)
-  expect(onChange).not.toHaveBeenCalled()
+  expect(FakeWorker.all).toHaveLength(1)
   await vi.advanceTimersByTimeAsync(2000)
+  expect(FakeWorker.all).toHaveLength(2)
+  // The way in the page waits too
+  next.muted = true
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(onChange).not.toHaveBeenCalled()
+  next.muted = false
+  await vi.advanceTimersByTimeAsync(20_000)
   expect(onChange.mock.calls).toEqual([[{ track: next, state: 'failed' }]])
 })
 
-it('gives up after 20 s without a picture, at the start and after a change', async () => {
-  const starting = startPicture(asTrack(camera), WARM, onChange)
-  worker().answer(READY)
-  await vi.advanceTimersByTimeAsync(20_000)
-  const effects = await starting
-  expect(effects.output).toEqual({ track: camera, state: 'failed' })
-  expect(onChange).not.toHaveBeenCalled()
-
-  effects.change(WARM)
-  worker().answer(READY)
-  worker().answer(drawn(2))
-  effects.change(settings({ background: 'blur' }))
-  worker().answer(drawn(2, true))
-  await vi.advanceTimersByTimeAsync(20_000)
-  expect(states()).toEqual(['full', 'reduced', 'failed'])
-})
-
-/** The way in the page, up to its first tick. */
-async function startInPage() {
+/** What the way in the page needs. */
+function fakePage() {
   const output = new FakeTrack('video')
   const video = document.createElement('video')
   vi.spyOn(video, 'play').mockResolvedValue(undefined)
@@ -347,11 +337,110 @@ async function startInPage() {
     (name: string) => (name === 'video' ? video : canvas) as HTMLElement,
   )
   engine.draw.mockReturnValue({ id: 1, isReduced: false })
+  /** The worker is then the clock. */
+  const tick = () => worker().onmessage?.({ data: null })
+  return { tick, output, video }
+}
+
+it('goes on in the page after 5 s without a picture from the worker', async () => {
+  const { tick, output, video } = fakePage()
+  const effects = await start()
+  const silent = worker()
+  await vi.advanceTimersByTimeAsync(5000)
+  expect(FakeWorker.all).toHaveLength(2)
+  // The last picture stays until the page has one, and the camera is read once
+  await vi.advanceTimersByTimeAsync(15_000)
+  silent.answer(drawn(1, true))
+  silent.answer({ type: 'failed', message: 'late' })
+  expect(onChange).not.toHaveBeenCalled()
+  expect(made[0]!.isStopped).toBe(false)
+  expect(camera.copies[0]!.isStopped).toBe(true)
+
+  onChange.mockImplementationOnce(() => expect(made[0]!.isStopped).toBe(false))
+  for (let time = 1; time <= 60; time++) {
+    Object.assign(video, { currentTime: time })
+    tick()
+    await vi.advanceTimersByTimeAsync(1000)
+  }
+  expect(onChange.mock.calls).toEqual([[{ track: output, state: 'full' }]])
+  expect(made[0]!.isStopped).toBe(true)
+  expect(silent.isTerminated).toBe(true)
+  effects.change(settings({ smooth: 1 }))
+  expect(engine.change).toHaveBeenCalledTimes(2)
+  expect(FakeWorker.all).toHaveLength(2)
+})
+
+it.each([
+  ['draws nothing', () => {}],
+  [
+    'fails',
+    (tick: () => void) => {
+      engine.draw.mockImplementation(() => {
+        throw new Error('lost')
+      })
+      tick()
+    },
+  ],
+])('returns to the camera once when the page %s either', async (_, breakIt) => {
+  const { tick, output } = fakePage()
+  await start()
+  const silent = worker()
+  await vi.advanceTimersByTimeAsync(5000)
+  const clock = worker()
+  breakIt(tick)
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(onChange.mock.calls).toEqual([[{ track: camera, state: 'failed' }]])
+  for (const track of [made[0]!, output, camera.copies[0]!])
+    expect(track.isStopped).toBe(true)
+  for (const { isTerminated } of [silent, clock])
+    expect(isTerminated).toBe(true)
+  expect(engine.close).toHaveBeenCalledOnce()
+  expect(camera.isStopped).toBe(false)
+})
+
+it('releases both ways when it stops between them', async () => {
+  const { output } = fakePage()
+  const effects = await start()
+  await vi.advanceTimersByTimeAsync(5000)
+  effects.stop()
+  await vi.advanceTimersByTimeAsync(2000)
+  expect([made[0]!.isStopped, output.isStopped]).toEqual([true, true])
+  expect(FakeWorker.all.map((w) => w.isTerminated)).toEqual([true, true])
+})
+
+it('gives each way 20 s for its first picture, at the start and after a change', async () => {
+  const { tick, output } = fakePage()
+  const starting = startPicture(asTrack(camera), WARM, onChange)
+  worker().answer(READY)
+  await vi.advanceTimersByTimeAsync(19_000)
+  expect(FakeWorker.all).toHaveLength(1)
+  await vi.advanceTimersByTimeAsync(21_000)
+  const effects = await starting
+  expect(effects.output).toEqual({ track: camera, state: 'failed' })
+  expect(onChange).not.toHaveBeenCalled()
+
+  effects.change(WARM)
+  const second = worker()
+  second.answer(READY)
+  second.answer(drawn(2))
+  effects.change(settings({ background: 'blur' }))
+  second.answer(drawn(2, true))
+  await vi.advanceTimersByTimeAsync(19_000)
+  expect(worker()).toBe(second)
+  await vi.advanceTimersByTimeAsync(1000)
+  engine.draw.mockReturnValue({ id: 3, isReduced: false })
+  tick()
+  expect(states()).toEqual(['full', 'reduced', 'full'])
+  expect(effects.output.track).toBe(output)
+})
+
+/** The way in the page, up to its first tick. */
+async function startInPage() {
+  const page = fakePage()
   const starting = startPicture(asTrack(camera), WARM, onChange)
   worker().answer({ ...READY, hasWebgl: false })
   await vi.waitFor(() => expect(FakeWorker.all).toHaveLength(2))
-  const tick = () => worker().onmessage?.({ data: null })
-  return { starting, tick, output, video }
+  return { starting, ...page }
 }
 
 it('draws in the page where the worker cannot, by the clock of a worker', async () => {
