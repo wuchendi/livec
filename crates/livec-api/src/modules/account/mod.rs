@@ -26,6 +26,7 @@ use dto::{Login, NewUser, PasswordChange, UserChange};
 pub use repo::{Role, SESSION_DAYS, SignIn, User, UserEntry};
 use service::MAX_USERNAME;
 pub use service::{AccountError, WeakPassword, check_password};
+pub(crate) use service::{hash_password, is_password};
 
 pub(crate) fn router() -> Router<Arc<App>> {
     Router::new()

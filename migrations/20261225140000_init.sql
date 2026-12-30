@@ -24,13 +24,25 @@ CREATE TABLE rooms (
     description text NOT NULL,
     -- How long people wait between two messages; 0 for no pause
     chat_pause_seconds integer NOT NULL DEFAULT 0 CHECK (chat_pause_seconds BETWEEN 0 AND 300),
+    access text NOT NULL DEFAULT 'open' CHECK (access IN ('open', 'password', 'private')),
+    password_hash text,
     -- Missing until the streamer asks for a key
     stream_key_hash bytea,
     created_at timestamptz NOT NULL DEFAULT now(),
     -- Deleted rooms keep their row because broadcasts refer to them
-    deleted_at timestamptz
+    deleted_at timestamptz,
+    CHECK ((access = 'password') = (password_hash IS NOT NULL))
 );
 CREATE INDEX rooms_owner ON rooms (owner_id);
+
+-- Who may enter a private room; kept while the room has another access
+CREATE TABLE room_invitations (
+    room_id uuid NOT NULL REFERENCES rooms (id),
+    user_id uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (room_id, user_id)
+);
+CREATE INDEX room_invitations_user ON room_invitations (user_id);
 
 CREATE TABLE broadcasts (
     id uuid PRIMARY KEY,
@@ -157,6 +169,7 @@ CREATE INDEX notification_deliveries_created ON notification_deliveries (created
 ALTER TABLE users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sessions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE rooms ENABLE ROW LEVEL SECURITY;
+ALTER TABLE room_invitations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE broadcasts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE whip_credentials ENABLE ROW LEVEL SECURITY;
 ALTER TABLE stage_members ENABLE ROW LEVEL SECURITY;

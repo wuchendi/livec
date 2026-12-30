@@ -1,11 +1,13 @@
 //! Requests and seats of the guests in a co-host broadcast. A user has at most one of them at a time.
 
+use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::{
     modules::{
         account::User,
         audit::{Subject, record, record_by},
+        room::{Holder, load_rooms},
     },
     store::{Result, Store},
 };
@@ -25,6 +27,42 @@ pub enum Accepted {
     Yes,
     StageFull,
     NoSuchRequest,
+}
+
+/// A request or seat in an active broadcast.
+#[derive(sqlx::FromRow)]
+struct Seat {
+    member: Uuid,
+    room: Uuid,
+    #[sqlx(flatten)]
+    user: User,
+}
+
+/// Takes requests and seats from those whom the rule of the room refuses now, in one room or of one user. A seat does not
+/// tell which password its holder knew, so with a password only those who manage the room stay.
+pub(crate) async fn take_seats(tx: &mut PgConnection, room: Option<Uuid>, user: Option<Uuid>) -> Result<()> {
+    let seats: Vec<Seat> = sqlx::query_as(
+        "SELECT m.id AS member, b.room_id AS room, u.id, u.username, u.role FROM stage_members m
+         JOIN broadcasts b ON b.id = m.broadcast_id JOIN users u ON u.id = m.user_id
+         WHERE b.status <> 'ended' AND m.status IN ('requested', 'accepted')
+             AND ($1 IS NULL OR b.room_id = $1) AND ($2 IS NULL OR m.user_id = $2)",
+    )
+    .bind(room)
+    .bind(user)
+    .fetch_all(&mut *tx)
+    .await?;
+    let ids: Vec<Uuid> = seats.iter().map(|seat| seat.room).collect();
+    let rooms = load_rooms(&mut *tx, Some(&ids)).await?;
+    let is_admitted = |seat: &Seat| {
+        let holder = Holder { user: Some(seat.user.id), entry: None };
+        rooms.iter().any(|room| room.id == seat.room && room.admit(&holder, Some(&seat.user)).is_ok())
+    };
+    let lost: Vec<Uuid> = seats.iter().filter(|seat| !is_admitted(seat)).map(|seat| seat.member).collect();
+    sqlx::query("UPDATE stage_members SET status = 'removed' WHERE id = ANY ($1) AND status IN ('requested', 'accepted')")
+        .bind(lost)
+        .execute(tx)
+        .await?;
+    Ok(())
 }
 
 impl Store {
