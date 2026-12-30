@@ -97,7 +97,7 @@ services:
       api:
         condition: service_healthy
 
-  # Serves the web app and gets its certificate. The only service that browsers reach, apart from WebRTC
+  # Serves the web app and gets its certificate. Browsers reach everything through it, except WebRTC
   front:
     <<: *hardened
     build:
@@ -209,7 +209,7 @@ services:
       test: ["CMD", "redis-cli", "ping"]
     mem_limit: 256m
 
-  # The stage. It announces no public address yet, so it works only inside this network
+  # The stage. Browsers send it media directly
   livekit:
     <<: *restricted
     profiles: [cohost]
@@ -224,11 +224,16 @@ services:
           udp_port: 7882
           tcp_port: 7881
           use_external_ip: false
+          node_ip: ${SRS_CANDIDATE:?}
+          # Egress uses it
+          advertise_internal_ip: true
         prometheus:
           port: 6789
         webhook:
           api_key: livec
           urls: ["http://api:8081/hooks/livekit"]
+    # WebRTC
+    ports: ["0.0.0.0:7882:7882/udp", "0.0.0.0:7881:7881"]
     healthcheck:
       <<: *health
       test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:7880/"]
@@ -243,6 +248,21 @@ services:
     <<: *restricted
     profiles: [cohost]
     image: livekit/egress:v1.16
+    # Starts Chrome once before, because its first start from a cold disk takes too long for a broadcast. Only once per boot
+    # of the host, also when it fails or hangs, so that a restart after a crash does not wait
+    entrypoint:
+      - /tini
+      - --
+      - bash
+      - -c
+      - |
+        boot=/proc/sys/kernel/random/boot_id
+        if ! grep -qsFf $$boot /tmp/warm-up-boot; then
+          cat $$boot >/tmp/warm-up-boot
+          timeout -k 5 60 google-chrome --headless --no-sandbox --user-data-dir=/tmp/warm-up --dump-dom about:blank >/dev/null 2>&1
+          rm -rf /tmp/warm-up
+        fi
+        exec /entrypoint.sh
     environment:
       LIVEKIT_API_KEY: livec
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?}
@@ -255,6 +275,7 @@ services:
     healthcheck:
       <<: *health
       test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9090 && printf 'GET / HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ' 200 ' <&3"]
+      start_period: 120s
     shm_size: 1gb
     mem_limit: 6g
     cpus: 6
