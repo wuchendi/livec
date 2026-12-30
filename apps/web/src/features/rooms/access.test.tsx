@@ -208,6 +208,23 @@ it('creates a room with a password', async () => {
   )
 }, 20_000)
 
+it('keeps what was typed when the name has a blocked word', async () => {
+  serve((request) =>
+    request.startsWith('GET')
+      ? read(request, ROOM)
+      : [422, { error: 'blocked_word' }],
+  )
+  open('/studio')
+  await user.click(await screen.findByRole('button', { name: '新建房间' }))
+  const name = await screen.findByLabelText('房间名称')
+  await user.type(name, 'bad')
+  await user.type(screen.getByLabelText('简介（选填）'), 'more')
+  await user.click(screen.getByRole('button', { name: '创建' }))
+  expect(await screen.findByText('内容包含屏蔽词，请修改后再试')).toBeDefined()
+  expect(name).toHaveProperty('value', 'bad')
+  expect(screen.getByLabelText('简介（选填）')).toHaveProperty('value', 'more')
+})
+
 it('keeps the password of a room when the field stays empty', async () => {
   room = { ...ROOM, access: 'password' }
   service()

@@ -1,6 +1,6 @@
 import { button, call, check, confirm, createRoom, fillSignIn, gone, link, open, picture, row, say, shows, signIn, SITE } from './browser.mjs';
 
-const RUN = `check-${Date.now()}`, STREAMER = `${RUN}-s`, VIEWER = `${RUN}-v`, PASSWORD = 'rain on a tin roof', LOCKED = `${RUN}-locked`;
+const RUN = `check-${Date.now()}`, STREAMER = `${RUN}-s`, VIEWER = `${RUN}-v`, PASSWORD = 'rain on a tin roof', LOCKED = `${RUN}-locked`, WORD = `${RUN}-blocked`;
 const addUser = async (page, name, role) => {
   await button(page, '新建用户').click();
   await page.getByLabel('用户名').fill(name);
@@ -18,7 +18,7 @@ try {
   await picture(admin, 'users');
 
   await signIn(streamer, '/studio', STREAMER, PASSWORD);
-  await check('streamer has no pages for admins', Promise.all(['用户', '房间管理', '操作记录', '通知'].map(name => gone(link(streamer, name)))));
+  await check('streamer has no pages for admins', Promise.all(['用户', '房间管理', '内容审核', '操作记录', '通知'].map(name => gone(link(streamer, name)))));
   await check('streamer sees no rooms of others', shows(streamer, '还没有房间'));
   const room = await createRoom(streamer, RUN);
   await call(streamer, 'PATCH', `/rooms/${room}`, { description: '每周五晚上八点' });
@@ -66,6 +66,26 @@ try {
   await picture(streamer, 'users-pause');
   await picture(viewer, 'users-pause-viewer');
   await call(streamer, 'PATCH', `/rooms/${room}`, { chat_pause_seconds: 0 });
+
+  await viewer.getByLabel(`管理 ${STREAMER} 的消息`).first().click();
+  await viewer.getByRole('menuitem', { name: '举报消息' }).click();
+  await viewer.getByLabel('举报原因').fill(`${RUN} 广告`);
+  await button(viewer, '提交举报').click();
+  await check('viewer reports a message', shows(viewer, '举报已提交'));
+  await link(admin, '内容审核').click();
+  const report = admin.getByRole('listitem').filter({ hasText: `${RUN} 广告` });
+  await check('admin sees the report', report.getByText(STREAMER).waitFor());
+  await picture(admin, 'users-moderation');
+  await button(report, '已处理').click();
+  await check('a settled report leaves the list', gone(report));
+  const words = admin.getByLabel('屏蔽词', { exact: true });
+  await words.fill(`${await words.inputValue()}\n${WORD}`);
+  await button(admin, '保存').click();
+  await check('admin blocks a word', shows(admin, '屏蔽词已保存'));
+  await say(viewer, `a ${WORD.toUpperCase().split('').join(' ')} b`);
+  await check('a blocked word is refused', shows(viewer, '内容包含屏蔽词'));
+  await link(admin, '用户').click();
+
   await manage(`禁言 ${VIEWER}`);
   await streamer.getByLabel(`解除禁言 ${VIEWER}`).waitFor();
   await say(viewer, '还能说吗');
@@ -172,5 +192,7 @@ for (const room of await call(admin, 'GET', '/rooms?scope=all')) {
   await call(admin, 'DELETE', `/rooms/${room.id}/broadcast`).catch(() => {});
   await call(admin, 'DELETE', `/rooms/${room.id}`);
 }
+const { words: blocked } = await call(admin, 'GET', '/blocked-words');
+if (blocked.includes(WORD)) await call(admin, 'PUT', '/blocked-words', { words: blocked.filter(word => word !== WORD) });
 await call(admin, 'DELETE', '/session');
 process.exit();

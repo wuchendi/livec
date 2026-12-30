@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { useMeOrGuest } from '@/features/auth/me'
 import { SignInLink } from '@/features/auth/sign-in-link'
 import { Chat } from '@/features/chat/chat'
+import { ReportRoom } from '@/features/moderation/report-dialog'
 import { LivePlayer } from '@/features/player/live-player'
 import { ReplayList } from '@/features/replay/replay-list'
 import type { Room } from '@/features/rooms/api'
@@ -33,7 +34,8 @@ function waitingText({ status, end_reason }: Room) {
 
 export function WatchRoom({ roomId }: { roomId: string }) {
   const { data, error } = useRoomQuery(roomId)
-  const isGuest = !useMeOrGuest()
+  const me = useMeOrGuest()
+  const isGuest = !me
   // Users have them in the navigation
   const guestActions = isGuest && (
     <>
@@ -76,7 +78,13 @@ export function WatchRoom({ roomId }: { roomId: string }) {
             </>
           )
         }
-        actions={guestActions}
+        actions={
+          me && room && room.owner !== me.username ? (
+            <ReportRoom roomId={roomId} />
+          ) : (
+            guestActions
+          )
+        }
       />
       <div className="grid gap-4 pt-4 lg:grid-cols-[minmax(0,1fr)_20rem]">
         <div>
