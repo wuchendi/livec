@@ -35,6 +35,7 @@ jobs:
       - run: bash checks/alerts.sh
       - run: bash checks/core.sh
       - run: bash checks/recording.sh
+      - run: bash checks/transcode.sh
       - run: bash checks/install.sh
       - run: bash checks/web.sh
 

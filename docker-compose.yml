@@ -38,7 +38,8 @@ services:
       # Co-hosting is offered with the profile cohost
       LIVEC_PROFILES: ${COMPOSE_PROFILES:-}
       LIVEC_SRS_URL: http://srs:19850
-      LIVEC_SRS_RTMP_URL: rtmp://srs/live
+      LIVEC_SRS_RTMP_URL: rtmp://srs
+      LIVEC_TRANSCODES: ${LIVEC_TRANSCODES:-2}
       LIVEC_LIVEKIT_URL: http://livekit:7880
       LIVEC_LIVEKIT_PUBLIC_URL: wss://${LIVEC_DOMAIN:?}/livekit
       LIVEC_LIVEKIT_KEY: livec
@@ -73,7 +74,7 @@ services:
     # Owns the recordings, like the service and the front
     user: "10001:10001"
     # SRS writes the whole callback, with the secrets in it, whenever the service refuses someone
-    command: ["bash", "-c", "exec ./objs/srs -c /etc/srs/srs.conf > >(sed -uE 's/(secret|key|token|sig|composite)=[^ &\"]*/\\1=***/g') 2>&1"]
+    command: ["bash", "-c", "exec ./objs/srs -c /etc/srs/srs.conf > >(sed -uE 's/(secret|key|token|sig|composite|transcoder)=[^ &\"]*/\\1=***/g') 2>&1"]
     environment:
       CANDIDATE: ${SRS_CANDIDATE:?}
       SRS_VHOST_HTTP_HOOKS_ON_PUBLISH: http://api:8081/hooks/srs?secret=${LIVEC_HOOK_SECRET:?}

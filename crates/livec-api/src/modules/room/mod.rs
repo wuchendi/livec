@@ -18,13 +18,13 @@ use uuid::Uuid;
 
 use super::{
     account::{Role, User, hash_password},
-    playback::FILES_SECONDS,
+    playback::addresses,
 };
 use crate::{
     app::{App, AppState},
     auth::{Host, Streamer, Visitor, pass_header},
     error::ApiError,
-    kit::{credential::unix_now, limits::MAX_PAUSE},
+    kit::limits::MAX_PAUSE,
 };
 pub use access::{Access, Holder};
 use dto::{Entry, Invitation, Listing, NewRoom, RoomChange, RoomSummary, Scope};
@@ -33,8 +33,6 @@ pub use repo::{Changed, Invited, Mode, Room, RoomEdit};
 
 /// Rooms on the start page.
 const LIST_LENGTH: usize = 100;
-/// FLV and WHEP addresses are checked once, when the player connects.
-const CONNECTION_SECONDS: u64 = 300;
 
 const INVALID_PASSWORD: ApiError = ApiError::invalid("invalid_room_password");
 
@@ -169,16 +167,9 @@ async fn uninvite(Host(host): Host, State(app): AppState, Path((id, user)): Path
 }
 
 async fn get(Visitor { room, user, holder }: Visitor, State(app): AppState) -> Json<Value> {
-    let (id, now) = (room.id, unix_now());
-    let connection = app.signer.query(id, &holder.to_query(), now + CONNECTION_SECONDS);
-    // SRS has the composite of a co-host room only as RTMP, which it does not play over WebRTC
-    let whep = (room.mode == Mode::Standard).then(|| format!("/rtc/v1/whep/?app=live&stream={id}&{connection}"));
     Json(json!({
+        "playback": addresses(&app, room.id.into(), room.mode, &holder),
+        "qualities": app.transcoder.qualities(&app.store, &room),
         "room": RoomSummary::new(room, user.as_ref(), &app.presence.count()),
-        "playback": {
-            "whep": whep,
-            "flv": format!("/live/{id}.flv?{connection}"),
-            "hls": app.signer.live(id, now + FILES_SECONDS),
-        },
     }))
 }

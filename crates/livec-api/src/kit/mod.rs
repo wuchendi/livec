@@ -3,3 +3,4 @@
 pub mod client;
 pub mod credential;
 pub mod limits;
+pub mod stream;

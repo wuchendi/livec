@@ -13,6 +13,7 @@ use livec_api::{
     modules::{
         account::{Role, check_password},
         notification::{self, Alertmanager},
+        playback::Transcoding,
         recording::Recorder,
     },
     reconciler::Reconciler,
@@ -28,6 +29,10 @@ use tracing_subscriber::EnvFilter;
 const STOP_WITHIN: Duration = Duration::from_secs(15);
 /// A broadcast takes about 1.8 GB per hour and is only copied, so 24 h (43 GB) fit at 24 MB/s.
 const CONVERT_WITHIN: Duration = Duration::from_secs(30 * 60);
+/// How long a lower quality goes on without viewers.
+const KEEP_TRANSCODE: Duration = Duration::from_secs(15);
+/// With one more request to the media server, this stays below the time limit of a request.
+const START_TRANSCODE_WITHIN: Duration = Duration::from_secs(7);
 /// Spares the disk from copying the good parts of a long broadcast again and again.
 const RETRY_AFTER: Duration = Duration::from_secs(5 * 60);
 
@@ -41,7 +46,7 @@ struct Config {
     internal_listen: SocketAddr,
     #[arg(long, env = "LIVEC_SRS_URL")]
     srs_url: String,
-    /// Where the composite of a stage publishes
+    /// Where composites and transcodes publish, such as `rtmp://srs`
     #[arg(long, env = "LIVEC_SRS_RTMP_URL")]
     srs_rtmp_url: String,
     #[arg(long, env = "LIVEC_LIVEKIT_URL")]
@@ -81,6 +86,9 @@ struct Config {
     /// Days until recordings and chat messages are deleted
     #[arg(long, env = "LIVEC_RECORDING_DAYS", default_value_t = 30, value_parser = clap::value_parser!(u16).range(1..))]
     recording_days: u16,
+    /// Broadcasts that have lower qualities at the same time; 0 turns them off
+    #[arg(long, env = "LIVEC_TRANSCODES", default_value_t = 2)]
+    transcodes: usize,
 }
 
 fn secret(value: &str) -> Result<String, String> {
@@ -136,6 +144,13 @@ async fn main() -> anyhow::Result<()> {
         has_cohost: config.profiles.split(',').any(|profile| profile.trim() == "cohost"),
         stage_url: config.livekit_public_url,
         stage_verifier: TokenVerifier::with_api_key(&config.livekit_key, &config.livekit_secret),
+        transcoding: Transcoding {
+            ffmpeg: "ffmpeg".into(),
+            rtmp_url: config.srs_rtmp_url.clone(),
+            limit: config.transcodes,
+            keep: KEEP_TRANSCODE,
+            start_within: START_TRANSCODE_WITHIN,
+        },
     };
     let app = Arc::new(App::new(store.clone(), stage.clone(), settings));
     let wake = app.wake.clone();
@@ -154,7 +169,9 @@ async fn main() -> anyhow::Result<()> {
         retry_after: RETRY_AFTER,
         failures: Mutex::default(),
     };
-    let reconciler = Reconciler::new(store, Srs::new(config.srs_url)?, stage, config.srs_rtmp_url);
+    let media = Srs::new(config.srs_url)?;
+    let composite_target = format!("{}/live", config.srs_rtmp_url);
+    let reconciler = Reconciler::new(store.clone(), media.clone(), stage, composite_target);
     let stop = app.stop.clone();
     let serve =
         async |listener, router| axum::serve(listener, router).with_graceful_shutdown(stop.clone().cancelled_owned()).await;
@@ -163,7 +180,12 @@ async fn main() -> anyhow::Result<()> {
             async { serve(public, public_router(app.clone())).await.context("public server") },
             async { serve(internal, internal_router(app.clone())).await.context("internal server") },
             async {
-                tokio::join!(reconciler.run(wake, stop.clone()), recorder.run(stop.clone()), notification::run(&app));
+                tokio::join!(
+                    reconciler.run(wake, stop.clone()),
+                    recorder.run(stop.clone()),
+                    notification::run(&app),
+                    app.transcoder.run(&store, &media, &stop),
+                );
                 Ok(())
             },
         )?;

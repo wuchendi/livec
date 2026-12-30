@@ -81,7 +81,8 @@ pass "HLS files need a signature, and the media APIs are hidden"
 curl_in http://api:8081/metrics | grep -qx 'livec_broadcasts{status="live"} 1' && pass "the service is measured" || fail "metrics"
 background='^livec_(reconcile_success_timestamp_seconds|recorder_success_timestamp_seconds|replay_failures_total|replays_waiting|recordings_free_bytes) [0-9]+$'
 until_ok "background work is measured" 15 '[ "$(curl_in http://api:8081/metrics | grep -cE "$background")" = 5 ]'
-curl_in http://srs:9972/metrics | grep -q '^srs_streams.* 1$' && pass "SRS is measured" || fail "metrics of SRS"
+# The room of the WHEP player above counts too until its session ends after 30 s
+curl_in http://srs:9972/metrics | grep -q '^srs_streams.* [12]$' && pass "SRS is measured" || fail "metrics of SRS"
 
 # Through the front as a guest, whose cookie is in PASS
 as_guest() { curl_in -o /dev/null -w '%{http_code}' --max-time 2 -H "Cookie: $PASS" "http://front:8080$1" || true; }
