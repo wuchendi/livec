@@ -3,11 +3,14 @@
 //! FFmpeg takes the tracks from the first file of a list, so pictures and sound have a list each, with only the parts that have
 //! them. What lies between is a gap in that track.
 
-use std::{fmt::Write, path::Path};
+use std::{
+    fmt::Write,
+    path::{Path, PathBuf},
+};
 
 use tokio::{
     fs::{self, File},
-    io::{self, AsyncReadExt, AsyncSeekExt},
+    io::{self, AsyncReadExt, AsyncSeekExt, BufReader},
     process::Command,
 };
 
@@ -23,6 +26,22 @@ pub(super) struct Part {
 pub(super) struct Tracks {
     pub video: bool,
     pub audio: bool,
+    /// Missing when no frame was found.
+    pub sound: Option<Sound>,
+}
+
+/// The codec, sample rate and channels, as the headers of the frames hold them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Sound {
+    kind: u8,
+    fields: [u8; 3],
+}
+
+/// The codec and the packet identifier from the table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AudioStream {
+    kind: u8,
+    id: [u8; 2],
 }
 
 /// Writes the lists of the parts, which are `<index>.m3u8` in the directory, and tells FFmpeg to copy them.
@@ -66,32 +85,82 @@ fn list(parts: &[Part], has_track: impl Fn(Tracks) -> bool) -> Option<(f64, Stri
     (!entries.is_empty()).then_some((offset, text))
 }
 
-/// Reads what an MPEG-TS segment contains.
-pub(super) async fn read_tracks(segment: &Path) -> io::Result<Tracks> {
-    let mut start = Vec::new();
-    File::open(segment).await?.take(188 * 16).read_to_end(&mut start).await?;
+/// Tells whether the parts have different sound, of which one stream copy would describe only the first.
+pub(super) fn has_mixed_sound(parts: &[Part]) -> bool {
+    let mut sounds = parts.iter().filter_map(|part| part.tracks.sound);
+    let first = sounds.next();
+    sounds.any(|sound| Some(sound) != first)
+}
+
+/// Reads what the MPEG-TS segments of a part contain, up to the first sound.
+pub(super) async fn read_tracks(segments: impl Iterator<Item = PathBuf>) -> io::Result<Tracks> {
+    let mut table = None;
+    for segment in segments {
+        let mut file = BufReader::new(File::open(segment).await?);
+        let mut packet = [0; 188];
+        while read_packet(&mut file, &mut packet).await? {
+            let Some((tracks, audio)) = &mut table else {
+                table = read_table(&packet);
+                continue;
+            };
+            let Some(audio) = audio else { return Ok(*tracks) };
+            tracks.sound = read_sound(&packet, *audio);
+            if tracks.sound.is_some() {
+                return Ok(*tracks);
+            }
+        }
+    }
     // Without a table, FFmpeg looks for both
-    Ok(start.as_chunks::<188>().0.iter().find_map(|packet| tracks(packet)).unwrap_or(Tracks { video: true, audio: true }))
+    Ok(table.map_or(Tracks { video: true, audio: true, sound: None }, |(tracks, _)| tracks))
+}
+
+/// Tells whether there was one more packet.
+async fn read_packet(file: &mut BufReader<File>, packet: &mut [u8; 188]) -> io::Result<bool> {
+    match file.read_exact(packet).await {
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
+        result => result.map(|_| true),
+    }
 }
 
 /// Reads the program map table that FFmpeg writes at the start of each segment.
-fn tracks(packet: &[u8]) -> Option<Tracks> {
+fn read_table(packet: &[u8]) -> Option<(Tracks, Option<AudioStream>)> {
     let [0x47, 0x50, 0x00, _, 0x00, table @ ..] = packet else { return None };
     let [0x02, length @ .., _, _, _, _, _, _, _] = table.get(..10)? else { return None };
     let number = |high: u8, low: u8| usize::from(high & 0x0f) << 8 | usize::from(low);
     let end = 3 + number(length[0], length[1]) - 4;
     let mut streams = table.get(12 + number(*table.get(10)?, *table.get(11)?)..end)?;
-    let mut tracks = Tracks { video: false, audio: false };
-    while let [kind, _, _, high, low, rest @ ..] = streams {
+    let (mut video, mut audio) = (false, None);
+    while let [kind, id_high, id_low, high, low, rest @ ..] = streams {
         // MPEG audio and AAC
         if matches!(kind, 0x03 | 0x04 | 0x0f | 0x11) {
-            tracks.audio = true;
+            audio = Some(AudioStream { kind: *kind, id: [id_high & 0x1f, *id_low] });
         } else {
-            tracks.video = true;
+            video = true;
         }
         streams = rest.get(number(*high, *low)..)?;
     }
-    Some(tracks)
+    Some((Tracks { video, audio: audio.is_some(), sound: None }, audio))
+}
+
+/// Reads the header of the first frame, when the packet begins a group of frames of the stream.
+fn read_sound(packet: &[u8; 188], stream: AudioStream) -> Option<Sound> {
+    let [0x47, flags, id, control, rest @ ..] = packet else { return None };
+    if [flags & 0x1f, *id] != stream.id || flags & 0x40 == 0 {
+        return None;
+    }
+    // Further fields may come before the content
+    let skipped = if control & 0x20 == 0 { 0 } else { 1 + usize::from(rest[0]) };
+    let content = rest.get(skipped..)?;
+    let [0, 0, 1, _, _, _, _, _, length, ..] = content else { return None };
+    let [0xff, one, two, three, ..] = content.get(9 + usize::from(*length)..)? else { return None };
+    let fields = match stream.kind {
+        // AAC: profile and sample rate, and the number of channels
+        0x0f if one & 0xf6 == 0xf0 => [0, two & 0xfd, three & 0xc0],
+        // MPEG audio: version and layer, sample rate, and whether it is mono
+        0x03 | 0x04 if one & 0xe0 == 0xe0 => [one & 0x1e, two & 0x0c, u8::from(three >> 6 == 3)],
+        _ => return None,
+    };
+    Some(Sound { kind: stream.kind, fields })
 }
 
 /// Gives the length that the index tells, or nothing when the file has no index at its start or is cut off.
@@ -146,12 +215,51 @@ fn read_number(bytes: &[u8], at: usize) -> Option<u32> {
 mod tests {
     use super::*;
 
-    const BOTH: Tracks = Tracks { video: true, audio: true };
+    const BOTH: Tracks = Tracks { video: true, audio: true, sound: None };
+    const SILENT: Tracks = Tracks { video: true, audio: false, sound: None };
+
+    // The first bytes of frames that FFmpeg wrote
+    const AAC_48_STEREO: [u8; 4] = [0xff, 0xf1, 0x4c, 0x80];
+    const AAC_48_MONO: [u8; 4] = [0xff, 0xf1, 0x4c, 0x40];
+    const AAC_44_STEREO: [u8; 4] = [0xff, 0xf1, 0x50, 0x80];
+    const MP3_44_STEREO: [u8; 4] = [0xff, 0xfb, 0x90, 0x64];
+    const MP3_44_MONO: [u8; 4] = [0xff, 0xfb, 0x50, 0xc4];
+
+    const VIDEO: [u8; 5] = [0x1b, 0xe1, 0, 0xf0, 0];
+    const AAC: [u8; 5] = [0x0f, 0xe1, 1, 0xf0, 0];
+    const MP3: [u8; 5] = [0x03, 0xe1, 1, 0xf0, 0];
+
+    fn packet(start: &[u8]) -> [u8; 188] {
+        let mut packet = [0xff; 188];
+        packet[..start.len()].copy_from_slice(start);
+        packet
+    }
+
+    fn table(streams: &[u8]) -> [u8; 188] {
+        let length = u8::try_from(9 + streams.len() + 4).unwrap();
+        let start = [0x47, 0x50, 0, 0x10, 0, 2, 0xb0, length, 0, 1, 0xc1, 0, 0, 0xe1, 0, 0xf0, 0];
+        packet(&[&start[..], streams].concat())
+    }
+
+    /// The start of a real packet, with the header of a frame.
+    fn frame(header: [u8; 4]) -> [u8; 188] {
+        let start = [0x47, 0x41, 1, 0x30, 1, 0x40, 0, 0, 1, 0xc0, 0x0b, 0x5c, 0x80, 0x80, 5, 0x21, 0, 7, 0xd8, 0x61];
+        packet(&[&start[..], &header].concat())
+    }
+
+    /// Reads segments with the given packets.
+    async fn read(segments: &[&[[u8; 188]]]) -> Tracks {
+        let directory = tempfile::TempDir::new().unwrap();
+        let path = |index: usize| directory.path().join(index.to_string());
+        for (index, packets) in segments.iter().enumerate() {
+            fs::write(path(index), packets.concat()).await.unwrap();
+        }
+        read_tracks((0..segments.len()).map(path)).await.unwrap()
+    }
 
     #[test]
     fn a_part_without_a_track_is_a_gap_in_it() {
-        let silent = Tracks { video: true, audio: false };
-        let parts = [(8.0, silent), (20.0, BOTH), (4.0, silent), (6.0, BOTH)].map(|(seconds, tracks)| Part { seconds, tracks });
+        let parts = [(8.0, SILENT), (20.0, BOTH), (4.0, SILENT), (6.0, BOTH)].map(|(seconds, tracks)| Part { seconds, tracks });
         let (offset, audio) = list(&parts, |tracks| tracks.audio).unwrap();
         assert!((offset - 8.1).abs() < 0.001);
         assert_eq!(audio, "ffconcat version 1.0\nfile 1.m3u8\nduration 24.200000\nfile 3.m3u8\nduration 6.100000\n");
@@ -160,19 +268,47 @@ mod tests {
         assert!(list(&parts[..1], |tracks| tracks.audio).is_none());
     }
 
+    #[tokio::test]
+    async fn the_table_of_a_segment_tells_its_tracks() {
+        let audio = [0x0f, 0xe1, 1, 0xf0, 2, 9, 9];
+        assert_eq!(read(&[&[table(&[&VIDEO[..], &audio].concat())]]).await, BOTH);
+        assert_eq!(read(&[&[table(&VIDEO)]]).await, SILENT);
+        assert_eq!(read(&[&[table(&audio)]]).await, Tracks { video: false, ..BOTH });
+        assert_eq!(read(&[&[[0x47; 188]]]).await, BOTH, "no table");
+    }
+
+    #[tokio::test]
+    async fn the_first_frame_tells_the_sound() {
+        let mut sounds = Vec::new();
+        for (stream, header) in
+            [(AAC, AAC_48_STEREO), (AAC, AAC_48_MONO), (AAC, AAC_44_STEREO), (MP3, MP3_44_STEREO), (MP3, MP3_44_MONO)]
+        {
+            let table = table(&[VIDEO, stream].concat());
+            let sound = read(&[&[table, frame(header)]]).await.sound.unwrap();
+            assert!(!sounds.contains(&sound), "{header:x?}");
+            sounds.push(sound);
+            // Pictures come first, and can fill a segment
+            let mut picture = frame(AAC_44_STEREO);
+            picture[2] = 0;
+            let late = read(&[&[[table].as_slice(), &[picture; 400]].concat(), &[table, picture, frame(header)]]).await;
+            assert_eq!(late, Tracks { sound: Some(sound), ..BOTH });
+        }
+        // The rest of the header changes from frame to frame, as do bit rate and joint stereo
+        let aac = table(&AAC);
+        assert_eq!(read(&[&[aac, frame([0xff, 0xf0, 0x4e, 0xbf])]]).await.sound, Some(sounds[0]));
+        assert_eq!(read(&[&[table(&MP3), frame([0xff, 0xfa, 0xb2, 0x04])]]).await.sound, Some(sounds[3]));
+        assert_eq!(read(&[&[aac, frame([0; 4])]]).await.sound, None, "no header");
+    }
+
     #[test]
-    fn the_table_of_a_segment_tells_its_tracks() {
-        let packet = |streams: &[u8]| {
-            let length = u8::try_from(9 + streams.len() + 4).unwrap();
-            let mut packet = vec![0x47, 0x50, 0, 0x10, 0, 2, 0xb0, length, 0, 1, 0xc1, 0, 0, 0xe1, 0, 0xf0, 0];
-            packet.extend_from_slice(streams);
-            packet.resize(188, 0xff);
-            packet
+    fn only_parts_with_sound_are_compared() {
+        let aac = |header| read_sound(&frame(header), AudioStream { kind: 0x0f, id: [1, 1] });
+        let is_mixed = |sounds: &[Option<Sound>]| {
+            let part = |sound: &Option<Sound>| Part { seconds: 1.0, tracks: Tracks { sound: *sound, ..BOTH } };
+            has_mixed_sound(&sounds.iter().map(part).collect::<Vec<_>>())
         };
-        let (video, audio) = ([0x1b, 0xe1, 0, 0xf0, 0], [0x0f, 0xe1, 1, 0xf0, 2, 9, 9]);
-        assert_eq!(tracks(&packet(&[&video[..], &audio].concat())), Some(BOTH));
-        assert_eq!(tracks(&packet(&video)), Some(Tracks { video: true, audio: false }));
-        assert_eq!(tracks(&packet(&audio)), Some(Tracks { video: false, audio: true }));
-        assert_eq!(tracks(&[0x47; 188]), None);
+        let (one, other) = (aac(AAC_48_STEREO), aac(AAC_44_STEREO));
+        assert!(!is_mixed(&[]) && !is_mixed(&[None, None]) && !is_mixed(&[None, one, None, one]));
+        assert!(is_mixed(&[None, one, None, other]) && is_mixed(&[one, one, aac(AAC_48_MONO)]));
     }
 }

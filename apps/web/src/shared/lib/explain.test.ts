@@ -26,6 +26,7 @@ it.each([
   'clips_waiting',
   'files_waiting',
   'disk_full',
+  'mixed_sound',
   'conversion_failed',
 ])('has a text for %s', (code) =>
   expect(explainCode(code)).not.toBe(explainCode('unknown')),

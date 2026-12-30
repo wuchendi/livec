@@ -291,7 +291,11 @@ impl Exporter {
             }
             Err(error) => {
                 tracing::warn!(%error, id = %media.id(), "MP4 file not made");
-                Some(if matches!(error, RecorderError::DiskFull) { "disk_full" } else { "conversion_failed" })
+                Some(match error {
+                    RecorderError::DiskFull => "disk_full",
+                    RecorderError::MixedSound => "mixed_sound",
+                    _ => "conversion_failed",
+                })
             }
         };
         let mut files = self.files();
@@ -308,13 +312,19 @@ impl Exporter {
         }
         remove_directory(work).await?;
         fs::create_dir_all(work).await?;
+        let directory = self.settings.directory.join(media.path());
         let mut inputs = Vec::new();
         for (index, segments) in parts.into_iter().enumerate() {
-            let Some(first) = segments.first() else { return Err(RecorderError::FailedPart) };
-            let tracks = mp4::read_tracks(&self.settings.directory.join(media.path()).join(&first.lines[1])).await?;
+            if segments.is_empty() {
+                return Err(RecorderError::FailedPart);
+            }
+            let tracks = mp4::read_tracks(segments.iter().map(|segment| directory.join(&segment.lines[1]))).await?;
             let seconds = segments.iter().map(|segment| segment.seconds).sum();
             inputs.push(mp4::Part { seconds, tracks });
             fs::write(work.join(format!("{index}.m3u8")), playlist(media, segments)).await?;
+        }
+        if mp4::has_mixed_sound(&inputs) {
+            return Err(RecorderError::MixedSound);
         }
         let path = work.join("file.mp4");
         let mut command = Command::new(&self.settings.ffmpeg);
