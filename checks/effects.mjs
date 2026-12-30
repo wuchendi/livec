@@ -187,8 +187,6 @@ await check('the viewer hears the changed volume', (async () => expect(Math.abs(
 await call(streamer, 'POST', '/users', { username: 'second', password: 'rain on a tin roof', role: 'streamer' });
 const second = await open('second', true);
 await signIn(second, '/studio', 'second', 'rain on a tin roof');
-const { id: other } = await call(second, 'POST', '/rooms', { name: 'background', mode: 'standard' });
-await second.goto(`${SITE}/rooms/${other}`);
 const { webSocketDebuggerUrl } = await (await fetch('http://127.0.0.1:9223/json/version')).json();
 const socket = new WebSocket(webSocketDebuggerUrl), answers = new Map();
 await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
@@ -222,6 +220,9 @@ const movement = () => second.evaluate(async () => {
 });
 
 for (const way of ['worker', 'fallback']) {
+  // A room of its own, because SRS may still hold the stream of the former tab for some seconds
+  const { id: other } = await call(second, 'POST', '/rooms', { name: way, mode: 'standard' });
+  await second.goto(`${SITE}/rooms/${other}`);
   const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
   const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
   const run = async expression => (await send('Runtime.evaluate', { expression, userGesture: true, awaitPromise: true, returnByValue: true }, sessionId)).result.value;
