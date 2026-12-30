@@ -15,6 +15,8 @@ export interface Me {
   id: string
   username: string
   role: Role
+  /** Whether this installation offers co-hosting. */
+  cohost: boolean
 }
 
 async function fetchMe(): Promise<Me | null> {

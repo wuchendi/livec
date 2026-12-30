@@ -35,6 +35,8 @@ services:
     stop_grace_period: 20s
     environment:
       LIVEC_DATABASE_URL: ${LIVEC_DATABASE_URL:?}
+      # Co-hosting is offered with the profile cohost
+      LIVEC_PROFILES: ${COMPOSE_PROFILES:-}
       LIVEC_SRS_URL: http://srs:19850
       LIVEC_SRS_RTMP_URL: rtmp://srs/live
       LIVEC_LIVEKIT_URL: http://livekit:7880

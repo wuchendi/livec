@@ -6,8 +6,9 @@ source scripts/lib.sh
 setting() { sed -n "s/^$1=//p" .env; }
 [[ $(setting COMPOSE_FILE) == *deploy/dev/compose.yml ]] && [ -n "$(setting LIVEC_SEED_PASSWORD)" ] ||
   { echo "this is not a development site: .env has no COMPOSE_FILE with deploy/dev/compose.yml, or no LIVEC_SEED_PASSWORD" >&2; exit 1; }
+has_profile() { [[ ,$(setting COMPOSE_PROFILES), == *,$1,* ]]; }
 # With the profile `database`, the server runs here
-start_database() { [[ ,$(setting COMPOSE_PROFILES), != *,database,* ]] || docker compose up --wait postgres; }
+start_database() { ! has_profile database || docker compose up --wait postgres; }
 sql() { postgres psql -Xqtv ON_ERROR_STOP=1 -d "$database"; }
 
 start_database
@@ -50,5 +51,5 @@ for name in streamer viewer; do
 done
 streamer=$(sign_in streamer LIVEC_SEED_PASSWORD)
 call "$streamer" /rooms -o /dev/null <<<'{"name": "示例房间", "mode": "standard", "description": "用来试播的房间。\n每周五晚上八点开播。"}'
-call "$streamer" /rooms -o /dev/null <<<'{"name": "连麦示例", "mode": "cohost"}'
+! has_profile cohost || call "$streamer" /rooms -o /dev/null <<<'{"name": "连麦示例", "mode": "cohost"}'
 echo "ready: users $(setting LIVEC_ADMIN_USERNAME), streamer and viewer; passwords are in .env"
