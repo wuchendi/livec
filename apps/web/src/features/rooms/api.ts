@@ -4,12 +4,20 @@ import {
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query'
-import { http } from '@/shared/lib/http'
+import { HttpError, http } from '@/shared/lib/http'
 
 export type Mode = 'standard' | 'cohost'
 export const MODE_LABELS: Record<Mode, string> = {
   standard: '单人直播',
   cohost: '连麦直播',
+}
+
+/** Who may enter: everybody, those with the password, or invited users. */
+export type Access = 'open' | 'password' | 'private'
+export const ACCESS_LABELS: Record<Access, string> = {
+  open: '公开',
+  password: '密码',
+  private: '私密',
 }
 
 export type Status = 'ready' | 'live' | 'interrupted' | 'ended'
@@ -18,6 +26,7 @@ export interface Room {
   id: string
   name: string
   mode: Mode
+  access: Access
   description: string
   /** How long people wait between two messages; 0 for no pause. */
   chat_pause_seconds: number
@@ -55,6 +64,11 @@ const POLL_MS = 3000
 
 export const fetchRoom = (id: string) => http<RoomDetail>('GET', `/rooms/${id}`)
 
+/** Whether the service keeps this person out of the room. */
+export const isRefusal = (error: unknown): error is HttpError =>
+  error instanceof HttpError &&
+  (error.code === 'room_password' || error.code === 'room_private')
+
 /** Starts a lower quality and answers when it has a picture. */
 export const startQuality = (id: string, quality: number) =>
   http<Playback>('POST', `/rooms/${id}/playback/${quality}`)
@@ -62,7 +76,12 @@ export const startQuality = (id: string, quality: number) =>
 const roomOptions = (id: string) =>
   queryOptions({
     queryKey: ['rooms', id],
-    queryFn: () => fetchRoom(id),
+    // A refusal is an answer: it replaces the room that was loaded before
+    queryFn: () =>
+      fetchRoom(id).catch((error: unknown) => {
+        if (isRefusal(error)) return error
+        throw error
+      }),
     refetchInterval: POLL_MS,
   })
 
@@ -75,7 +94,10 @@ export const useRoomsQuery = (scope: Scope) =>
     queryFn: () => http<Room[]>('GET', `/rooms?scope=${scope}`),
     refetchInterval: POLL_MS,
   })
-export const useRoomQuery = (id: string) => useQuery(roomOptions(id))
+export function useRoomQuery(id: string) {
+  const { data, error } = useQuery(roomOptions(id))
+  return isRefusal(data) ? { data: undefined, error: data } : { data, error }
+}
 
 /** A change of rooms; every list and detail is read again afterwards. */
 function useRoomMutation<Input, Output>(
@@ -88,7 +110,13 @@ function useRoomMutation<Input, Output>(
   })
 }
 
-export type RoomValues = Pick<Room, 'name' | 'mode' | 'description'>
+export type RoomValues = Pick<
+  Room,
+  'name' | 'mode' | 'description' | 'access'
+> & {
+  /** Missing when it stays the same or the room has none. */
+  password?: string
+}
 
 export const useCreateRoomMutation = () =>
   useRoomMutation((room: RoomValues) =>
@@ -113,4 +141,29 @@ export const useEndBroadcastMutation = () =>
 export const useResetStreamKeyMutation = () =>
   useRoomMutation((id: string) =>
     http<{ url: string }>('POST', `/rooms/${id}/stream-key`),
+  )
+
+/** Exchanges the password for a pass, which the browser keeps as a cookie. */
+export const useEnterMutation = (id: string) =>
+  useRoomMutation((password: string) =>
+    http('POST', `/rooms/${id}/entry`, { password }),
+  )
+
+/** Users who may enter a private room. */
+export const useInvitedQuery = (id: string) =>
+  useQuery({
+    queryKey: ['rooms', id, 'invitations'],
+    queryFn: () =>
+      http<{ id: string; username: string }[]>(
+        'GET',
+        `/rooms/${id}/invitations`,
+      ),
+  })
+export const useInviteMutation = (id: string) =>
+  useRoomMutation((username: string) =>
+    http('POST', `/rooms/${id}/invitations`, { username }),
+  )
+export const useUninviteMutation = (id: string) =>
+  useRoomMutation((userId: string) =>
+    http('DELETE', `/rooms/${id}/invitations/${userId}`),
   )

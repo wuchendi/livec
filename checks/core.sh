@@ -133,8 +133,31 @@ rejected && pass "ending disconnects the publisher" || fail "publisher still con
 [ "$(status)" = ended ] && pass "broadcast stays ended" || fail "status after ending: $(status)"
 obs "$KEY"; rejected && pass "publisher cannot return" || fail "publisher returned"
 
+# What the service refuses must be in no log and not in the audit log either
+refused() { # refused <code> <method> <path> <body>; through the front
+  local answer
+  answer=$(curl_in -X "$2" -H "Cookie: $COOKIE" -H 'Origin: http://front:8080' -H 'Content-Type: application/json' -d "$4" "http://front:8080$3")
+  [ "$(jq -r .error <<<"$answer")" = "$1" ] || fail "$2 $3 is not refused with $1: $answer"
+}
+audited() { docker exec "$P-postgres-1" psql -U livec -XAtc "SELECT count(*) FROM audit_log a WHERE strpos(a::text, '$1') > 0"; }
+WRONG_PASSWORD=$(secret) MESSAGE=$(secret) NAME=$(secret) DESCRIPTION=$(secret) ACCEPTED=$(secret)
+set_password "$NEW_ROOM_PASSWORD"
+api PUT /api/blocked-words '{"words":["verboten"]}'
+refused wrong_room_password POST "/api/rooms/$ROOM/entry" "{\"password\":\"$WRONG_PASSWORD\"}"
+refused blocked_word POST "/api/rooms/$ROOM/messages" "{\"text\":\"Verboten $MESSAGE\"}"
+refused blocked_word POST /api/rooms "{\"name\":\"Verboten $NAME\",\"mode\":\"standard\"}"
+refused blocked_word PATCH "/api/rooms/$ROOM" "{\"description\":\"Verboten $DESCRIPTION\"}"
+api PUT /api/blocked-words '{"words":[]}'
+api PATCH "/api/rooms/$ROOM" "{\"name\":\"$ACCEPTED\"}"
+[ "$(audited "$ACCEPTED")" -gt 0 ] && [ "$(audited room.refuse_password)" -gt 0 ] || fail "the audit log lacks a name or a refused password"
+for value in "$WRONG_PASSWORD" "$MESSAGE" "$NAME" "$DESCRIPTION"; do
+  [ "$(audited "$value")" = 0 ] || fail "a refused text is in the audit log"
+done
+pass "no refused text is in the audit log"
+
 logs=$("${COMPOSE[@]}" logs --no-color 2>&1)
-for value in "$KEY" "$COMPOSITE" "$signature" "${whep##*sig=}" "${flv##*sig=}" "${COOKIE#*=}" "${PASS#*=}" "$ROOM_PASSWORD" "$NEW_ROOM_PASSWORD" "${guest_flv##*sig=}" "$LIVEC_HOOK_SECRET" "$LIVEC_ADMIN_PASSWORD"; do
+grep -qF "$ROOM" <<<"$logs" || fail "the logs lack the room"
+for value in "$WRONG_PASSWORD" "$MESSAGE" "$NAME" "$DESCRIPTION" "$KEY" "$COMPOSITE" "$signature" "${whep##*sig=}" "${flv##*sig=}" "${COOKIE#*=}" "${PASS#*=}" "$ROOM_PASSWORD" "$NEW_ROOM_PASSWORD" "${guest_flv##*sig=}" "$LIVEC_HOOK_SECRET" "$LIVEC_ADMIN_PASSWORD"; do
   ! grep -qF "$value" <<<"$logs" || fail "a secret is in the logs: $(grep -m1 -F "$value" <<<"$logs" | sed "s/$value/<secret>/g" | cut -c1-300)"
 done
 pass "no secret is in the logs"

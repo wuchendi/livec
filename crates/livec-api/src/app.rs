@@ -69,6 +69,8 @@ pub struct App {
     pub(crate) message_limit: RateLimiter<Uuid>,
     /// Messages by room and user, in rooms with a pause.
     pub(crate) message_pace: Pace<(Uuid, Uuid)>,
+    /// Reports by user.
+    pub(crate) report_limit: RateLimiter<Uuid>,
     /// Requests for a seat by user.
     pub(crate) seat_limit: RateLimiter<Uuid>,
     /// Wrong passwords by network. Not by username, because then anybody could lock out an admin.
@@ -103,6 +105,7 @@ impl App {
             guest_limit: ConnectionLimiter::new(200),
             message_limit: RateLimiter::new(5, Duration::from_secs(10)),
             message_pace: Pace::default(),
+            report_limit: RateLimiter::new(5, Duration::from_secs(600)),
             seat_limit: RateLimiter::new(5, Duration::from_secs(60)),
             sign_in_limit: RateLimiter::new(20, PASSWORD_WINDOW),
             sign_in_notice: RateLimiter::new(1, PASSWORD_WINDOW),

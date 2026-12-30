@@ -14,6 +14,7 @@ export const ROOM: Room = {
   id: 'r1',
   name: '晚间节目',
   mode: 'standard',
+  access: 'open',
   description: '',
   chat_pause_seconds: 0,
   online: 0,

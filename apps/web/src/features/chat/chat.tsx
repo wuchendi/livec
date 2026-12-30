@@ -3,6 +3,8 @@ import type { ReactNode } from 'react'
 import { Fragment, useLayoutEffect, useRef, useState } from 'react'
 import { useMe, useMeOrGuest } from '@/features/auth/me'
 import { SignInLink } from '@/features/auth/sign-in-link'
+import type { Target } from '@/features/moderation/api'
+import { ReportDialog } from '@/features/moderation/report-dialog'
 import type { Room } from '@/features/rooms/api'
 import { useUpdateRoomMutation } from '@/features/rooms/api'
 import { Button } from '@/shared/components/ui/button'
@@ -43,6 +45,9 @@ export function Chat({ room }: { room: Room }) {
   const [text, setText] = useState('')
   const list = useRef<HTMLUListElement>(null)
   const isAtEnd = useRef(true)
+  // Kept here, because a message can disappear while it is reported
+  const [target, setTarget] = useState<Target>({})
+  const [isReporting, setIsReporting] = useState(false)
 
   // Follows new messages unless the reader scrolled up
   // biome-ignore lint/correctness/useExhaustiveDependencies: new messages change the height
@@ -91,8 +96,15 @@ export function Chat({ room }: { room: Room }) {
                     </span>
                     {message.text}
                   </p>
-                  {(room.can_manage || (me && message.user_id === me.id)) && (
-                    <MessageActions room={room} message={message} />
+                  {me && (
+                    <MessageActions
+                      room={room}
+                      message={message}
+                      onReport={(target) => {
+                        setTarget(target)
+                        setIsReporting(true)
+                      }}
+                    />
                   )}
                 </li>
               ) : (
@@ -150,6 +162,12 @@ export function Chat({ room }: { room: Room }) {
           <SignInLink className="w-full">登录后发言</SignInLink>
         </div>
       )}
+      <ReportDialog
+        roomId={room.id}
+        target={target}
+        isOpen={isReporting}
+        onOpenChange={setIsReporting}
+      />
     </section>
   )
 }
@@ -199,10 +217,11 @@ function PauseMenu({ room }: { room: Room }) {
 interface ActionsProps {
   room: Room
   message: Message
+  onReport: (target: Target) => void
 }
 
-/** Everybody takes back own messages; hosts also delete others and mute their authors. */
-function MessageActions({ room, message }: ActionsProps) {
+/** Everybody takes back own messages and reports others; hosts also delete those and mute their authors. */
+function MessageActions({ room, message, onReport }: ActionsProps) {
   const me = useMe()
   const remove = useDeleteMessageMutation(room.id)
   const { user_id: userId, username } = message
@@ -222,11 +241,23 @@ function MessageActions({ room, message }: ActionsProps) {
         <EllipsisIcon />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        <DropdownMenuItem onClick={() => remove.mutate(message.id)}>
-          {isOwn ? '撤回消息' : '删除消息'}
-        </DropdownMenuItem>
-        {userId && !isOwn && (
+        {(room.can_manage || isOwn) && (
+          <DropdownMenuItem onClick={() => remove.mutate(message.id)}>
+            {isOwn ? '撤回消息' : '删除消息'}
+          </DropdownMenuItem>
+        )}
+        {room.can_manage && userId && !isOwn && (
           <MuteItem roomId={room.id} userId={userId} username={username} />
+        )}
+        {!isOwn && (
+          <DropdownMenuItem onClick={() => onReport({ message: message.id })}>
+            举报消息
+          </DropdownMenuItem>
+        )}
+        {userId && !isOwn && (
+          <DropdownMenuItem onClick={() => onReport({ user: userId })}>
+            举报 {username}
+          </DropdownMenuItem>
         )}
       </DropdownMenuContent>
     </DropdownMenu>

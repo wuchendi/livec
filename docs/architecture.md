@@ -72,6 +72,8 @@ A module has only the files that it needs: `mod.rs` with its routes and handlers
 - **Modes**: Compose passes `COMPOSE_PROFILES` to the service, which offers co-hosting only with the profile `cohost`, and tells the web app in `/api/me`. It does not ask LiveKit, so an outage does not take the mode away. Without the offer it refuses to create a co-host room, to switch one to that mode and to start a broadcast in one, with `mode_unavailable`; other changes of such a room still work.
 - **Stage**: LiveKit is behind a trait, so rules are tested without it. A guest is a user account with at most one request at a time, and may ask 5 times in 60 s. Leaving always works.
 - **Chat**: posts use HTTP and delivery uses SSE. Messages belong to the room, so people can write without a broadcast. A new connection gets the last 200, which takes one query. Whatever changes the state also marks in the chat where a broadcast went live or ended.
+- **Blocked words**: one function, `Store::allowed`, checks every message and the name and description of a room, for hosts and admins too. It brings the words and the text into the same form, with NFKC and lower case and without white space and invisible characters, and then searches the words inside, so a short word also blocks longer ones that contain it. The list is in memory in that form; a change waits for running checks and applies as soon as its request is answered. Texts from before stay. A refused text is neither stored nor logged. A refused message counts for the limit of 5 messages in 10 s but does not use up the pause of the chat. The audit entry of a change has the added and removed words.
+- **Reports**: who may enter a room can report it, a message in it, or a person who wrote there, 5 times in 10 minutes; what turns out to be gone counts too. A report has copies of the names and the message, so it still reads well when the message, the room or the users are gone. Channels get the room, the kind and the reason, but not the message, and the audit log also leaves out the reason. The first admin who settles a report decides its outcome; the measures themselves are the usual requests, such as a ban, and have entries of their own. Reports stay for 180 days.
 - **Access**: a room is open, has a password, or is private with a list of invited users. One function, `Room::admit`, decides for everything in a room: details and playback addresses, chat, stage, replays, media files and players. It gets a holder, which is what a viewer has: the user, when signed in, and the entry, a short hash of the password hash, when the viewer knew the current password. Who manages the room always enters; an open room admits everybody, a password whoever holds the current entry, and a private room only invited users. Rooms keep their rule and invitations in the memory copy, so this takes no query. The list shows private rooms only to those who may enter, and rooms with a password to everybody.
 - **Passes**: the right password gives a cookie for 30 days, `__Host-livec-<room>`, with a signature over the room and its password hash. Nothing is stored for it, and every new password, also the same one set again, makes all passes invalid. Wrong passwords are limited like those of accounts, with a count of their own, and neither passwords nor passes are logged.
 - **Losing access**: when a rule, an invitation or the rights of a user change, the store raises one signal. Open chats check the rule again and end when it refuses; the reconciler starts a round and disconnects players. The change itself takes seats and requests in its transaction; as a seat does not tell which password its holder knew, only those who manage the room stay on stage after a new password. Who still may enter is not interrupted. A ban also ends what the account opened in a room with a password, but the person can return as a guest who knows it.
@@ -97,14 +99,17 @@ A module has only the files that it needs: `mod.rs` with its routes and handlers
 
 ## Measured media behaviour
 
-Measured on 2026-12-25 with SRS 7.0-r0, LiveKit 1.14.1, Egress 1.16.0 and Chrome 158 on one 8-core host. Inputs were 1080p30 at 4 Mbps over RTMP and 720p30 from the browser.
+Measured with SRS 7.0-r0, LiveKit 1.14.1 and Egress 1.16.0 in Chrome on one 8-core host. Inputs on 2026-12-25 were 1080p30 at 4 Mbps over RTMP and 720p30 from the browser. On 2026-12-30, with the settings for low delay below, they were a simple 720p30 picture with a clock from the browser in `checks/web.sh`, and 1080p30 at 4 Mbps over RTMP in `checks/transcode.sh`.
 
-| Path | Delay |
-|---|---|
-| RTMP to HTTP-FLV / HLS | 1.5 s / 8.8 s |
-| Browser to HTTP-FLV / HLS | 0.5 s / 9.6 s |
-| Between browsers on a stage | 50 to 70 ms |
-| Composite to HTTP-FLV / HLS | 1.6 s / 9.1 s |
+| Path | Delay | Measured |
+|---|---|---|
+| RTMP to HTTP-FLV / HLS | 1.5 s / 8.8 s | 2026-12-25 |
+| Browser to WHEP | 0.05 s | 2026-12-30 |
+| Browser to HTTP-FLV / HLS | 0.7 to 0.9 s / 10.1 to 10.6 s | 2026-12-30, two runs; FLV had 0.3 to 0.4 s with a single viewer |
+| Browser to 480p over WHEP | 0.1 s | 2026-12-30 |
+| 720p or 480p over HTTP-FLV, compared with the original | 0.02 s more | 2026-12-30 |
+| Between browsers on a stage | 50 to 70 ms | 2026-12-25 |
+| Composite to HTTP-FLV / HLS | 1.6 s / 9.1 s | 2026-12-25 |
 
 One composite of four simple test pictures takes 1.6 to 2.1 cores and about 860 MB. Real cameras cost more.
 

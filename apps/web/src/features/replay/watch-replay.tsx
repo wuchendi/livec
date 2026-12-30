@@ -1,7 +1,8 @@
 import { Link } from '@tanstack/react-router'
 import { useEffect, useRef, useState } from 'react'
 import { connections } from '@/features/player/connections'
-import { useRoomQuery } from '@/features/rooms/api'
+import { isRefusal, useRoomQuery } from '@/features/rooms/api'
+import { RefusedRoom } from '@/features/rooms/refused-room'
 import { Notice } from '@/shared/components/notice'
 import { PageHeader } from '@/shared/components/shell/layout/page-header'
 import { Button, buttonVariants } from '@/shared/components/ui/button'
@@ -16,10 +17,7 @@ interface Props {
 }
 
 export function WatchReplay({ roomId, recordingId }: Props) {
-  const { data: detail } = useRoomQuery(roomId)
-  const { data: recordings, error, refetch } = useRecordingsQuery(roomId)
-  const [hasFailed, setHasFailed] = useState(false)
-  const recording = recordings?.find(({ id }) => id === recordingId)
+  const { data: detail, error } = useRoomQuery(roomId)
   const back = (
     <Link
       to="/rooms/$roomId"
@@ -32,49 +30,56 @@ export function WatchReplay({ roomId, recordingId }: Props) {
   const title = `${detail?.room.name ?? '直播间'} · 回放`
 
   function content() {
-    if (!recordings) {
-      return error && <Notice title="打不开回放" description={explain(error)} />
-    }
-    if (!recording?.url) {
-      return (
-        <Notice
-          title="看不了这段回放"
-          description={
-            recording ? '回放正在生成，请稍等' : '回放不存在或已过期'
-          }
-        />
-      )
-    }
-    if (hasFailed) {
-      return (
-        <Notice title="回放加载失败" description="请检查网络后再试">
-          <Button
-            variant="outline"
-            onClick={async () => {
-              // A new address, in case the old one expired
-              await refetch()
-              setHasFailed(false)
-            }}
-          >
-            重试
-          </Button>
-        </Notice>
-      )
-    }
-    return (
-      <>
-        <ReplayPlayer url={recording.url} onFail={() => setHasFailed(true)} />
-        <p className="mt-3 text-sm text-muted-foreground">
-          {formatDate(recording.started_ms)} 开播
-        </p>
-      </>
-    )
+    if (detail) return <Replay roomId={roomId} recordingId={recordingId} />
+    if (isRefusal(error)) return <RefusedRoom roomId={roomId} refusal={error} />
+    return error && <Notice title="打不开回放" description={explain(error)} />
   }
 
   return (
     <>
       <PageHeader title={title} actions={back} />
       {content()}
+    </>
+  )
+}
+
+function Replay({ roomId, recordingId }: Props) {
+  const { data: recordings, error, refetch } = useRecordingsQuery(roomId)
+  const [hasFailed, setHasFailed] = useState(false)
+  const recording = recordings?.find(({ id }) => id === recordingId)
+  if (!recordings) {
+    return error && <Notice title="打不开回放" description={explain(error)} />
+  }
+  if (!recording?.url) {
+    return (
+      <Notice
+        title="看不了这段回放"
+        description={recording ? '回放正在生成，请稍等' : '回放不存在或已过期'}
+      />
+    )
+  }
+  if (hasFailed) {
+    return (
+      <Notice title="回放加载失败" description="请检查网络后再试">
+        <Button
+          variant="outline"
+          onClick={async () => {
+            // A new address, in case the old one expired
+            await refetch()
+            setHasFailed(false)
+          }}
+        >
+          重试
+        </Button>
+      </Notice>
+    )
+  }
+  return (
+    <>
+      <ReplayPlayer url={recording.url} onFail={() => setHasFailed(true)} />
+      <p className="mt-3 text-sm text-muted-foreground">
+        {formatDate(recording.started_ms)} 开播
+      </p>
     </>
   )
 }
