@@ -61,7 +61,7 @@ export async function createRoom(page, name, mode) {
   await button(page, '新建房间').click();
   await page.getByLabel('房间名称').fill(name);
   if (mode) {
-    await page.getByRole('combobox').click();
+    await page.getByRole('combobox', { name: '直播模式' }).click();
     await page.getByRole('option', { name: mode }).click();
   }
   await button(page, '创建').click();

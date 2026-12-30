@@ -1,10 +1,12 @@
 import type { Role } from '@/features/auth/me'
 import { ROLE_LABELS } from '@/features/auth/me'
 import { pauseText } from '@/features/chat/pause'
+import type { Outcome, ReportKind } from '@/features/moderation/api'
+import { OUTCOME_LABELS, REPORT_KINDS } from '@/features/moderation/api'
 import type { ChannelKind } from '@/features/notifications/api'
 import { KIND_LABELS } from '@/features/notifications/api'
-import type { Mode } from '@/features/rooms/api'
-import { MODE_LABELS } from '@/features/rooms/api'
+import type { Access, Mode } from '@/features/rooms/api'
+import { ACCESS_LABELS, MODE_LABELS } from '@/features/rooms/api'
 import { formatDuration } from '@/shared/lib/format'
 
 export interface Entry {
@@ -23,13 +25,14 @@ export interface Entry {
   detail: {
     name?: string
     mode?: Mode
+    access?: Access
     /** Old and new value by field. */
     changes?: Partial<
       Record<keyof typeof FIELDS, [string | number, string | number]>
     > | null
     guest?: string
     status?: string
-    user?: string
+    user?: string | null
     text?: string
     role?: Role
     is_password_reset?: boolean
@@ -41,6 +44,12 @@ export interface Entry {
     /** Whether a channel sends something. */
     is_active?: boolean
     source?: string
+    /** What a report is about. */
+    kind?: ReportKind
+    outcome?: Outcome
+    /** Blocked words. */
+    added?: string[]
+    removed?: string[]
   } | null
 }
 
@@ -55,6 +64,8 @@ export const KINDS = {
   replay: '回放',
   user: '用户',
   notification: '通知',
+  report: '举报',
+  word: '屏蔽词',
 }
 export type Kind = keyof typeof KINDS
 
@@ -66,6 +77,9 @@ const ACTIONS: Record<string, string> = {
   'room.update': '修改房间',
   'room.delete': '删除房间',
   'room.reset_key': '重置推流码',
+  'room.invite': '邀请用户',
+  'room.uninvite': '取消邀请',
+  'room.refuse_password': '房间密码被拒',
   'broadcast.start': '开始直播',
   'broadcast.connect': '推流接入',
   'broadcast.live': '开播成功',
@@ -94,13 +108,16 @@ const ACTIONS: Record<string, string> = {
   'notification.create': '新建通知',
   'notification.update': '修改通知',
   'notification.delete': '删除通知',
+  'report.create': '提交举报',
+  'report.settle': '处理举报',
+  'word.update': '修改屏蔽词',
 }
 
 const REASONS: Record<string, string> = {
   wrong_password: '密码错误',
   unknown_user: '用户名不存在',
   banned: '账号已被封禁',
-  too_many_passwords: '错误次数太多，这个 IP 暂停登录 5 分钟',
+  too_many_passwords: '错误次数太多，这个 IP 暂停 5 分钟',
   stopped: '主播结束',
   forced: '管理员停止',
   publisher_lost: '中断后没有恢复',
@@ -112,6 +129,7 @@ const REASONS: Record<string, string> = {
 const FIELDS = {
   name: '名称',
   mode: '模式',
+  access: '访问权限',
   role: '身份',
   description: '简介',
   chat_pause_seconds: '慢速模式',
@@ -120,13 +138,20 @@ const SOURCES: Record<string, string> = {
   browser: '浏览器',
   software: '推流软件',
 }
-const VALUES: Record<string, string> = { ...MODE_LABELS, ...ROLE_LABELS }
+const VALUES: Record<string, string> = {
+  ...MODE_LABELS,
+  ...ACCESS_LABELS,
+  ...ROLE_LABELS,
+}
 
 export const actionText = ({ action, detail }: Entry) =>
   detail?.status === 'rejected' ? '拒绝上台' : (ACTIONS[action] ?? action)
 
 export const actorText = ({ actor, action }: Entry) =>
-  actor ?? (action === 'session.refuse' ? '未登录' : '系统')
+  actor ??
+  (action === 'session.refuse' || action === 'room.refuse_password'
+    ? '未登录'
+    : '系统')
 
 export function detailText({ detail }: Entry): string {
   if (!detail) return '—'
@@ -134,8 +159,8 @@ export function detailText({ detail }: Entry): string {
     ([field, [old, now]]) => {
       const text = (value: string | number) => {
         if (typeof value === 'number') return pauseText(value)
-        // Other texts may look like a mode or a role
-        const isKnown = field === 'mode' || field === 'role'
+        // Other texts may look like one of these
+        const isKnown = ['mode', 'access', 'role'].includes(field)
         return (isKnown && VALUES[value]) || value || '（空）'
       }
       return `${FIELDS[field as keyof typeof FIELDS]}：${text(old)} → ${text(now)}`
@@ -150,10 +175,15 @@ export function detailText({ detail }: Entry): string {
     detail.guest && `嘉宾：${detail.guest}`,
     detail.name && `名称：${detail.name}`,
     detail.mode && `模式：${MODE_LABELS[detail.mode]}`,
+    detail.access && `访问权限：${ACCESS_LABELS[detail.access]}`,
     detail.source && `来源：${SOURCES[detail.source] ?? detail.source}`,
     detail.duration_ms && `时长：${formatDuration(detail.duration_ms)}`,
     detail.missing_parts && `缺少片段：${detail.missing_parts} 个`,
     detail.channel && `通道：${KIND_LABELS[detail.channel]}`,
+    detail.kind && `对象：${REPORT_KINDS[detail.kind]}`,
+    detail.outcome && `结果：${OUTCOME_LABELS[detail.outcome]}`,
+    detail.added?.length && `新增：${detail.added.join('、')}`,
+    detail.removed?.length && `删除：${detail.removed.join('、')}`,
     detail.is_active === false && '已停用',
     ...changes,
   ]

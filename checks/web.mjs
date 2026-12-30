@@ -86,7 +86,7 @@ await picture(viewer, 'web-replay');
 await link(streamer, '主播台').click();
 await row(streamer, ORIGINAL).getByRole('button', { name: /编辑/ }).click();
 await streamer.getByLabel('房间名称').fill(NAME);
-await streamer.getByRole('combobox').click();
+await streamer.getByRole('combobox', { name: '直播模式' }).click();
 await streamer.getByRole('option', { name: '连麦直播' }).click();
 await button(streamer, '保存').click();
 await check('room renamed and switched to co-hosting', row(streamer, NAME).getByText('连麦直播').waitFor());

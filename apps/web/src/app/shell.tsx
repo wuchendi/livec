@@ -5,6 +5,7 @@ import {
   PlayIcon,
   RadioIcon,
   ScrollTextIcon,
+  ShieldAlertIcon,
   UsersIcon,
   VideoIcon,
 } from 'lucide-react'
@@ -40,6 +41,12 @@ const SPACES: Record<Role, ShellSpace[]> = {
     STUDIO,
     { key: 'manage', href: '/manage', label: '房间管理', icon: LayoutListIcon },
     { key: 'users', href: '/users', label: '用户', icon: UsersIcon },
+    {
+      key: 'moderation',
+      href: '/moderation',
+      label: '内容审核',
+      icon: ShieldAlertIcon,
+    },
     { key: 'audit', href: '/audit', label: '操作记录', icon: ScrollTextIcon },
     {
       key: 'notifications',

@@ -24,13 +24,25 @@ CREATE TABLE rooms (
     description text NOT NULL,
     -- How long people wait between two messages; 0 for no pause
     chat_pause_seconds integer NOT NULL DEFAULT 0 CHECK (chat_pause_seconds BETWEEN 0 AND 300),
+    access text NOT NULL DEFAULT 'open' CHECK (access IN ('open', 'password', 'private')),
+    password_hash text,
     -- Missing until the streamer asks for a key
     stream_key_hash bytea,
     created_at timestamptz NOT NULL DEFAULT now(),
     -- Deleted rooms keep their row because broadcasts refer to them
-    deleted_at timestamptz
+    deleted_at timestamptz,
+    CHECK ((access = 'password') = (password_hash IS NOT NULL))
 );
 CREATE INDEX rooms_owner ON rooms (owner_id);
+
+-- Who may enter a private room; kept while the room has another access
+CREATE TABLE room_invitations (
+    room_id uuid NOT NULL REFERENCES rooms (id),
+    user_id uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (room_id, user_id)
+);
+CREATE INDEX room_invitations_user ON room_invitations (user_id);
 
 CREATE TABLE broadcasts (
     id uuid PRIMARY KEY,
@@ -105,6 +117,37 @@ CREATE TABLE mutes (
 );
 CREATE INDEX mutes_user ON mutes (user_id);
 
+-- Texts of users must not contain them
+CREATE TABLE blocked_words (
+    word text COLLATE "C" PRIMARY KEY
+);
+
+-- What users told the admins. Names and texts are copies, so reports still read well after everything else is gone.
+CREATE TABLE reports (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    kind text NOT NULL CHECK (kind IN ('room', 'message', 'user')),
+    room_id uuid NOT NULL REFERENCES rooms (id),
+    room text NOT NULL,
+    -- The reported person, or the author of the reported message
+    user_id uuid REFERENCES users (id) ON DELETE SET NULL,
+    username text,
+    -- No reference, because messages are deleted
+    message_id bigint,
+    message text,
+    reporter_id uuid REFERENCES users (id) ON DELETE SET NULL,
+    reporter text NOT NULL,
+    reason text NOT NULL,
+    settled_at timestamptz,
+    -- Username of the admin
+    settled_by text,
+    outcome text CHECK (outcome IN ('acted', 'dismissed')),
+    CHECK ((settled_at IS NULL) = (settled_by IS NULL) AND (settled_at IS NULL) = (outcome IS NULL))
+);
+CREATE INDEX reports_created ON reports (created_at);
+CREATE INDEX reports_user ON reports (user_id);
+CREATE INDEX reports_reporter ON reports (reporter_id);
+
 -- Texts are copies, so entries still read well after a user or room changes
 CREATE TABLE audit_log (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -157,12 +200,15 @@ CREATE INDEX notification_deliveries_created ON notification_deliveries (created
 ALTER TABLE users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sessions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE rooms ENABLE ROW LEVEL SECURITY;
+ALTER TABLE room_invitations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE broadcasts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE whip_credentials ENABLE ROW LEVEL SECURITY;
 ALTER TABLE stage_members ENABLE ROW LEVEL SECURITY;
 ALTER TABLE recordings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE messages ENABLE ROW LEVEL SECURITY;
 ALTER TABLE mutes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE blocked_words ENABLE ROW LEVEL SECURITY;
+ALTER TABLE reports ENABLE ROW LEVEL SECURITY;
 ALTER TABLE audit_log ENABLE ROW LEVEL SECURITY;
 ALTER TABLE notification_channels ENABLE ROW LEVEL SECURITY;
 ALTER TABLE notification_deliveries ENABLE ROW LEVEL SECURITY;

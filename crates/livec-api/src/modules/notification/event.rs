@@ -23,6 +23,8 @@ pub enum Event {
     ReplayReady,
     #[serde(rename = "replay.fail")]
     ReplayFail,
+    #[serde(rename = "report.create")]
+    Report,
     /// Asked for by an admin, so no channel can choose it.
     #[serde(rename = "test", skip_deserializing)]
     Test,
@@ -39,6 +41,7 @@ impl Event {
             Self::End => "⏹️ 直播结束",
             Self::ReplayReady => "🎬 回放已生成",
             Self::ReplayFail => "❌ 回放生成失败",
+            Self::Report => "🚩 收到举报",
             Self::Test => "🔔 测试通知",
         }
     }
