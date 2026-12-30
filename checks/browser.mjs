@@ -8,7 +8,7 @@ const shared = browser.contexts()[0], pages = {};
 
 /** Opens a page, in a browser profile of its own when `isolated`, optionally with settings such as `userAgent`. */
 export async function open(who, isolated = false, settings = {}) {
-  const page = await (isolated ? await browser.newContext({ locale: 'zh-CN', ignoreHTTPSErrors: true, ...settings }) : shared).newPage();
+  const page = await (isolated ? await browser.newContext({ locale: 'zh-CN', ignoreHTTPSErrors: !!process.env.OWN_CERTIFICATE, ...settings }) : shared).newPage();
   pages[who] = page;
   page.setDefaultTimeout(15000);
   page.on('pageerror', e => console.log(`page error (${who}):`, e.message));

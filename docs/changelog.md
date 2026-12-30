@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-30 06:33 [progress]
+
+`install.sh` downloads the images of exactly the checked out commit, stops if they are not published, and adds new settings to an older `.env`. CI builds every commit of `main` and no longer publishes `latest`. Webhooks cannot reach the metadata of Alibaba Cloud, or of AWS over IPv6. The browser checks validate certificates. Co-hosting is marked as experimental. This completes 20261230-0633-matching-upgrades.
+
 ## 2026-12-30 03:29 [progress]
 
 `./install.sh <domain>` and `docker compose up --wait` install the site on a server. One `docker-compose.yml` in the root replaces the Compose files in `deploy/`, and its profiles choose the optional services. The front gets its certificate itself. CI publishes the images, so a server builds nothing. `scripts/` backs up and restores, and the checks moved to `checks/`. `.env` moved to the root, where `LIVEC_DOMAIN` replaces `LIVEC_SITE` and `LIVEKIT_PUBLIC_URL`. Verified with all checks. Not verified: a public certificate, and WebRTC from outside.

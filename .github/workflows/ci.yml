@@ -7,8 +7,9 @@ on:
 permissions:
   contents: read
 
+# Every commit of main gets its images, so only runs of pull requests replace each other
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: true
 
 jobs:
@@ -75,7 +76,5 @@ jobs:
       - run: |
           for name in api front; do
             image=ghcr.io/wuchendi/livec-$name
-            docker tag "$image:$LIVEC_VERSION" "$image:latest"
             docker push --quiet "$image:$LIVEC_VERSION"
-            docker push --quiet "$image:latest"
           done

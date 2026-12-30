@@ -17,7 +17,7 @@ SRS_IMAGE=$(image ossrs/srs)
 # Starts a private copy of the services with an own database, at https://site.internal inside its network. Usage: start <project> <profiles> <service>...
 start() {
   P=$1
-  export COMPOSE_PROFILES=$2 LIVEC_DOMAIN=site.internal SRS_CANDIDATE='*' LIVEC_ADMIN_USERNAME=admin
+  export COMPOSE_PROFILES=$2 LIVEC_VERSION=check LIVEC_DOMAIN=site.internal SRS_CANDIDATE='*' LIVEC_ADMIN_USERNAME=admin
   export POSTGRES_PASSWORD=check LIVEC_DATABASE_URL=postgres://livec:check@postgres/livec LIVEC_GRAFANA_PASSWORD=check
   LIVEC_HOOK_SECRET=$(secret) LIVEC_PLAYBACK_SECRET=$(secret) LIVEKIT_API_SECRET=$(secret) LIVEC_ADMIN_PASSWORD=$(secret)
   export LIVEC_HOOK_SECRET LIVEC_PLAYBACK_SECRET LIVEKIT_API_SECRET LIVEC_ADMIN_PASSWORD
@@ -84,7 +84,7 @@ start_chrome() { # start_chrome <name> [docker argument]...
   local name=$1; shift
   "${RUN[@]}" -d --name "$name" "$@" --shm-size 1g --entrypoint google-chrome "$CHROME_IMAGE" \
     --headless=new --no-sandbox --remote-debugging-port=9222 --user-data-dir=/dev/shm/profile --lang=zh-CN --window-size=1280,800 \
-    --use-fake-device-for-media-stream --use-fake-ui-for-media-stream --autoplay-policy=no-user-gesture-required --ignore-certificate-errors \
+    --use-fake-device-for-media-stream --use-fake-ui-for-media-stream --autoplay-policy=no-user-gesture-required ${OWN_CERTIFICATE:+--ignore-certificate-errors} \
     --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows about:blank >/dev/null
   for _ in $(seq 40); do docker logs "$name" 2>&1 | grep -q 'DevTools listening' && return; sleep 0.5; done
   echo "Chrome did not start"; exit 1
@@ -94,6 +94,6 @@ drive() {
   local chrome=$1 script=$2 seconds=$3 modules=$OUT/check-modules; shift 3
   npm install --prefix "$modules" --no-save --silent "playwright-core@$PLAYWRIGHT"
   timeout -k 2 "$seconds" "${RUN[@]}" --rm --name "$chrome-driver" --network "container:$chrome" \
-    -e SITE -e LIVEC_ADMIN_USERNAME -e LIVEC_ADMIN_PASSWORD "$@" -v "$OUT:/out" -v "$PWD/checks:/check:ro" \
+    -e SITE -e OWN_CERTIFICATE -e LIVEC_ADMIN_USERNAME -e LIVEC_ADMIN_PASSWORD "$@" -v "$OUT:/out" -v "$PWD/checks:/check:ro" \
     -v "$modules/node_modules:/node_modules:ro" "$NODE_IMAGE" node "/check/$script.mjs"
 }

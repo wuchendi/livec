@@ -18,6 +18,16 @@ setting() { sed -n "s/^$1=//p" .env; }
 ! run ./install.sh && ! run ./install.sh missing.invalid && grep -q 'no IPv4 address' "$OUT/$P.log" && ! run ./install.sh $DOMAIN && grep -q "not public" "$OUT/$P.log" && [ ! -e .env ] \
   && pass "without a public address nothing changes" || fail "arguments: $(tail -3 "$OUT/$P.log")"
 
+# Stand in for DNS, and for a commit whose images nobody has published
+VERSION=0000000000000000000000000000000000000000
+printf '#!/bin/sh\necho "192.0.2.10 STREAM $2"\n' >"$HOME/bin/getent"
+printf '#!/bin/sh\necho %s\n' $VERSION >"$HOME/bin/git"
+chmod +x "$HOME"/bin/*
+export PATH=$HOME/bin:$PATH
+! run ./install.sh $DOMAIN && grep -q 'are not published' "$OUT/$P.log" && [ -z "$(setting LIVEC_VERSION)" ] && ! docker compose config -q 2>/dev/null \
+  && pass "without the images of this commit nothing can start" || fail "missing images: $(tail -3 "$OUT/$P.log")"
+rm .env
+
 # Labels what the check starts, and publishes no ports of this machine
 sed 's/=$/=x/' .env.example >.env.x
 services=$(docker compose --env-file .env.x config --format json)
@@ -29,15 +39,18 @@ ports=$(jq -r '.services[] | .ports // [] | .[] | "\(.host_ip):\(.published)/\(.
 } >docker-compose.override.yml
 must docker compose --env-file .env.x build api front
 
-# Stands in for DNS
-printf '#!/bin/sh\necho "192.0.2.10 STREAM $2"\n' >"$HOME/bin/getent"; chmod +x "$HOME/bin/getent"
-PATH=$HOME/bin:$PATH must ./install.sh $DOMAIN
-[ "$(setting SRS_CANDIDATE)" = 192.0.2.10 ] || fail "address"
+must ./install.sh $DOMAIN
+[ "$(setting SRS_CANDIDATE)" = 192.0.2.10 ] && [ "$(setting LIVEC_VERSION)" = $VERSION ] || fail "address or version"
 [ "$(stat -c %a .env)" = 600 ] || fail "others can read .env"
 for name in LIVEC_ADMIN_PASSWORD LIVEC_GRAFANA_PASSWORD LIVEC_HOOK_SECRET LIVEC_PLAYBACK_SECRET LIVEKIT_API_SECRET POSTGRES_PASSWORD; do
   value=$(setting $name); [ ${#value} = 48 ] && ! grep -qF "$value" "$OUT/$P.log" || fail "$name is missing or was printed"
 done
 pass "installing creates secrets and does not print them"
+before=$(grep -v ^LIVEC_GRAFANA_PASSWORD= .env | sort)
+sed -i '/^LIVEC_GRAFANA_PASSWORD=/d' .env
+must ./install.sh
+[ -n "$(setting LIVEC_GRAFANA_PASSWORD)" ] && [ "$(grep -v ^LIVEC_GRAFANA_PASSWORD= .env | sort)" = "$before" ] \
+  && pass "an older .env gets new settings" || fail "new settings"
 must docker compose up --wait
 pass "everything starts"
 "${RUN[@]}" -d --network "${P}_default" --name "$P-tools" --entrypoint sleep "$CURL_IMAGE" 900 >/dev/null

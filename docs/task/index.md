@@ -60,3 +60,4 @@ Each task is a single line linking to its detail file. All detailed information 
 - [x] [**20261229-0600-notification-channels Send events to webhooks, Telegram and browsers**](20261229-0600-notification-channels.md) `P2`
 - [x] [**20261229-0844-guest-watching Let guests watch a room from its link**](20261229-0844-guest-watching.md) `P1`
 - [x] [**20261230-0154-production-deploy Deploy to a production server with two commands**](20261230-0154-production-deploy.md) `P1`
+- [x] [**20261230-0633-matching-upgrades Make upgrades use matching images and settings**](20261230-0633-matching-upgrades.md) `P1`

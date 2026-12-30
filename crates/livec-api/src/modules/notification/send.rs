@@ -1,7 +1,7 @@
 //! Sending an event through one channel.
 
 use std::{
-    net::{IpAddr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -113,10 +113,15 @@ pub(super) fn webhook_url(text: &str) -> Option<Url> {
     (!literal.is_some_and(is_blocked) && !text.contains("{{")).then_some(url)
 }
 
-/// Link-local addresses, which cloud providers use for their metadata, and those that belong to nobody. Private ones are
-/// fine, because a webhook may run next to the service.
+/// Metadata of Alibaba Cloud and, over IPv6, of AWS; that of other providers is link-local.
+const METADATA: [IpAddr; 2] =
+    [IpAddr::V4(Ipv4Addr::new(100, 100, 100, 200)), IpAddr::V6(Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254))];
+
+/// Addresses where cloud providers keep their metadata, and those that belong to nobody. Private ones are fine, because a
+/// webhook may run next to the service.
 fn is_blocked(ip: IpAddr) -> bool {
     match ip.to_canonical() {
+        ip if METADATA.contains(&ip) => true,
         IpAddr::V4(ip) => ip.octets()[0] == 0 || ip.is_link_local() || ip.is_multicast() || ip.octets()[0] >= 240,
         IpAddr::V6(ip) => ip.is_unspecified() || ip.is_unicast_link_local() || ip.is_multicast(),
     }
@@ -128,7 +133,9 @@ mod tests {
 
     #[test]
     fn webhooks_do_not_lead_to_special_addresses() {
-        for good in ["https://example.com/a?b=c", "http://10.0.0.1:3000", "http://localhost/x", "http://[::1]/"] {
+        let good =
+            ["https://example.com/a?b=c", "http://10.0.0.1:3000", "http://localhost/x", "http://[::1]/", "http://100.64.0.1/"];
+        for good in good {
             assert!(webhook_url(good).is_some(), "{good}");
         }
         let bad = [
@@ -138,6 +145,9 @@ mod tests {
             "file:///etc/passwd",
             "http://169.254.169.254/latest",
             "http://2852039166/",
+            "http://100.100.100.200/latest/meta-data",
+            "http://[::ffff:100.100.100.200]/",
+            "http://[fd00:ec2::254]/",
             "http://0.0.0.0/",
             "http://224.0.0.1/",
             "http://255.255.255.255/",

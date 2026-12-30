@@ -8,7 +8,8 @@ until_ok "every service is healthy" 60 '[ "$("${COMPOSE[@]}" ps --format "{{.Hea
 until_ok "Egress can start Chrome" 90 \
   'docker exec "$P-egress-1" timeout 60 google-chrome --headless --no-sandbox --user-data-dir=/tmp/warm-up --dump-dom about:blank >/dev/null 2>&1'
 # Browsers allow cameras and the session cookie only over HTTPS
-export SITE=https://site.internal
+# OWN_CERTIFICATE makes the browser accept one that no public authority signed
+export SITE=https://site.internal OWN_CERTIFICATE=1
 start_chrome "$P-chrome" --network "${P}_default"
 until_ok "site is up" 20 'curl_in -fk -o /dev/null https://site.internal/ && [ "$(api GET /livez)" = ok ]'
 

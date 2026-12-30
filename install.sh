@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Prepares this server: creates .env with all passwords, and downloads the images. Starts nothing.
-# Run it again after `git pull`; it changes nothing that .env already has. Usage: ./install.sh [domain], which the first run needs.
+# Prepares this server: creates .env with all passwords, and downloads the images of this commit. Starts nothing.
+# Run it again after `git pull`; it adds new settings to .env and keeps the others. Usage: ./install.sh [domain], which the first run needs.
 set -euo pipefail
 cd "$(dirname "$0")"
 umask 077
@@ -26,12 +26,21 @@ if [ ! -e .env ]; then
   fill SRS_CANDIDATE "$address"
 fi
 chmod 600 .env
+# Settings that .env.example got since
+[ -z "$(tail -c1 .env)" ] || echo >>.env
+while IFS= read -r line; do
+  [[ ! $line =~ ^[A-Z_]+= ]] || grep -q "^$BASH_REMATCH" .env || echo "$line" >>.env
+done <.env.example
 for name in LIVEC_ADMIN_PASSWORD LIVEC_GRAFANA_PASSWORD LIVEC_HOOK_SECRET LIVEC_PLAYBACK_SECRET LIVEKIT_API_SECRET POSTGRES_PASSWORD; do
   fill $name "$(secret)"
 done
 fill LIVEC_DATABASE_URL "postgres://livec:$(sed -n 's/^POSTGRES_PASSWORD=//p' .env)@postgres/livec"
 
-docker compose pull
+# The images must fit the configuration in this directory
+version=$(git rev-parse HEAD)
+LIVEC_VERSION=$version docker compose pull ||
+  stop "cannot download everything. Perhaps the images of commit $version are not published: CI does that about 30 minutes after a push, if all checks pass. Do not start the site; run this again later"
+sed -i "s/^LIVEC_VERSION=.*/LIVEC_VERSION=$version/" .env
 echo
 echo "Ready. Start or upgrade the site with: docker compose up --wait --force-recreate"
 echo "Sign in as admin; LIVEC_ADMIN_PASSWORD in .env is the password. Keep a copy of .env elsewhere."

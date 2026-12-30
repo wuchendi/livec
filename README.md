@@ -1,8 +1,10 @@
 # livec
 
-A web live streaming platform with co-hosting. See [requirements](docs/requirements.md) and [architecture](docs/architecture.md).
+A web live streaming platform. See [requirements](docs/requirements.md) and [architecture](docs/architecture.md).
 
-Streamers go live from OBS or the browser, alone or with up to three guests. Viewers watch, chat and open replays. Whoever has the link of a room can watch it live and read its chat; everything else needs a sign-in as viewer, streamer or admin, and admins create the users.
+Streamers go live from OBS or the browser. Viewers watch, chat and open replays. Whoever has the link of a room can watch it live and read its chat; everything else needs a sign-in as viewer, streamer or admin, and admins create the users.
+
+**Experimental**: co-hosting with up to three guests. It works in the checks, but not on a public server yet, because LiveKit announces no public address.
 
 ## Install
 
@@ -16,12 +18,11 @@ docker compose up --wait
 
 Sign in as `admin` with `LIVEC_ADMIN_PASSWORD` from `.env`. Keep a copy of that file elsewhere: without it nobody can open the database.
 
-- **Upgrade**: end all broadcasts and run `scripts/backup.sh`, then `git pull && ./install.sh && docker compose up --wait --force-recreate`. The site is away for less than a minute. To go back, set `LIVEC_VERSION` to an older commit of `main`, unless the schema has changed.
+- **Upgrade**: end all broadcasts and run `scripts/backup.sh`, then `git pull && ./install.sh && docker compose up --wait --force-recreate`. The site is away for less than a minute. `install.sh` downloads the images of exactly this commit and stops if CI has not published them, which takes about 30 minutes after a push; the site then keeps running as before. To go back, unless the schema has changed: `git checkout <commit>` and the same commands without `git pull`; `git switch main` returns.
 - **Settings** are in `.env`. `COMPOSE_PROFILES` chooses the optional services. For another database, remove `database` there and set `LIVEC_DATABASE_URL` before the first start; it needs PostgreSQL 17 or later. The domain must lead to the server itself, not to a CDN.
 - **Own changes** of the services go in `docker-compose.override.yml`, which Git ignores.
 - **Status and logs**: `docker compose ps`, `docker compose logs -f api`. If the front stays unhealthy it has no certificate yet: `docker compose logs front` tells why. Never use `down --volumes`: it deletes all data.
 - **Measurements**: `ssh -L 3000:127.0.0.1:3000 <server>`, then `http://localhost:3000`, user `admin` with `LIVEC_GRAFANA_PASSWORD`. They stay for 30 days. Alerts show in Grafana under Alerting > Alert rules, and go to the channels that an admin adds on the page 通知.
-- **Co-hosting** works only in the checks so far: LiveKit announces no public address yet.
 - A server in mainland China needs a filed domain before ports 80 and 443 work.
 
 ### Backup
