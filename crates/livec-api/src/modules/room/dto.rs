@@ -29,16 +29,19 @@ pub struct RoomSummary {
     end_reason: Option<EndReason>,
     live_ms: Option<i64>,
     announcement: Option<Announcement>,
+    /// Address of the picture, for those who may enter. Changes with the picture.
+    cover: Option<String>,
     can_manage: bool,
     /// Username, for those who manage the room.
     owner: Option<String>,
 }
 
 impl RoomSummary {
-    pub fn new(room: Room, user: Option<&User>, online: &HashMap<Uuid, usize>) -> Self {
+    pub fn new(room: Room, user: Option<&User>, online: &HashMap<Uuid, usize>, cover: Option<String>) -> Self {
         let can_manage = user.is_some_and(|user| user.can_manage(room.owner_id));
         Self {
             announcement: room.announcement(unix_ms()),
+            cover,
             id: room.id,
             name: room.name,
             mode: room.mode,

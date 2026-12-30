@@ -10,7 +10,7 @@ use std::sync::Arc;
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::IntoResponse,
     routing,
 };
@@ -23,7 +23,7 @@ use super::{
 };
 use crate::{
     app::{App, AppState},
-    auth::{Host, Streamer, Visitor, pass_header},
+    auth::{Host, Streamer, Visitor, holder, pass_header},
     error::ApiError,
     kit::{credential::unix_ms, limits::MAX_PAUSE},
 };
@@ -55,6 +55,7 @@ pub(crate) fn router() -> Router<Arc<App>> {
 async fn list(
     user: User,
     State(app): AppState,
+    headers: HeaderMap,
     Query(Listing { scope }): Query<Listing>,
 ) -> Result<Json<Vec<RoomSummary>>, ApiError> {
     let rooms = match scope {
@@ -67,7 +68,13 @@ async fn list(
         Scope::All => return Err(ApiError::FORBIDDEN),
     };
     let online = app.presence.count();
-    Ok(Json(rooms.into_iter().map(|room| RoomSummary::new(room, Some(&user), &online)).collect()))
+    let summaries = rooms.into_iter().map(|room| {
+        // The list also has rooms with a password that the user has not entered
+        let may_enter = room.admit(&holder(&app, &headers, &room, Some(&user)), Some(&user)).is_ok();
+        let cover = if may_enter { app.covers.address(&room) } else { None };
+        RoomSummary::new(room, Some(&user), &online, cover)
+    });
+    Ok(Json(summaries.collect()))
 }
 
 async fn create(
@@ -209,9 +216,10 @@ async fn uninvite(Host(host): Host, State(app): AppState, Path((id, user)): Path
 }
 
 async fn get(Visitor { room, user, holder }: Visitor, State(app): AppState) -> Json<Value> {
+    let cover = app.covers.address(&room);
     Json(json!({
         "playback": addresses(&app, room.id.into(), room.mode, &holder),
         "qualities": app.transcoder.qualities(&app.store, &room),
-        "room": RoomSummary::new(room, user.as_ref(), &app.presence.count()),
+        "room": RoomSummary::new(room, user.as_ref(), &app.presence.count(), cover),
     }))
 }

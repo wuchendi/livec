@@ -53,7 +53,7 @@ async fn body(response: axum::response::Response) -> (StatusCode, Value) {
     (status, serde_json::from_slice(&bytes).unwrap_or_default())
 }
 
-async fn enter(app: &Arc<App>, room: Uuid, cookies: &str, ip: &str, password: &str) -> axum::response::Response {
+pub async fn enter(app: &Arc<App>, room: Uuid, cookies: &str, ip: &str, password: &str) -> axum::response::Response {
     let request = request("POST", &format!("/api/rooms/{room}/entry"), "").header("cookie", cookies).header("x-real-ip", ip);
     let body = json!({ "password": password }).to_string();
     public_router(app.clone()).oneshot(request.body(Body::from(body)).unwrap()).await.unwrap()
@@ -84,12 +84,12 @@ async fn follow(app: &Arc<App>, room: Uuid, viewer: &Viewer) -> axum::response::
     answer(app, "GET", &path, &viewer.cookies, json!({})).await
 }
 
-async fn change(app: &Arc<App>, room: Uuid, change: Value) {
+pub async fn change(app: &Arc<App>, room: Uuid, change: Value) {
     let (status, body) = send(app, "PATCH", &format!("/api/rooms/{room}"), "ann", change).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
 }
 
-async fn invite(app: &Arc<App>, room: Uuid, name: &str) {
+pub async fn invite(app: &Arc<App>, room: Uuid, name: &str) {
     assert!(app.store.invite(room, name, None).await.unwrap());
 }
 
@@ -116,6 +116,7 @@ async fn try_everything(app: &Arc<App>, room: Uuid, viewer: &Viewer) -> Vec<(&'s
     let (ok, done) = (StatusCode::OK, StatusCode::NO_CONTENT);
     vec![
         ("detail", call("GET", "", json!({})).await, ok, For::All),
+        ("cover", call("GET", "/cover", json!({})).await, ok, For::All),
         ("chat", follow(app, room, viewer).await.status(), ok, For::All),
         ("post", call("POST", "/messages", json!({ "text": "a" })).await, done, For::Users),
         ("take back", call("DELETE", "/messages/0", json!({})).await, StatusCode::CONFLICT, For::Users),
@@ -153,6 +154,7 @@ async fn every_way_in_follows_the_rule(pool: PgPool) {
         assert_eq!(status, StatusCode::CREATED);
         let room: Uuid = created["id"].as_str().unwrap().parse().unwrap();
         invite(&app, room, "ivy").await;
+        app.store.set_cover(room, b"jpeg", &by(ann)).await.unwrap();
         app.store.create_broadcast(room, None).await.unwrap().unwrap();
 
         let (guest, viewer) = (Viewer::guest(), Viewer::user("vic", vic));
