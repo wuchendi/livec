@@ -117,6 +117,7 @@ test('admins add a webhook', async () => {
           'replay.ready',
           'replay.fail',
           'alert.firing',
+          'report.create',
         ],
         is_active: true,
       },
@@ -237,4 +238,16 @@ test('browsers show events once the user allows it', async () => {
   expect(shown[0]).toMatchObject({ title: '开始直播', body: 'room' })
   act(() => shown[0]!.onclick!())
   await waitFor(() => expect(router.state.location.pathname).toBe('/rooms/r1'))
+  await sendNotice!({
+    event: 'report.create',
+    at_ms: 2,
+    title: '收到举报',
+    text: 'room，举报房间：侵权',
+    room: { id: 'r1', name: 'room' },
+  })
+  await waitFor(() => expect(shown).toHaveLength(2))
+  act(() => shown[1]!.onclick!())
+  await waitFor(() =>
+    expect(router.state.location.pathname).toBe('/moderation'),
+  )
 })

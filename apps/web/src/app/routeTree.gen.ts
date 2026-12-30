@@ -13,6 +13,7 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as AuditRouteImport } from './routes/audit'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as ManageRouteImport } from './routes/manage'
+import { Route as ModerationRouteImport } from './routes/moderation'
 import { Route as NotificationsRouteImport } from './routes/notifications'
 import { Route as StudioRouteImport } from './routes/studio'
 import { Route as UsersRouteImport } from './routes/users'
@@ -39,6 +40,11 @@ const LoginRoute = LoginRouteImport.update({
 const ManageRoute = ManageRouteImport.update({
   id: '/manage',
   path: '/manage',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ModerationRoute = ModerationRouteImport.update({
+  id: '/moderation',
+  path: '/moderation',
   getParentRoute: () => rootRouteImport,
 } as any)
 const NotificationsRoute = NotificationsRouteImport.update({
@@ -83,6 +89,7 @@ export interface FileRoutesByFullPath {
   '/audit': typeof AuditRoute
   '/login': typeof LoginRoute
   '/manage': typeof ManageRoute
+  '/moderation': typeof ModerationRoute
   '/notifications': typeof NotificationsRoute
   '/studio': typeof StudioRouteWithChildren
   '/users': typeof UsersRoute
@@ -96,6 +103,7 @@ export interface FileRoutesByTo {
   '/audit': typeof AuditRoute
   '/login': typeof LoginRoute
   '/manage': typeof ManageRoute
+  '/moderation': typeof ModerationRoute
   '/notifications': typeof NotificationsRoute
   '/users': typeof UsersRoute
   '/studio/$roomId': typeof StudioRoomIdRoute
@@ -109,6 +117,7 @@ export interface FileRoutesById {
   '/audit': typeof AuditRoute
   '/login': typeof LoginRoute
   '/manage': typeof ManageRoute
+  '/moderation': typeof ModerationRoute
   '/notifications': typeof NotificationsRoute
   '/studio': typeof StudioRouteWithChildren
   '/users': typeof UsersRoute
@@ -124,6 +133,7 @@ export interface FileRouteTypes {
     | '/audit'
     | '/login'
     | '/manage'
+    | '/moderation'
     | '/notifications'
     | '/studio'
     | '/users'
@@ -137,6 +147,7 @@ export interface FileRouteTypes {
     | '/audit'
     | '/login'
     | '/manage'
+    | '/moderation'
     | '/notifications'
     | '/users'
     | '/studio/$roomId'
@@ -149,6 +160,7 @@ export interface FileRouteTypes {
     | '/audit'
     | '/login'
     | '/manage'
+    | '/moderation'
     | '/notifications'
     | '/studio'
     | '/users'
@@ -163,6 +175,7 @@ export interface RootRouteChildren {
   AuditRoute: typeof AuditRoute
   LoginRoute: typeof LoginRoute
   ManageRoute: typeof ManageRoute
+  ModerationRoute: typeof ModerationRoute
   NotificationsRoute: typeof NotificationsRoute
   StudioRoute: typeof StudioRouteWithChildren
   UsersRoute: typeof UsersRoute
@@ -198,6 +211,13 @@ declare module '@tanstack/react-router' {
       path: '/manage'
       fullPath: '/manage'
       preLoaderRoute: typeof ManageRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/moderation': {
+      id: '/moderation'
+      path: '/moderation'
+      fullPath: '/moderation'
+      preLoaderRoute: typeof ModerationRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/notifications': {
@@ -270,6 +290,7 @@ const rootRouteChildren: RootRouteChildren = {
   AuditRoute: AuditRoute,
   LoginRoute: LoginRoute,
   ManageRoute: ManageRoute,
+  ModerationRoute: ModerationRoute,
   NotificationsRoute: NotificationsRoute,
   StudioRoute: StudioRouteWithChildren,
   UsersRoute: UsersRoute,
