@@ -36,6 +36,7 @@ jobs:
       - run: bash checks/core.sh
       - run: bash checks/recording.sh
       - run: bash checks/install.sh
+      - run: bash checks/web.sh
 
   dependencies:
     runs-on: ubuntu-latest

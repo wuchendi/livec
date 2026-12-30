@@ -1,45 +1,85 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import type { Kind, Player } from './keep-playing'
 import { keepPlaying } from './keep-playing'
 
-/** Each connection is recorded with its address, failure callback and whether it is open. */
-let opened: { url: string; fail: () => void; isOpen: boolean }[]
+/** One connection with its address, failure callback and whether it is open. */
+interface Opened {
+  kind: Kind
+  url: string
+  fail: () => void
+  isOpen: boolean
+  isShown: boolean
+}
+
+const MINUTE = 60_000
+
+let opened: Opened[]
 let video: {
   currentTime: number
   paused: boolean
   muted: boolean
   play: () => Promise<void>
 }
+/** What the network does to new connections of a format. */
+let network: Partial<Record<Kind, 'refused' | 'silent'>>
+let hasWhep: boolean
+let isOffline: boolean
+/** Pictures over WHEP; `currentTime` tells nothing about them. */
+let frames: number
 let onPlaying: ReturnType<typeof vi.fn<(isPlaying: boolean) => void>>
-let stop: () => void
+let player: Player
 let signature: number
 
 const current = () => opened.at(-1)!
+const shown = () => opened.filter((c) => c.isOpen && c.isShown)
+const count = (kind: Kind) => opened.filter((c) => c.kind === kind).length
 const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms)
 async function playFor(ms: number) {
   for (let i = 0; i < ms; i += 500) {
     video.currentTime += 0.5
+    frames += 15
     await pass(500)
   }
 }
 
-async function start(kinds: ('flv' | 'hls')[]) {
-  const connect = async (
-    _: HTMLVideoElement,
-    url: string,
-    fail: () => void,
-  ) => {
-    const connection = { url, fail, isOpen: true }
-    opened.push(connection)
-    return () => {
-      connection.isOpen = false
-    }
-  }
-  stop = keepPlaying(video as unknown as HTMLVideoElement, {
+const connect =
+  (kind: Kind) => (url: string, signal: AbortSignal, fail: () => void) =>
+    new Promise<{ show: () => void; position?: () => number }>(
+      (resolve, reject) => {
+        const connection = { kind, url, fail, isOpen: true, isShown: false }
+        opened.push(connection)
+        signal.addEventListener('abort', () => {
+          connection.isOpen = false
+          reject(signal.reason)
+        })
+        if (network[kind] === 'refused') return reject(new Error('refused'))
+        if (network[kind] === 'silent') return
+        resolve({
+          show: () => {
+            expect(shown()).toEqual([])
+            connection.isShown = true
+          },
+          position: kind === 'whep' ? () => frames : undefined,
+        })
+      },
+    )
+
+async function start(kinds: Kind[]) {
+  player = keepPlaying(video as unknown as HTMLVideoElement, {
     kinds,
-    connect: { flv: connect, hls: connect },
+    connect: {
+      whep: connect('whep'),
+      flv: connect('flv'),
+      hls: connect('hls'),
+    },
     getUrls: async () => {
+      if (isOffline) throw new TypeError('offline')
       signature++
-      return { flv: `flv${signature}`, hls: `hls${signature}` }
+      return {
+        whep: hasWhep ? `whep${signature}` : null,
+        flv: `flv${signature}`,
+        hls: `hls${signature}`,
+      }
     },
     onPlaying,
   })
@@ -50,6 +90,10 @@ beforeEach(() => {
   vi.useFakeTimers()
   opened = []
   signature = 0
+  frames = 0
+  network = {}
+  hasWhep = true
+  isOffline = false
   video = {
     currentTime: 0,
     paused: false,
@@ -58,26 +102,31 @@ beforeEach(() => {
   }
   onPlaying = vi.fn()
 })
-afterEach(() => stop())
+afterEach(() => {
+  player.stop()
+  expect(opened.filter((c) => c.isOpen)).toEqual([])
+  vi.useRealTimers()
+})
 
 it('reports playback once the picture moves', async () => {
   await start(['flv', 'hls'])
   expect(current().url).toBe('flv1')
+  await pass(1000)
   expect(onPlaying).not.toHaveBeenCalled()
   await playFor(1000)
   expect(onPlaying.mock.calls).toEqual([[true]])
 })
 
 it('reconnects in the same format with a new address after a broken connection', async () => {
-  await start(['flv', 'hls'])
+  await start(['whep', 'flv', 'hls'])
   for (let round = 1; round <= 3; round++) {
-    await playFor(1000)
+    await playFor(MINUTE)
     current().fail()
     expect(current().isOpen).toBe(false)
     await pass(1000)
-    expect(current().url).toBe(`flv${round + 1}`)
+    expect(current().url).toBe(`whep${round + 1}`)
   }
-  expect(opened.filter((c) => c.isOpen)).toHaveLength(1)
+  expect(shown()).toHaveLength(1)
 })
 
 it('changes the format when one never shows a picture', async () => {
@@ -88,6 +137,14 @@ it('changes the format when one never shows a picture', async () => {
   current().fail()
   await pass(4000)
   expect(current().url).toBe('hls3')
+})
+
+it('changes the format when one keeps breaking', async () => {
+  await start(['whep', 'flv', 'hls'])
+  await playFor(5000)
+  current().fail()
+  await pass(0)
+  expect(current().kind).toBe('flv')
 })
 
 it('retries the only format', async () => {
@@ -123,7 +180,7 @@ it('ignores late failures of an earlier connection', async () => {
 
 it('closes everything when stopped', async () => {
   await start(['flv', 'hls'])
-  stop()
+  player.stop()
   current().fail()
   await pass(30_000)
   expect(opened.map((c) => c.isOpen)).toEqual([false])
@@ -144,4 +201,163 @@ it('keeps the sound when a new connection interrupts playing', async () => {
   video.play = () => Promise.reject(new DOMException('', 'AbortError'))
   await start(['flv'])
   expect(video.muted).toBe(false)
+})
+
+it('plays over WHEP first', async () => {
+  await start(['whep', 'flv', 'hls'])
+  await playFor(MINUTE)
+  expect(opened.map((c) => c.url)).toEqual(['whep1'])
+})
+
+it('changes at once when WHEP is refused', async () => {
+  network.whep = 'refused'
+  await start(['whep', 'flv', 'hls'])
+  await pass(0)
+  expect(shown().map((c) => c.url)).toEqual(['flv2'])
+})
+
+it('changes after 5 s when no media arrives over WHEP', async () => {
+  network.whep = 'silent'
+  await start(['whep', 'hls'])
+  await pass(4500)
+  expect(opened).toHaveLength(1)
+  await pass(1000)
+  expect(opened.map((c) => c.isOpen)).toEqual([false, true])
+  expect(current().kind).toBe('hls')
+})
+
+it('notices a frozen picture over WHEP although the time goes on', async () => {
+  await start(['whep', 'flv', 'hls'])
+  await playFor(MINUTE)
+  for (let i = 0; i < 14; i++) {
+    video.currentTime += 0.5
+    await pass(500)
+  }
+  expect(opened.map((c) => c.url)).toEqual(['whep1', 'whep2'])
+})
+
+it('skips WHEP in co-host rooms and never tries it', async () => {
+  hasWhep = false
+  await start(['whep', 'flv', 'hls'])
+  await playFor(5 * MINUTE)
+  window.dispatchEvent(new Event('online'))
+  await playFor(1000)
+  expect(opened.map((c) => c.url)).toEqual(['flv1'])
+})
+
+it('returns to WHEP without an interruption', async () => {
+  network.whep = 'silent'
+  await start(['whep', 'flv', 'hls'])
+  await playFor(10_000)
+  onPlaying.mockClear()
+  network = {}
+  await playFor(MINUTE)
+  expect(shown().map((c) => c.kind)).toEqual(['whep'])
+  expect(count('flv')).toBe(1)
+  await playFor(20 * MINUTE)
+  expect(count('whep')).toBe(2)
+  expect(onPlaying).not.toHaveBeenCalled()
+})
+
+it('tries WHEP with growing pauses while the picture goes on', async () => {
+  network.whep = 'silent'
+  await start(['whep', 'flv', 'hls'])
+  await playFor(6000)
+  onPlaying.mockClear()
+  const pauses = []
+  for (let tries = 1, waited = 0; pauses.length < 6; waited++) {
+    await playFor(MINUTE / 2)
+    if (count('whep') === tries) continue
+    pauses.push(Math.floor((waited + 1) / 2))
+    tries = count('whep')
+    waited = -1
+  }
+  expect(pauses).toEqual([1, 2, 4, 8, 10, 10])
+  expect(shown().map((c) => c.url)).toEqual(['flv2'])
+  expect(onPlaying).not.toHaveBeenCalled()
+})
+
+it('tries WHEP at once when the browser is online again', async () => {
+  network.whep = 'silent'
+  await start(['whep', 'flv', 'hls'])
+  await playFor(20_000)
+  network = {}
+  window.dispatchEvent(new Event('online'))
+  await pass(0)
+  expect(shown().map((c) => c.kind)).toEqual(['whep'])
+})
+
+it('returns from HLS to FLV when WHEP stays away', async () => {
+  network = { whep: 'silent', flv: 'refused' }
+  await start(['whep', 'flv', 'hls'])
+  await playFor(20_000)
+  expect(shown().map((c) => c.kind)).toEqual(['hls'])
+  await playFor(MINUTE)
+  expect(shown().map((c) => c.kind)).toEqual(['hls'])
+  expect(count('hls')).toBe(1)
+  network = { whep: 'silent' }
+  await playFor(3 * MINUTE)
+  expect(shown().map((c) => c.kind)).toEqual(['flv'])
+})
+
+it('leaves a picture alone that the viewer paused', async () => {
+  network.whep = 'silent'
+  await start(['whep', 'flv', 'hls'])
+  await playFor(10_000)
+  network = {}
+  video.paused = true
+  await pass(5 * MINUTE)
+  expect(shown().map((c) => c.kind)).toEqual(['flv'])
+})
+
+it('waits longer before it returns to a WHEP that keeps breaking', async () => {
+  network.whep = 'refused'
+  await start(['whep', 'flv', 'hls'])
+  network = {}
+  await playFor(MINUTE + 5000)
+  expect(current().kind).toBe('whep')
+  current().fail()
+  await playFor(1.5 * MINUTE)
+  expect(shown().map((c) => c.kind)).toEqual(['flv'])
+  await playFor(MINUTE)
+  expect(shown().map((c) => c.kind)).toEqual(['whep'])
+})
+
+it('stays with the format while the service cannot be reached', async () => {
+  await start(['whep', 'flv', 'hls'])
+  await playFor(MINUTE)
+  isOffline = true
+  current().fail()
+  await pass(20_000)
+  isOffline = false
+  await pass(8000)
+  expect(opened.map((c) => c.kind)).toEqual(['whep', 'whep'])
+})
+
+it('closes an attempt in the background when stopped', async () => {
+  network.whep = 'silent'
+  await start(['whep', 'flv', 'hls'])
+  await playFor(5500 + MINUTE)
+  expect(opened.filter((c) => c.isOpen).map((c) => c.kind)).toEqual([
+    'flv',
+    'whep',
+  ])
+  player.stop()
+  expect(opened.filter((c) => c.isOpen)).toEqual([])
+  await pass(20 * MINUTE)
+  expect(opened).toHaveLength(3)
+})
+
+it('tells a position that never jumps when the connection changes', async () => {
+  frames = 5000
+  await start(['whep', 'flv', 'hls'])
+  expect(player.position()).toBe(0)
+  await playFor(1000)
+  const position = player.position()
+  expect(position).toBeGreaterThan(0)
+  current().fail()
+  expect(player.position()).toBe(position)
+  expect(player.isPaused()).toBe(false)
+  await pass(0)
+  expect(player.position()).toBe(position)
 })

@@ -66,7 +66,7 @@ try {
   await check('viewer sees the front camera', plays(viewer).then(() => sees(0)));
 
   let connections = 0;
-  viewer.on('request', r => { if (/\.flv|\.m3u8/.test(r.url())) connections++; });
+  viewer.on('request', r => { if (/\/whep\/|\.flv|\.m3u8/.test(r.url())) connections++; });
   await button(phone, '切换摄像头').click();
   await check('viewer sees the back camera', sees(2));
   await check('viewer stayed connected', Promise.resolve().then(() => { if (connections) throw new Error(`${connections} new connections`); }));

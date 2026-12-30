@@ -21,19 +21,19 @@ export function LivePlayer({ roomId, isMuted, onMutedChange }: Props) {
 
   useEffect(() => {
     const element = video.current!
-    const stopMeasuring = measurePlayback(element, (report) => {
-      // Only statistics; nobody needs to know when they get lost
-      http('POST', `/rooms/${roomId}/playback`, report).catch(() => {})
-    })
-    const stopPlaying = keepPlaying(element, {
+    const player = keepPlaying(element, {
       kinds: supportedKinds(),
       connect: connections,
       getUrls: async () => (await fetchRoom(roomId)).playback,
       onPlaying: setIsPlaying,
     })
+    const stopMeasuring = measurePlayback(player, (report) => {
+      // Only statistics; nobody needs to know when they get lost
+      http('POST', `/rooms/${roomId}/playback`, report).catch(() => {})
+    })
     return () => {
       stopMeasuring()
-      stopPlaying()
+      player.stop()
     }
   }, [roomId])
 

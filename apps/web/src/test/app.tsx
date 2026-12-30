@@ -63,6 +63,7 @@ export function serve(answer: (request: string, body: unknown) => Answer) {
 export const detail = (room: Room) => ({
   room,
   playback: {
+    whep: '/rtc/v1/whep/?app=live&stream=r1&sig=1',
     flv: '/live/r1.flv?sig=1',
     hls: '/live/r1/1/s/index.m3u8',
   },

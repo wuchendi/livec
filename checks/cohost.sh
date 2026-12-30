@@ -6,11 +6,7 @@ start livec-show database,cohost srs front livekit egress
 # It starts Chrome once before, which takes long on a slow disk; the limits below are for a show, not for that
 until_ok "Egress is warm" 90 '[ "$("${COMPOSE[@]}" ps --format "{{.Health}}" egress)" = healthy ]'
 until_ok "every service is healthy" 60 '[ "$("${COMPOSE[@]}" ps --format "{{.Health}}" | sort -u)" = healthy ]'
-# Browsers allow cameras and the session cookie only over HTTPS
-# OWN_CERTIFICATE makes the browser accept one that no public authority signed
-export SITE=https://site.internal OWN_CERTIFICATE=1
-start_chrome "$P-chrome" --network "${P}_default"
-until_ok "site is up" 20 'curl_in -fk -o /dev/null https://site.internal/ && [ "$(api GET /livez)" = ok ]'
+start_chrome_inside
 
 until_ok "LiveKit and Egress are measured" 15 \
   'curl_in http://livekit:6789/metrics | grep -q "^livekit_" && curl_in http://egress:9091/metrics | grep "^livekit_node_cpu_load"'
