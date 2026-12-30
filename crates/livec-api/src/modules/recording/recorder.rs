@@ -41,6 +41,8 @@ pub enum RecorderError {
     FailedPart,
     #[error("the disk is full")]
     DiskFull,
+    #[error("the parts have different sound")]
+    MixedSound,
 }
 
 pub struct Recorder {

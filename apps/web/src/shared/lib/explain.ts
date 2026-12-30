@@ -61,6 +61,8 @@ const MESSAGES: Record<string, string> = {
   clips_waiting: '这个房间已经有 5 个片段正在生成，请稍后再试',
   files_waiting: '正在准备的文件太多了，请稍后再试',
   disk_full: '服务器的磁盘空间不够，请联系管理员',
+  mixed_sound:
+    '直播中途声音格式变了，无法合成一个文件。可以剪一个只包含其中一段的片段，再下载',
   conversion_failed: '生成文件时出错，请再试一次',
 }
 

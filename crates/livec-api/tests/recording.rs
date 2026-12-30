@@ -1081,6 +1081,60 @@ async fn a_failed_mp4_file_leaves_nothing(pool: PgPool) {
     assert!(matches!(exporter.file_state(replay).await.unwrap(), FileState::Ready(_)), "asked again");
 }
 
+/// A segment with pictures and, given the start of an ADTS header, sound.
+fn segment(sound: Option<[u8; 4]>) -> Vec<u8> {
+    let start = [0x47, 0x50, 0, 0x10, 0, 2, 0xb0, 0x17, 0, 1, 0xc1, 0, 0, 0xe1, 0, 0xf0, 0, 0x1b, 0xe1, 0, 0xf0, 0];
+    let mut segment = start.to_vec();
+    if let Some(header) = sound {
+        segment.extend([0x0f, 0xe1, 1, 0xf0, 0]);
+        segment.resize(188, 0xff);
+        segment.extend([0x47, 0x41, 1, 0x10, 0, 0, 1, 0xc0, 0, 0, 0x80, 0x80, 5, 0x21, 0, 7, 0xd8, 0x61]);
+        segment.extend(header);
+    } else {
+        segment[7] = 0x12;
+    }
+    segment.resize(segment.len().next_multiple_of(188), 0xff);
+    segment
+}
+
+#[sqlx::test]
+async fn an_mp4_file_has_only_one_kind_of_sound(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    let replay = s.add_replay(&[&["a"], &["b"], &["c"]]).await;
+    let (stereo_48, stereo_44, mono_48) =
+        (Some([0xff, 0xf1, 0x4c, 0x80]), Some([0xff, 0xf1, 0x50, 0x80]), Some([0xff, 0xf1, 0x4c, 0x40]));
+    let write = |sounds: [Option<[u8; 4]>; 3]| {
+        for (index, sound) in sounds.into_iter().enumerate() {
+            fs::write(s.ready(&format!("{index}-00000.ts")), segment(sound)).unwrap();
+        }
+    };
+    let exporter = s.exporter();
+    for sounds in [[stereo_48, stereo_44, stereo_48], [None, stereo_48, mono_48], [stereo_48, None, stereo_44]] {
+        write(sounds);
+        exporter.request_file(replay).await.unwrap();
+        s.export(&exporter).await;
+        assert_eq!(exporter.file_state(replay).await.unwrap(), FileState::Failed("mixed_sound"), "{sounds:x?}");
+        assert!(s.list("downloads").is_empty());
+    }
+    let inside = Media::Clip(s.add_clip(0, 6000).await);
+    let across = Media::Clip(s.add_clip(4000, 14_000).await);
+    s.export(&exporter).await;
+    for media in [inside, across] {
+        exporter.request_file(media).await.unwrap();
+    }
+    s.export(&exporter).await;
+    assert!(matches!(exporter.file_state(inside).await.unwrap(), FileState::Ready(_)));
+    assert_eq!(exporter.file_state(across).await.unwrap(), FileState::Failed("mixed_sound"));
+
+    for sounds in [[None, stereo_44, stereo_44], [None; 3]] {
+        write(sounds);
+        exporter.request_file(replay).await.unwrap();
+        s.export(&exporter).await;
+        assert!(matches!(exporter.file_state(replay).await.unwrap(), FileState::Ready(_)), "{sounds:x?}");
+        fs::remove_file(s.dir.path().join(format!("downloads/{}.mp4", s.broadcast))).unwrap();
+    }
+}
+
 #[sqlx::test]
 async fn stopping_cuts_off_an_mp4_file(pool: PgPool) {
     let s = Setup::new(pool).await;
