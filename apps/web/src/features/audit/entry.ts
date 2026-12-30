@@ -7,7 +7,7 @@ import type { ChannelKind } from '@/features/notifications/api'
 import { KIND_LABELS } from '@/features/notifications/api'
 import type { Access, Mode } from '@/features/rooms/api'
 import { ACCESS_LABELS, MODE_LABELS } from '@/features/rooms/api'
-import { formatDuration } from '@/shared/lib/format'
+import { formatDate, formatDuration } from '@/shared/lib/format'
 
 export interface Entry {
   id: number
@@ -33,7 +33,10 @@ export interface Entry {
     guest?: string
     status?: string
     user?: string | null
+    /** A message, or the text of an announcement. */
     text?: string
+    /** Announced time. */
+    at_ms?: number
     role?: Role
     is_password_reset?: boolean
     reason?: string
@@ -83,6 +86,10 @@ const ACTIONS: Record<string, string> = {
   'room.reset_key': '重置推流码',
   'room.invite': '邀请用户',
   'room.uninvite': '取消邀请',
+  'room.cover': '设置封面',
+  'room.uncover': '移除封面',
+  'room.announce': '预告直播',
+  'room.unannounce': '取消预告',
   'room.refuse_password': '房间密码被拒',
   'broadcast.start': '开始直播',
   'broadcast.connect': '推流接入',
@@ -160,7 +167,7 @@ export const actorText = ({ actor, action }: Entry) =>
     ? '未登录'
     : '系统')
 
-export function detailText({ detail }: Entry): string {
+export function detailText({ action, detail }: Entry): string {
   if (!detail) return '—'
   const changes = Object.entries(detail.changes ?? {}).map(
     ([field, [old, now]]) => {
@@ -176,7 +183,9 @@ export function detailText({ detail }: Entry): string {
   const parts = [
     detail.reason && `原因：${REASONS[detail.reason] ?? detail.reason}`,
     detail.user && `用户：${detail.user}`,
-    detail.text && `消息：${detail.text}`,
+    detail.at_ms && `开播时间：${formatDate(detail.at_ms)}`,
+    detail.text &&
+      `${action === 'room.announce' ? '内容' : '消息'}：${detail.text}`,
     detail.role && `身份：${ROLE_LABELS[detail.role]}`,
     detail.is_password_reset && '重置了密码',
     detail.guest && `嘉宾：${detail.guest}`,

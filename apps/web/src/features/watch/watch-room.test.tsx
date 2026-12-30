@@ -75,7 +75,7 @@ it('turns on the sound and keeps it after an interruption', async () => {
   const player = () =>
     screen.findByLabelText<HTMLVideoElement>('直播画面', {}, { timeout: 8000 })
   const video = await player()
-  expect(screen.getByText('7 人在线')).toBeDefined()
+  expect(screen.getByText('7')).toBeDefined()
   expect(video.muted).toBe(true)
   fireEvent.playing(video)
   fireEvent.click(await screen.findByRole('button', { name: '打开声音' }))

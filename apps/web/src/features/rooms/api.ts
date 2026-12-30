@@ -22,6 +22,13 @@ export const ACCESS_LABELS: Record<Access, string> = {
 
 export type Status = 'ready' | 'live' | 'interrupted' | 'ended'
 
+/** The next broadcast, as the streamer announced it. */
+export interface Announcement {
+  at_ms: number
+  /** May be empty. */
+  text: string
+}
+
 export interface Room {
   id: string
   name: string
@@ -38,6 +45,11 @@ export interface Room {
   end_reason: 'stopped' | 'forced' | 'publisher_lost' | 'never_started' | null
   /** When the latest broadcast first went live. */
   live_ms: number | null
+  announcement: Announcement | null
+  /** Address of the cover, or of a picture of the live broadcast. */
+  cover: string | null
+  /** Whether the room has a cover of its own; only for those who manage it. */
+  has_cover: boolean
   can_manage: boolean
   /** Username; only for those who manage the room. */
   owner: string | null
@@ -131,6 +143,16 @@ export const useUpdateRoomMutation = () =>
       RoomValues & Pick<Room, 'chat_pause_seconds'>
     >) => http('PATCH', `/rooms/${id}`, change),
   )
+export const useSetCoverMutation = (id: string) =>
+  useRoomMutation((picture: Blob) => http('PUT', `/rooms/${id}/cover`, picture))
+export const useRemoveCoverMutation = (id: string) =>
+  useRoomMutation(() => http('DELETE', `/rooms/${id}/cover`))
+export const useAnnounceMutation = (id: string) =>
+  useRoomMutation((announcement: Announcement) =>
+    http('PUT', `/rooms/${id}/announcement`, announcement),
+  )
+export const useUnannounceMutation = (id: string) =>
+  useRoomMutation(() => http('DELETE', `/rooms/${id}/announcement`))
 export const useDeleteRoomMutation = () =>
   useRoomMutation((id: string) => http('DELETE', `/rooms/${id}`))
 export const useStartBroadcastMutation = () =>

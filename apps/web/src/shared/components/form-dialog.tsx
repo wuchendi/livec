@@ -45,7 +45,8 @@ export function FormDialog({
   return (
     <Dialog open={isOpen} onOpenChange={onOpenChange}>
       {trigger && <DialogTrigger render={trigger} />}
-      <DialogContent>
+      {/* Scrolls when it is higher than the window */}
+      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
         <form
           className="contents"
           onSubmit={(event) => {

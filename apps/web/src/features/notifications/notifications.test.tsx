@@ -1,7 +1,7 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, test, vi } from 'vitest'
-import { open, ROOM, read, serve } from '@/test/app'
+import { ME, open, ROOM, read, serve } from '@/test/app'
 import type { Channel, Delivery } from './api'
 import type { Notice } from './events'
 
@@ -113,6 +113,7 @@ test('admins add a webhook', async () => {
         target: HOOK.target,
         secret: 'key',
         events: [
+          'broadcast.remind',
           'broadcast.live',
           'replay.ready',
           'replay.fail',
@@ -250,4 +251,29 @@ test('browsers show events once the user allows it', async () => {
   await waitFor(() =>
     expect(router.state.location.pathname).toBe('/moderation'),
   )
+})
+
+test('a reminder leads streamers to the studio of the room', async () => {
+  ME.role = 'streamer'
+  const shown = allowNotifications('granted')
+  const router = visit('/')
+  await waitFor(() => expect(sendNotice).toBeTruthy())
+  await sendNotice!({
+    event: 'broadcast.remind',
+    at_ms: 1,
+    title: '直播即将开始',
+    text: 'room，还有 10 分钟',
+    room: { id: 'r1', name: 'room' },
+  })
+  await waitFor(() => expect(shown).toHaveLength(1))
+  act(() => shown[0]!.onclick!())
+  await waitFor(() => expect(router.state.location.pathname).toBe('/studio/r1'))
+})
+
+test('viewers follow no events', async () => {
+  ME.role = 'viewer'
+  allowNotifications('granted')
+  visit('/')
+  await screen.findByRole('list', { name: '房间' })
+  expect(sendNotice).toBeUndefined()
 })

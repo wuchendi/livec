@@ -21,6 +21,11 @@ const MESSAGES: Record<string, string> = {
   mode_unavailable: '这个网站没有启用连麦直播，请改用单人直播',
   other_broadcast_active: '主播的另一个房间还在直播，请先结束那一场',
   invalid_description: '简介最多 500 个字',
+  invalid_time: '开播时间要在现在之后、一年之内',
+  invalid_announcement: '预告的内容最多 100 个字',
+  invalid_picture: '这个文件不能用作封面，请换一张图片',
+  cover_not_found: '这个房间没有封面',
+  broadcast_not_found: '这场直播的数据不存在或已删除',
   invalid_name: '名称需要 1 到 100 个字',
   stage_full: '台上最多 4 人，请先让一位嘉宾下台',
   request_gone: '对方已经取消申请或下台',
@@ -77,6 +82,8 @@ export const explainCode = (code: string) =>
 
 /** Turns any failure into a text for the user. */
 export function explain(error: unknown): string {
+  if (error instanceof HttpError && error.status === 413)
+    return '文件太大了，请换一个小一点的'
   if (error instanceof HttpError) return explainCode(error.code)
   if (error instanceof DOMException && DEVICE_ERRORS[error.name])
     return DEVICE_ERRORS[error.name]!

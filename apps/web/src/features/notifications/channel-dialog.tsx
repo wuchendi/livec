@@ -2,14 +2,13 @@ import type { ReactElement } from 'react'
 import { useState } from 'react'
 import { Field, SelectField } from '@/shared/components/field'
 import { FormDialog } from '@/shared/components/form-dialog'
-import { Button } from '@/shared/components/ui/button'
 import { Checkbox } from '@/shared/components/ui/checkbox'
 import { Label } from '@/shared/components/ui/label'
 import type { Channel, ChannelKind } from './api'
 import { KIND_LABELS, useSaveChannelMutation } from './api'
 import type { EventName } from './events'
 import { EVENT_LABELS, EVENTS } from './events'
-import { requestPermission, usePermission } from './permission'
+import { PermissionRequest } from './permission-request'
 
 interface Props {
   trigger: ReactElement
@@ -126,7 +125,9 @@ export function ChannelDialog({ trigger, channel }: Props) {
           />
         </>
       )}
-      {kind === 'browser' && <Permission />}
+      {kind === 'browser' && (
+        <PermissionRequest hint="管理员开着页面时才会显示通知，每个浏览器都要允许一次。" />
+      )}
       <fieldset className="space-y-2">
         <legend className="text-sm leading-none font-medium">事件</legend>
         <div className="grid grid-cols-2 gap-x-4 gap-y-3 pt-1">
@@ -143,33 +144,5 @@ export function ChannelDialog({ trigger, channel }: Props) {
         </div>
       </fieldset>
     </FormDialog>
-  )
-}
-
-const PERMISSION_LABELS = {
-  default: '此浏览器还没有允许通知。',
-  granted: '此浏览器已允许通知。',
-  denied: '此浏览器屏蔽了通知，请在浏览器的站点设置中允许。',
-  unsupported: '此浏览器不支持通知。',
-}
-
-function Permission() {
-  const permission = usePermission()
-  return (
-    <div className="space-y-2">
-      <p className="text-sm text-muted-foreground">
-        {PERMISSION_LABELS[permission]}
-        管理员开着页面时才会显示通知，每个浏览器都要允许一次。
-      </p>
-      {permission === 'default' && (
-        <Button
-          type="button"
-          variant="outline"
-          onClick={() => void requestPermission()}
-        >
-          允许通知
-        </Button>
-      )}
-    </div>
   )
 }

@@ -4,7 +4,7 @@ import { follow } from '@/shared/lib/follow'
 import type { Notice } from './events'
 import { usePermission } from './permission'
 
-/** Shows events as notifications of the browser, once the user has allowed them. */
+/** Shows events as notifications of the browser, once the user has allowed them. Streamers get the reminders of their rooms. */
 export function BrowserNotices() {
   const isGranted = usePermission() === 'granted'
   const navigate = useNavigate()
@@ -20,6 +20,11 @@ export function BrowserNotices() {
           window.focus()
           notification.close()
           if (event === 'report.create') void navigate({ to: '/moderation' })
+          else if (room && event === 'broadcast.remind')
+            void navigate({
+              to: '/studio/$roomId',
+              params: { roomId: room.id },
+            })
           else if (room)
             void navigate({ to: '/rooms/$roomId', params: { roomId: room.id } })
         }
