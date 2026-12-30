@@ -18,13 +18,16 @@ let video: {
   currentTime: number
   paused: boolean
   muted: boolean
+  videoWidth: number
+  buffered: { length: number; start: () => number; end: () => number }
+  getVideoPlaybackQuality: () => { totalVideoFrames: number }
   play: () => Promise<void>
 }
 /** What the network does to new connections of a format. */
 let network: Partial<Record<Kind, 'refused' | 'silent'>>
 let hasWhep: boolean
 let isOffline: boolean
-/** Pictures over WHEP; `currentTime` tells nothing about them. */
+/** Pictures, about which `currentTime` tells nothing. */
 let frames: number
 /** Whether the service gives addresses of lower qualities. */
 let isRefused: boolean
@@ -40,6 +43,13 @@ const current = () => opened.at(-1)!
 const shown = () => opened.filter((c) => c.isOpen && c.isShown)
 const count = (kind: Kind) => opened.filter((c) => c.kind === kind).length
 const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms)
+/** The time goes on, for example with the sound, but the picture stands still. */
+async function freezeFor(ms: number) {
+  for (let i = 0; i < ms; i += 250) {
+    video.currentTime += 0.25
+    await pass(250)
+  }
+}
 async function playFor(ms: number) {
   for (let i = 0; i < ms; i += 500) {
     video.currentTime += 0.5
@@ -121,6 +131,9 @@ beforeEach(() => {
     currentTime: 0,
     paused: false,
     muted: true,
+    videoWidth: 640,
+    buffered: { length: 0, start: () => 0, end: () => 0 },
+    getVideoPlaybackQuality: () => ({ totalVideoFrames: frames }),
     play: () => Promise.reject(new Error('autoplay blocked')),
   }
   onPlaying = vi.fn()
@@ -252,11 +265,102 @@ it('changes after 5 s when no media arrives over WHEP', async () => {
 it('notices a frozen picture over WHEP although the time goes on', async () => {
   await start(['whep', 'flv', 'hls'])
   await playFor(MINUTE)
-  for (let i = 0; i < 14; i++) {
-    video.currentTime += 0.5
-    await pass(500)
-  }
+  await freezeFor(7000)
   expect(opened.map((c) => c.url)).toEqual(['whep1', 'whep2'])
+})
+
+it.each<Kind>(['flv', 'hls'])(
+  'connects again within 7 s when the picture freezes over %s although the time goes on',
+  async (kind) => {
+    await start([kind])
+    await playFor(10_000)
+    const position = player.position()
+    await freezeFor(4000)
+    expect(opened).toHaveLength(1)
+    expect(player.position() - position).toBeLessThanOrEqual(0.5)
+    await freezeFor(3000)
+    expect(opened).toHaveLength(2)
+    expect(shown()).toHaveLength(1)
+  },
+)
+
+it('connects again as soon when the picture freezes repeatedly', async () => {
+  await start(['hls'])
+  for (let round = 1; round <= 4; round++) {
+    await playFor(5000)
+    expect(opened).toHaveLength(round)
+    await freezeFor(6000)
+    expect(opened).toHaveLength(round + 1)
+  }
+})
+
+it('seeks where the video hangs, before it connects again', async () => {
+  await start(['flv'])
+  await playFor(10_000)
+  const seek = vi.fn()
+  let time = video.currentTime
+  Object.defineProperty(video, 'currentTime', {
+    get: () => time,
+    set: (next) => {
+      if (next - time < 0.1) seek()
+      time = next
+    },
+  })
+  // The pictures end here, so a seek would only stop the sound
+  video.buffered = { length: 1, start: () => 0, end: () => 10 }
+  await freezeFor(1750)
+  expect(seek).not.toHaveBeenCalled()
+  video.buffered = { length: 1, start: () => 0, end: () => 100 }
+  await freezeFor(500)
+  expect(seek).toHaveBeenCalledTimes(1)
+  await freezeFor(1000)
+  expect(seek).toHaveBeenCalledTimes(2)
+  await playFor(10_000)
+  expect(seek).toHaveBeenCalledTimes(2)
+  expect(opened).toHaveLength(1)
+})
+
+it('waits longer when the time stands still too, because data is missing', async () => {
+  await start(['flv'])
+  await playFor(MINUTE)
+  await pass(9500)
+  expect(shown()).toHaveLength(1)
+  await pass(2500)
+  expect(opened).toHaveLength(2)
+})
+
+it.each([
+  [
+    'the tab is hidden',
+    () => vi.spyOn(document, 'hidden', 'get').mockReturnValue(true),
+  ],
+  ['there is no video', () => (video.videoWidth = 0)],
+  [
+    'the browser counts no pictures',
+    () => (video.getVideoPlaybackQuality = () => ({ totalVideoFrames: 0 })),
+  ],
+])(
+  'leaves a connection alone without new pictures when %s',
+  async (_, change) => {
+    await start(['flv', 'hls'])
+    await playFor(5000)
+    change()
+    await freezeFor(MINUTE)
+    vi.restoreAllMocks()
+    // Browsers go on with the next picture that stands alone
+    await freezeFor(2500)
+    await playFor(5000)
+    expect(opened).toHaveLength(1)
+  },
+)
+
+it('leaves a shared screen with one picture per second alone', async () => {
+  await start(['flv', 'hls'])
+  for (let second = 0; second < 60; second++) {
+    frames++
+    await freezeFor(1000)
+  }
+  expect(opened).toHaveLength(1)
 })
 
 it('skips WHEP in co-host rooms and never tries it', async () => {
