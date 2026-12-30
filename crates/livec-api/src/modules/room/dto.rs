@@ -5,10 +5,13 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{Access, Mode, Room};
-use crate::modules::{
-    account::User,
-    broadcast::{EndReason, Status},
+use super::{Access, Announcement, Mode, Room};
+use crate::{
+    kit::credential::unix_ms,
+    modules::{
+        account::User,
+        broadcast::{EndReason, Status},
+    },
 };
 
 #[derive(Serialize)]
@@ -25,6 +28,7 @@ pub struct RoomSummary {
     status: Option<Status>,
     end_reason: Option<EndReason>,
     live_ms: Option<i64>,
+    announcement: Option<Announcement>,
     can_manage: bool,
     /// Username, for those who manage the room.
     owner: Option<String>,
@@ -34,6 +38,7 @@ impl RoomSummary {
     pub fn new(room: Room, user: Option<&User>, online: &HashMap<Uuid, usize>) -> Self {
         let can_manage = user.is_some_and(|user| user.can_manage(room.owner_id));
         Self {
+            announcement: room.announcement(unix_ms()),
             id: room.id,
             name: room.name,
             mode: room.mode,
@@ -88,6 +93,12 @@ pub struct RoomChange {
     pub access: Option<Access>,
     /// A new password, for a room that has one or gets `access` with it.
     pub password: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct NewAnnouncement {
+    pub at_ms: i64,
+    pub text: Option<String>,
 }
 
 #[derive(Deserialize)]

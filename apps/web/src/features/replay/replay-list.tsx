@@ -2,8 +2,9 @@ import { Link } from '@tanstack/react-router'
 import { PlayIcon } from 'lucide-react'
 import { formatDate, formatDuration } from '@/shared/lib/format'
 import { useRecordingsQuery } from './api'
+import { ClipLink } from './clip-link'
 
-/** Replays of a room, latest first; nothing when there are none. */
+/** Replays of a room with their clips, latest first; nothing when there are none. */
 export function ReplayList({ roomId }: { roomId: string }) {
   const { data: recordings = [] } = useRecordingsQuery(roomId)
   if (recordings.length === 0) return null
@@ -30,6 +31,15 @@ export function ReplayList({ roomId }: { roomId: string }) {
                   {formatDuration(recording.duration_ms)}
                 </span>
               </Link>
+            )}
+            {recording.clips.length > 0 && (
+              <ul aria-label="片段" className="pl-6">
+                {recording.clips.map((clip) => (
+                  <li key={clip.id} className="flex">
+                    <ClipLink roomId={roomId} clip={clip} />
+                  </li>
+                ))}
+              </ul>
             )}
           </li>
         ))}

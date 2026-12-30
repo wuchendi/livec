@@ -2,7 +2,6 @@
 
 use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
-    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -25,7 +24,7 @@ pub struct Sender {
     /// Such as `https://api.telegram.org`.
     pub telegram: String,
     /// Reaches the open pages of admins.
-    pub browsers: broadcast::Sender<Arc<str>>,
+    pub browsers: broadcast::Sender<Notice>,
 }
 
 impl Sender {
@@ -38,10 +37,7 @@ impl Sender {
         let result = match channel.kind {
             Kind::Webhook => send_webhook(channel, notice).await,
             Kind::Telegram => self.send_telegram(channel, notice).await,
-            Kind::Browser => {
-                let text = serde_json::to_string(notice).unwrap_or_default();
-                self.browsers.send(text.into()).map(|_| None).map_err(|_| ("no_browser", None))
-            }
+            Kind::Browser => self.browsers.send(notice.clone()).map(|_| None).map_err(|_| ("no_browser", None)),
         };
         let (status, error) = match result {
             Ok(status) => (status, None),

@@ -38,6 +38,11 @@ pub struct Room {
     pub invited: Vec<Uuid>,
     pub description: String,
     pub chat_pause_seconds: i32,
+    /// When the next broadcast is announced for. Others see it through `Room::announcement`.
+    pub announced_ms: Option<i64>,
+    pub announcement: String,
+    /// The reminder was sent or is not needed.
+    pub is_reminded: bool,
     pub owner_id: Option<Uuid>,
     /// Username of the owner.
     pub owner: Option<String>,
@@ -92,6 +97,7 @@ pub enum Changed {
 pub(crate) async fn load_rooms(db: impl PgExecutor<'_>, only: Option<&[Uuid]>) -> Result<Vec<Room>> {
     sqlx::query_as(
         "SELECT r.id, r.name, r.mode, r.access, r.password_hash, r.description, r.chat_pause_seconds, r.owner_id,
+             (extract(epoch FROM r.announced_for) * 1000)::bigint AS announced_ms, r.announcement, r.is_reminded,
              ARRAY (SELECT i.user_id FROM room_invitations i JOIN users g ON g.id = i.user_id
                  WHERE i.room_id = r.id AND g.banned_at IS NULL ORDER BY i.user_id) AS invited,
              u.username AS owner, b.id AS broadcast_id, b.status, b.end_reason,

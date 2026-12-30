@@ -53,6 +53,17 @@ const MESSAGES: Record<string, string> = {
   invalid_chat: 'Chat ID 不对，它是一个数字，群组的 ID 以负号开头',
   too_many_channels: '最多添加 20 个通知通道',
   channel_not_found: '这个通知通道已经删除了',
+  recording_not_found: '回放不存在或已过期',
+  clip_not_found: '片段不存在或已删除',
+  invalid_range: '开始和结束要在回放的时间之内，结束要在开始之后',
+  clip_too_short: '片段至少要有 2 秒',
+  too_many_clips: '一段回放最多 50 个片段，请先删除一些',
+  clips_waiting: '这个房间已经有 5 个片段正在生成，请稍后再试',
+  files_waiting: '正在准备的文件太多了，请稍后再试',
+  disk_full: '服务器的磁盘空间不够，请联系管理员',
+  mixed_sound:
+    '直播中途声音格式变了，无法合成一个文件。可以剪一个只包含其中一段的片段，再下载',
+  conversion_failed: '生成文件时出错，请再试一次',
 }
 
 const DEVICE_ERRORS: Record<string, string> = {
@@ -61,10 +72,12 @@ const DEVICE_ERRORS: Record<string, string> = {
   NotReadableError: '摄像头或麦克风正被其他程序占用',
 }
 
+export const explainCode = (code: string) =>
+  MESSAGES[code] ?? '服务暂时不可用，请稍后再试'
+
 /** Turns any failure into a text for the user. */
 export function explain(error: unknown): string {
-  if (error instanceof HttpError)
-    return MESSAGES[error.code] ?? '服务暂时不可用，请稍后再试'
+  if (error instanceof HttpError) return explainCode(error.code)
   if (error instanceof DOMException && DEVICE_ERRORS[error.name])
     return DEVICE_ERRORS[error.name]!
   return '连接失败，请检查网络后再试'

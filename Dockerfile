@@ -4,9 +4,10 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
 COPY migrations migrations
+# Cargo compares times, and the cache may have a newer build of other sources
 RUN --mount=type=cache,id=livec-cargo,sharing=locked,target=/usr/local/cargo/registry \
     --mount=type=cache,id=livec-target,sharing=locked,target=/src/target \
-    cargo build --release --locked && cp target/release/livec-api /
+    find crates migrations -type f -exec touch {} + && cargo build --release --locked && cp target/release/livec-api /
 
 FROM mwader/static-ffmpeg:9.1 AS ffmpeg
 
