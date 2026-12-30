@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-30 11:52 [progress]
+
+Rooms are open, have a password, or are private with invited users. One rule covers picture, chat, replays and stage, and a change applies at once, also to people who are watching. Room and replay pages ask for the password or say that an invitation is needed; lists mark such rooms and hide private ones from everybody who is not invited. Wrong room passwords are limited by client address. Admins keep a list of blocked words, and messages, room names and descriptions with one are refused. Signed-in users can report a room, a message or a person; admins get an event and settle reports on the page 内容审核. The chat connects again when access is lost and regained. Breaking: the addresses of replays changed, and databases need a reset. AirPlay and casting work only for open rooms, and a restart of the service disconnects the players in other rooms once. This completes 20261230-0917-room-access and 20261230-0917-moderation.
+
 ## 2026-12-30 10:26 [progress]
 
 Security fix: a path with encoded slashes reached the management API of SRS through the front without a sign-in, where somebody could list and disconnect streams and viewers. The front now passes only fixed paths to SRS for FLV and WHIP. Every installation has to be updated. Verified by hand on the development site; a check follows with the low-delay playback.

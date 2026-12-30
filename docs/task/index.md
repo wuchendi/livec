@@ -65,8 +65,8 @@ Each task is a single line linking to its detail file. All detailed information 
 - [-] [**20261230-0917-low-delay-playback Play with low delay**](20261230-0917-low-delay-playback.md) `P1`
 - [-] [**20261230-0917-playback-qualities Offer several qualities**](20261230-0917-playback-qualities.md) `P1`
 - [-] [**20261230-0917-camera-effects Add effects to camera and microphone**](20261230-0917-camera-effects.md) `P1`
-- [-] [**20261230-0917-room-access Protect rooms with a password or invitations**](20261230-0917-room-access.md) `P1`
-- [-] [**20261230-0917-moderation Block words and take reports**](20261230-0917-moderation.md) `P1`
+- [x] [**20261230-0917-room-access Protect rooms with a password or invitations**](20261230-0917-room-access.md) `P1`
+- [x] [**20261230-0917-moderation Block words and take reports**](20261230-0917-moderation.md) `P1`
 - [ ] [**20261230-0917-announcements-and-figures Announce broadcasts, show covers and figures**](20261230-0917-announcements-and-figures.md) `P2`
 - [ ] [**20261230-0917-clips-and-downloads Cut clips and download replays**](20261230-0917-clips-and-downloads.md) `P2`
 - [ ] [**20261230-0917-meeting-service Add meetings to the service**](20261230-0917-meeting-service.md) `P2`
