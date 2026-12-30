@@ -15,6 +15,9 @@ curl_in -o /dev/null -H 'Origin: http://front:8080' -H 'Content-Type: applicatio
 entry=$(api GET '/api/audit?kind=session&search=admin' | jq -r '.items[] | select(.action == "session.refuse") | .ip')
 [ "$entry" = 203.0.113.7 ] && pass "the log has the real address of a client" || fail "address: $entry"
 new_room
+[ "$(api GET /api/me | jq .cohost)" = false ] || fail "co-hosting is offered"
+refused() { [ "$(api "$1" "$2" '{"name":"check","mode":"cohost"}' | jq -r .error)" = mode_unavailable ]; }
+refused POST /api/rooms && refused PATCH "/api/rooms/$ROOM" && pass "co-hosting is refused without its services" || fail "co-hosting without its services"
 [ "$(curl_in -o /dev/null -w '%{http_code}' -X POST -H "Cookie: $COOKIE" "http://api:8080/api/rooms/$ROOM/broadcast")" = 403 ] \
   && pass "a change without an origin is refused" || fail "request without an origin"
 obs "$KEY"; rejected && pass "publishing without a broadcast is rejected" || fail "publishing without a broadcast"

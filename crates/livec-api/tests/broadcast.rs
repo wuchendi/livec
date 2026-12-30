@@ -430,7 +430,16 @@ async fn app(pool: PgPool) -> Arc<App> {
 }
 
 async fn app_with(pool: PgPool, directory: &std::path::Path, telegram_url: &str) -> Arc<App> {
-    let config = Config {
+    app_from(pool, config(directory, telegram_url)).await
+}
+
+async fn app_from(pool: PgPool, config: Config) -> Arc<App> {
+    let stage = LiveKit::new("http://127.0.0.1:9".into(), "k".into(), "s".into());
+    Arc::new(App::new(Store::open(pool).await.unwrap(), stage, config))
+}
+
+fn config(directory: &std::path::Path, telegram_url: &str) -> Config {
+    Config {
         playback_secret: "playback".into(),
         hook_secret: "hook".into(),
         stage_url: "wss://stage".into(),
@@ -442,9 +451,8 @@ async fn app_with(pool: PgPool, directory: &std::path::Path, telegram_url: &str)
             writing: tokio::sync::Mutex::default(),
         },
         telegram_url: telegram_url.into(),
-    };
-    let stage = LiveKit::new("http://127.0.0.1:9".into(), "k".into(), "s".into());
-    Arc::new(App::new(Store::open(pool).await.unwrap(), stage, config))
+        has_cohost: true,
+    }
 }
 
 /// A request from the web app, signed in unless `token` is empty.
@@ -679,6 +687,48 @@ async fn rooms_change_through_the_api(pool: PgPool) {
     app.store.end_broadcast(room, &by(admin)).await.unwrap();
     assert_eq!(call("DELETE", "admin", json!({})).await, StatusCode::NO_CONTENT);
     assert_eq!(call("DELETE", "admin", json!({})).await, StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test]
+async fn cohosting_needs_the_offer(pool: PgPool) {
+    let without = Config { has_cohost: false, ..config("/nonexistent".as_ref(), "http://127.0.0.1:9") };
+    let app = app_from(pool.clone(), without).await;
+    let ann = add_user(&app, "ann", Role::Streamer).await;
+    let standard = app.store.create_room(ann, "a", Mode::Standard, "", None).await.unwrap();
+    let cohost = app.store.create_room(ann, "b", Mode::Cohost, "", None).await.unwrap();
+    let [standard_path, cohost_path] = [standard, cohost].map(|id| format!("/api/rooms/{id}"));
+    let start = format!("{cohost_path}/broadcast");
+    let new = json!({ "name": "c", "mode": "cohost" });
+
+    assert_eq!(send(&app, "GET", "/api/me", "ann", json!({})).await.1["cohost"], false);
+    let refused = (StatusCode::CONFLICT, json!({ "error": "mode_unavailable" }));
+    assert_eq!(send(&app, "POST", "/api/rooms", "ann", new.clone()).await, refused);
+    assert_eq!(send(&app, "PATCH", &standard_path, "ann", json!({ "name": "x", "mode": "cohost" })).await, refused);
+    assert_eq!(send(&app, "POST", &start, "ann", json!({})).await, refused);
+    assert_eq!(app.store.room(standard).unwrap().name, "a");
+    assert_eq!(app.store.rooms(9, |_| true).len(), 2);
+    assert_eq!(app.store.room(cohost).unwrap().status, None);
+
+    for change in [json!({ "name": "d" }), json!({ "name": "e", "mode": "cohost" }), json!({ "mode": "standard" })] {
+        assert_eq!(send(&app, "PATCH", &cohost_path, "ann", change.clone()).await.0, StatusCode::NO_CONTENT, "{change}");
+    }
+    let room = app.store.room(cohost).unwrap();
+    assert_eq!((room.name.as_str(), room.mode), ("e", Mode::Standard));
+    assert_eq!(send(&app, "POST", &start, "ann", json!({})).await.0, StatusCode::CREATED);
+    app.store.end_broadcast(cohost, &by(ann)).await.unwrap();
+
+    // The web app keeps the answer to a sign-in as the current user
+    let login = json!({ "username": "ann", "password": "password" });
+    assert_eq!(send(&app, "POST", "/api/session", "", login.clone()).await.1["cohost"], false);
+
+    let app = self::app(pool).await;
+    assert_eq!(send(&app, "GET", "/api/me", "ann", json!({})).await.1["cohost"], true);
+    let user = send(&app, "POST", "/api/session", "", login).await.1;
+    assert_eq!((&user["username"], &user["cohost"]), (&json!("ann"), &json!(true)));
+    assert_eq!(send(&app, "POST", "/api/rooms", "ann", new).await.0, StatusCode::CREATED);
+    let change = json!({ "mode": "cohost" });
+    assert_eq!(send(&app, "PATCH", &cohost_path, "ann", change).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(send(&app, "POST", &start, "ann", json!({})).await.0, StatusCode::CREATED);
 }
 
 #[sqlx::test]

@@ -60,6 +60,7 @@ async fn create(
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let (name, mode) = (valid_name(&room.name)?, room.mode);
     let description = valid_description(&room.description)?;
+    app.check_mode(mode)?;
     let id = app.store.create_room(user.id, name, mode, description, Some(&user)).await?;
     Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
 }
@@ -79,6 +80,10 @@ async fn update(
     if edit.chat_pause_seconds.is_some_and(|seconds| !(0..=MAX_PAUSE.as_secs()).contains(&seconds.try_into().unwrap_or(u64::MAX)))
     {
         return Err(ApiError::invalid("invalid_pause"));
+    }
+    let old = app.store.room(id).ok_or(ApiError::NO_ROOM)?.mode;
+    if let Some(mode) = edit.mode.filter(|mode| *mode != old) {
+        app.check_mode(mode)?;
     }
     changed(&app.store.update_room(id, edit, Some(&user)).await?)
 }

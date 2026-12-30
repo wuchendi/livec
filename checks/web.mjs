@@ -1,4 +1,4 @@
-import { button, check, confirm, createRoom, link, open, picture, plays, row, say, shows, signIn, SITE } from './browser.mjs';
+import { button, call, check, confirm, createRoom, link, open, picture, plays, row, say, shows, signIn, SITE } from './browser.mjs';
 
 const ORIGINAL = `check ${Date.now()}`, NAME = `${ORIGINAL} renamed`;
 const streamer = await open('streamer'), viewer = await open('viewer'), guest = await open('guest', true);
@@ -87,9 +87,12 @@ await link(streamer, '主播台').click();
 await row(streamer, ORIGINAL).getByRole('button', { name: /编辑/ }).click();
 await streamer.getByLabel('房间名称').fill(NAME);
 await streamer.getByRole('combobox').click();
-await streamer.getByRole('option', { name: '连麦直播' }).click();
+const { cohost } = await call(streamer, 'GET', '/me'), mode = cohost ? '连麦直播' : '单人直播';
+await streamer.getByRole('option', { name: mode }).waitFor();
+if (!cohost) await check('co-hosting cannot be chosen', streamer.getByRole('option', { name: '连麦直播' }).count().then(n => { if (n) throw new Error('it is offered'); }));
+await streamer.getByRole('option', { name: mode }).click();
 await button(streamer, '保存').click();
-await check('room renamed and switched to co-hosting', row(streamer, NAME).getByText('连麦直播').waitFor());
+await check(cohost ? 'room renamed and switched to co-hosting' : 'room renamed', row(streamer, NAME).getByText(mode).waitFor());
 await row(streamer, NAME).getByRole('button', { name: /删除/ }).click();
 await confirm(streamer, '删除');
 await check('room deleted', streamer.getByText(NAME).first().waitFor({ state: 'detached' }));

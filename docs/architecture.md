@@ -23,7 +23,7 @@ cohost:    Browser of streamer +               | RTMP
 | Rust service (axum) | Accounts, rooms, credentials, state, stage control, chat, recordings |
 | PostgreSQL | Source of truth for all business state |
 | SRS | Ingest for `standard` mode, protocol conversion, recording, delivery |
-| LiveKit | Real-time audio and video between people on stage |
+| LiveKit | Real-time audio and video between people on stage; optional like Egress and Redis, with the profile `cohost` |
 | LiveKit Egress | Composites a stage and pushes it to SRS |
 | FFmpeg | Cuts recorded files into HLS replays without re-encoding; started by the service |
 | Caddy (`front`) | The only public entry besides WebRTC: serves the web app and replays, forwards to the service, SRS and LiveKit, sets the security headers, and hides the management APIs |
@@ -64,6 +64,7 @@ A module has only the files that it needs: `mod.rs` with its routes and handlers
 - **Memory copy**: the service keeps all rooms with their latest broadcast in memory, and reads them again after each change of them and each round. Changes that wait at the same time share the next read, but never one that already runs, because it may miss them. The replays of a room are read when somebody first asks for them, and forgotten after each change that can affect them, also when its commit fails, because it may be stored anyway. Sessions are cached for 5 minutes and dropped at once when the user changes. Polling therefore needs no query. This allows **one instance** of the service only.
 - **Changes**: requests that change something finish without their client. Each runs in a task of its own once its body has arrived, so a client that hangs up, or the time limit of 10 s, gives up only the answer. Its log line then has the real status.
 - **Live signal**: the stream in SRS shows that the audience has a picture. In `cohost` mode the streamer must also be present in the LiveKit room.
+- **Modes**: Compose passes `COMPOSE_PROFILES` to the service, which offers co-hosting only with the profile `cohost`, and tells the web app in `/api/me`. It does not ask LiveKit, so an outage does not take the mode away. Without the offer it refuses to create a co-host room, to switch one to that mode and to start a broadcast in one, with `mode_unavailable`; other changes of such a room still work.
 - **Stage**: LiveKit is behind a trait, so rules are tested without it. A guest is a user account with at most one request at a time, and may ask 5 times in 60 s. Leaving always works.
 - **Chat**: posts use HTTP and delivery uses SSE. Messages belong to the room, so people can write without a broadcast. A new connection gets the last 200, which takes one query. Whatever changes the state also marks in the chat where a broadcast went live or ended.
 - **Guests**: without a session, only a room and its chat can be read, by whoever has the link. Guests get the same signed playback addresses as users. Replays, lists and all changes need a session.
