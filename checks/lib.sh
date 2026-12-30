@@ -27,7 +27,7 @@ start() {
   # Docker refuses more processors than its host has; LIVEC_CHECK_CPUS simulates a smaller host
   local cpus=${LIVEC_CHECK_CPUS:-$(docker info --format '{{.NCPU}}')}
   # No ports of this machine. Only what the checks start has the label. Egress refuses a composite that costs more processors
-  # than it has; the default is 4
+  # than it has; the default is 4. LiveKit does not know the * of SRS, and finds its own address without node_ip
   docker compose --env-file /dev/null -p "$P" -f docker-compose.yml config --format json | jq --argjson cpus "$cpus" '
     {"ai-agent": "true"} as $label
     | .services[] |= (del(.ports) | .labels = $label | if .cpus then .cpus = ([.cpus, $cpus] | min) else . end)
@@ -35,7 +35,8 @@ start() {
     | .services |= with_entries(if .value.build then .value.image = "ai-agent/livec-\(.key)" | .value.build.labels = $label else . end)
     | .services.front.networks.default = {aliases: ["site.internal"]}
     | if .services.egress and $cpus < 4 then .services.egress.environment.EGRESS_CONFIG_BODY +=
-      "\ncpu_cost:\n  room_composite_cpu_cost: \($cpus)\n" else . end' >"$OUT/$P.json"
+      "\ncpu_cost:\n  room_composite_cpu_cost: \($cpus)\n" else . end
+    | if .services.livekit then .services.livekit.environment.LIVEKIT_CONFIG |= sub("\n *node_ip:[^\n]*"; "") else . end' >"$OUT/$P.json"
   "${COMPOSE[@]}" build --quiet api front >/dev/null
   "${COMPOSE[@]}" up -d --quiet-pull "$@" >"$OUT/$P-start.log" 2>&1 || { tail -5 "$OUT/$P-start.log"; exit 1; }
   "${RUN[@]}" -d --network "${P}_default" --name "$P-tools" --entrypoint sleep "$CURL_IMAGE" 600 >/dev/null

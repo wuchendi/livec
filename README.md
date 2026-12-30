@@ -4,11 +4,11 @@ A web live streaming platform. See [requirements](docs/requirements.md) and [arc
 
 Streamers go live from OBS or the browser. Viewers watch, chat and open replays. Whoever has the link of an open room can watch it live and read its chat; a room can also have a password or be only for invited users. Everything else needs a sign-in as viewer, streamer or admin, and admins create the users.
 
-**Experimental**: co-hosting with up to three guests. It works in the checks, but not on a public server yet, because LiveKit announces no public address.
+**Experimental**: co-hosting with up to three guests, with the profile `cohost`. It has public ports of its own, so it works next to other broadcasts, but it has been tried only inside one network, not over the internet yet.
 
 ## Install
 
-Needs a Linux server (x86-64) with Git, Docker with Compose, at least 2 processors, and a domain with a DNS record of type A for it, without AAAA. Open TCP 80 and 443 and UDP 8000 in the firewall of the provider.
+Needs a Linux server (x86-64) with Git, Docker with Compose, at least 2 processors, and a domain with a DNS record of type A for it, without AAAA. Open TCP 80 and 443 and UDP 8000 in the firewall of the provider, and with the profile `cohost` also UDP 7882 and TCP 7881.
 
 ```bash
 git clone https://github.com/wuchendi/livec.git && cd livec
