@@ -30,6 +30,8 @@ impl ApiError {
     pub const FORBIDDEN: Self = Self::Refused(StatusCode::FORBIDDEN, "forbidden");
     pub const BANNED: Self = Self::Refused(StatusCode::FORBIDDEN, "banned");
     pub const WRONG_ORIGIN: Self = Self::Refused(StatusCode::FORBIDDEN, "wrong_origin");
+    pub const ROOM_PASSWORD: Self = Self::Refused(StatusCode::FORBIDDEN, "room_password");
+    pub const ROOM_PRIVATE: Self = Self::Refused(StatusCode::FORBIDDEN, "room_private");
     pub const NO_ROOM: Self = Self::Refused(StatusCode::NOT_FOUND, "room_not_found");
     pub const NO_USER: Self = Self::Refused(StatusCode::NOT_FOUND, "user_not_found");
     pub const NO_BROADCAST: Self = Self::conflict("no_broadcast");

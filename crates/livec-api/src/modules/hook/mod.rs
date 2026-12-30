@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::broadcast::PublishCredential;
+use super::{broadcast::PublishCredential, room::Holder};
 use crate::{
     app::{App, AppState},
     error::ApiError,
@@ -61,6 +61,8 @@ struct HookParams {
     composite: Option<String>,
     exp: Option<u64>,
     sig: Option<String>,
+    #[serde(flatten)]
+    holder: Holder,
 }
 
 async fn srs_hook(State(app): AppState, Query(auth): Query<HookAuth>, Json(hook): Json<Hook>) -> Result<Json<Value>, ApiError> {
@@ -94,10 +96,16 @@ async fn handle_hook(app: &App, room: Uuid, hook: &Hook) -> Result<bool, ApiErro
             app.store.publisher_lost(room, &hook.client_id).await?;
             Ok(true)
         }
-        "on_play" => Ok(match (params.exp, &params.sig) {
-            (Some(expires), Some(signature)) => app.signer.verify(room, expires, signature, unix_now()),
-            _ => false,
-        }),
+        "on_play" => {
+            let (Some(expires), Some(signature), holder) = (params.exp, &params.sig, params.holder) else { return Ok(false) };
+            if !app.signer.verify(room, &holder.to_query(), expires, signature, unix_now())
+                || !app.store.admits(room, &holder).await?
+            {
+                return Ok(false);
+            }
+            app.store.players().add(&hook.client_id, room, holder);
+            Ok(true)
+        }
         _ => Ok(false),
     }
 }

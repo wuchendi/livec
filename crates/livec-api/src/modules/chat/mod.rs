@@ -15,13 +15,13 @@ use axum::{
 };
 use futures_util::{Stream, StreamExt, stream};
 use serde::Deserialize;
-use tokio::time::{Instant, timeout_at};
+use tokio::time::{Instant, sleep, timeout_at};
 use uuid::Uuid;
 
 use super::account::User;
 use crate::{
     app::{App, AppState},
-    auth::Host,
+    auth::{Host, Visitor},
     error::ApiError,
     kit::client::Client,
 };
@@ -31,6 +31,8 @@ pub use service::{Chat, ChatEvent};
 
 /// Clients reconnect afterwards, which checks their session again.
 const CONNECTION: Duration = Duration::from_secs(300);
+/// Pause before asking the database again whether somebody may stay.
+const RETRY: Duration = Duration::from_secs(1);
 const KEEP_ALIVE: Duration = Duration::from_secs(15);
 
 pub(crate) fn router() -> Router<Arc<App>> {
@@ -47,14 +49,13 @@ struct Guest {
     visitor: Option<Uuid>,
 }
 
-/// Sends the last messages, then every change.
+/// Sends the last messages, then every change, until the rule of the room refuses the client.
 async fn follow(
-    user: Option<User>,
+    Visitor { room, user, holder }: Visitor,
     State(app): AppState,
-    Path(room): Path<Uuid>,
     Query(guest): Query<Guest>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
-    let owner = app.store.room(room).ok_or(ApiError::NO_ROOM)?.owner_id;
+    let (owner, room) = (room.owner_id, room.id);
     let (person, place) = match (user, guest.visitor) {
         (Some(user), _) => (user.id, app.chat_limit.take(user.id)),
         (None, Some(visitor)) => (visitor, app.guest_limit.take(Client::current().network())),
@@ -64,16 +65,40 @@ async fn follow(
     let stay = (owner != Some(person)).then(|| app.presence.enter(room, person));
     // Listening before reading leaves no gap; clients ignore what they get twice
     let events = app.store.chat().subscribe();
+    let mut access = app.store.access_changes();
+    // The rule may have changed since the check above
+    access.mark_changed();
     let history = ChatEvent::History { messages: app.store.messages(room).await? }.to_json();
     let end = Instant::now() + CONNECTION;
     // Ends as well for a client that is too slow, which then starts over
-    let changes = stream::unfold((events, app.stop.clone(), (place, stay)), move |(mut events, stop, held)| async move {
-        loop {
-            let event = stop.run_until_cancelled(timeout_at(end, events.recv())).await?;
-            let (of, event) = event.ok()?.ok()?;
-            if of == room {
-                return Some((event, (events, stop, held)));
-            }
+    let (store, stop, held) = (app.store.clone(), app.stop.clone(), (place, stay));
+    let changes = stream::unfold((events, access, store, stop, held), move |(mut events, mut access, store, stop, held)| {
+        let holder = holder.clone();
+        async move {
+            let next = async {
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = access.changed() => match store.admits(room, &holder).await {
+                            Ok(true) => {}
+                            Ok(false) => return None,
+                            Err(error) => {
+                                tracing::warn!(%error, "access to a chat not checked, will retry");
+                                sleep(RETRY).await;
+                                access.mark_changed();
+                            }
+                        },
+                        event = events.recv() => {
+                            let (of, event) = event.ok()?;
+                            if of == room {
+                                return Some(event);
+                            }
+                        }
+                    }
+                }
+            };
+            let event = stop.run_until_cancelled(timeout_at(end, next)).await?.ok()??;
+            Some((event, (events, access, store, stop, held)))
         }
     });
     let stream = stream::iter([history]).chain(changes).map(|json| Ok(Event::default().data(&*json)));
@@ -87,15 +112,15 @@ struct NewMessage {
 
 async fn post_message(
     user: User,
+    Visitor { room: found, .. }: Visitor,
     State(app): AppState,
-    Path(room): Path<Uuid>,
     Json(message): Json<NewMessage>,
 ) -> Result<StatusCode, ApiError> {
     let text = message.text.trim();
     if text.is_empty() || text.chars().count() > 200 {
         return Err(ApiError::invalid("invalid_message"));
     }
-    let found = app.store.room(room).ok_or(ApiError::NO_ROOM)?;
+    let room = found.id;
     let pause = Duration::from_secs(found.chat_pause_seconds.unsigned_abs().into());
     if !pause.is_zero() && !user.can_manage(found.owner_id) && !app.message_pace.allow((room, user.id), pause) {
         return Err(ApiError::too_many("chat_pause"));
@@ -112,8 +137,13 @@ async fn post_message(
 }
 
 /// Hosts delete any message, everybody else takes back own ones.
-async fn delete_message(user: User, State(app): AppState, Path((room, id)): Path<(Uuid, i64)>) -> Result<StatusCode, ApiError> {
-    let is_host = user.can_manage(app.store.room(room).ok_or(ApiError::NO_ROOM)?.owner_id);
+async fn delete_message(
+    user: User,
+    Visitor { room, .. }: Visitor,
+    State(app): AppState,
+    Path((_, id)): Path<(Uuid, i64)>,
+) -> Result<StatusCode, ApiError> {
+    let (is_host, room) = (user.can_manage(room.owner_id), room.id);
     let author = (!is_host).then_some(user.id);
     if !app.store.delete_message(room, id, author, Some(&user)).await? {
         return Err(ApiError::conflict("message_gone"));

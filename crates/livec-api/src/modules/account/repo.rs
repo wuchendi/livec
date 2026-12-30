@@ -1,5 +1,7 @@
 //! Users and their sessions.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::PgConnection;
@@ -11,6 +13,7 @@ use crate::{
     modules::{
         audit::{Subject, record, record_by},
         broadcast::{EndReason, Ended, end_broadcasts},
+        stage::take_seats,
     },
     store::Store,
 };
@@ -154,7 +157,7 @@ impl Store {
     }
 
     /// Changes what is given and tells the ended broadcasts. A new password ends the user's sessions, and becoming a viewer
-    /// ends the user's broadcasts.
+    /// ends the user's broadcasts. Who was an admin loses the seats in rooms that are closed to others.
     pub async fn update_user(
         &self,
         id: Uuid,
@@ -183,6 +186,9 @@ impl Store {
         let Some((username, old_role)) = changed else { return Ok(None) };
         let new_role = role.filter(|role| *role != old_role);
         let ended = if new_role == Some(Role::Viewer) { end_broadcasts_of(&mut tx, id).await? } else { vec![] };
+        if new_role.is_some() && old_role == Role::Admin {
+            take_seats(&mut tx, None, Some(id)).await?;
+        }
         if new_role.is_some() || password.is_some() {
             let changes = new_role.map(|role| json!({ "role": [old_role, role] }));
             let detail = json!({ "user": username, "changes": changes, "is_password_reset": password.is_some() });
@@ -194,6 +200,9 @@ impl Store {
         if !ended.is_empty() {
             self.after_change().await;
             self.mark_ends(&ended).await;
+        }
+        if new_role.is_some() {
+            self.access_changed();
         }
         Ok(Some(ended))
     }
@@ -227,6 +236,7 @@ impl Store {
         self.commit_ends(tx, &ended).await?;
         self.forget_users();
         self.after_change().await;
+        self.access_changed();
         self.mark_ends(&ended).await;
         Ok(username.is_some())
     }
@@ -245,6 +255,7 @@ impl Store {
         self.commit_ends(tx, &ended).await?;
         self.forget_users();
         self.after_change().await;
+        self.access_changed();
         self.mark_ends(&ended).await;
         Ok(username.is_some())
     }
@@ -258,7 +269,16 @@ impl Store {
             record_by(&mut tx, by, "user.unban", Subject::detail(json!({ "user": username }))).await?;
         }
         tx.commit().await?;
+        // The invitations count again
+        self.after_change().await;
         Ok(username.is_some())
+    }
+
+    /// Those of the users who exist and are not banned.
+    pub(crate) async fn users_by_id(&self, ids: &[Uuid]) -> sqlx::Result<HashMap<Uuid, User>> {
+        let users = sqlx::query_as("SELECT id, username, role FROM users WHERE id = ANY ($1) AND banned_at IS NULL");
+        let users: Vec<User> = users.bind(ids).fetch_all(&self.pool).await?;
+        Ok(users.into_iter().map(|user| (user.id, user)).collect())
     }
 
     pub async fn authenticate(&self, username: &str, password: &str) -> Result<SignIn> {
