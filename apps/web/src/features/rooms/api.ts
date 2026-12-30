@@ -43,9 +43,18 @@ export interface Room {
   owner: string | null
 }
 
+/** Signed addresses; `whep` is null for the original of co-host rooms. */
+export interface Playback {
+  whep: string | null
+  flv: string
+  hls: string
+}
+
 export interface RoomDetail {
   room: Room
-  playback: { flv: string; hls: string }
+  playback: Playback
+  /** Lines of the lower qualities that can be watched now. */
+  qualities: number[]
 }
 
 export const isActive = (room: Room) =>
@@ -59,6 +68,10 @@ export const fetchRoom = (id: string) => http<RoomDetail>('GET', `/rooms/${id}`)
 export const isRefusal = (error: unknown): error is HttpError =>
   error instanceof HttpError &&
   (error.code === 'room_password' || error.code === 'room_private')
+
+/** Starts a lower quality and answers when it has a picture. */
+export const startQuality = (id: string, quality: number) =>
+  http<Playback>('POST', `/rooms/${id}/playback/${quality}`)
 
 const roomOptions = (id: string) =>
   queryOptions({

@@ -32,6 +32,7 @@ function service() {
 beforeEach(() => {
   rooms = [ROOM]
   changes = []
+  ME.cohost = true
 })
 
 it('signs in and out', async () => {
@@ -124,6 +125,59 @@ it('renames a room', async () => {
     ]),
   )
   await waitFor(() => expect(screen.queryByLabelText('房间名称')).toBeNull())
+})
+
+/** Opens the menu of modes and gives its texts. */
+async function modes() {
+  await user.click(await screen.findByRole('combobox'))
+  return (await screen.findAllByRole('option')).map((o) => o.textContent)
+}
+
+it('offers co-hosting where it runs', async () => {
+  service()
+  open('/studio')
+  await user.click(await screen.findByRole('button', { name: '新建房间' }))
+  await user.type(await screen.findByLabelText('房间名称'), '新节目')
+  expect(await modes()).toEqual(['单人直播', '连麦直播'])
+  await user.click(screen.getByRole('option', { name: '连麦直播' }))
+  await user.click(screen.getByRole('button', { name: '创建' }))
+  await waitFor(() =>
+    expect(changes).toEqual([
+      ['POST /api/rooms', { name: '新节目', mode: 'cohost', description: '' }],
+    ]),
+  )
+})
+
+it('does not offer co-hosting elsewhere', async () => {
+  ME.cohost = false
+  service()
+  open('/studio')
+  await user.click(await screen.findByRole('button', { name: '新建房间' }))
+  expect(await modes()).toEqual(['单人直播'])
+  expect(screen.queryByText(/没有启用连麦/)).toBeNull()
+})
+
+it('switches a co-host room to standard where co-hosting does not run', async () => {
+  ME.cohost = false
+  rooms = [{ ...ROOM, mode: 'cohost' }]
+  service()
+  open('/studio')
+  await user.click(await screen.findByRole('button', { name: '编辑 晚间节目' }))
+  expect((await screen.findByRole('combobox')).textContent).toContain(
+    '连麦直播',
+  )
+  expect(screen.getByText(/没有启用连麦/)).toBeDefined()
+  await modes()
+  await user.click(screen.getByRole('option', { name: '单人直播' }))
+  await user.click(screen.getByRole('button', { name: '保存' }))
+  await waitFor(() =>
+    expect(changes).toEqual([
+      [
+        'PATCH /api/rooms/r1',
+        { name: '晚间节目', mode: 'standard', description: '' },
+      ],
+    ]),
+  )
 })
 
 it('locks the mode and deletion during a broadcast', async () => {

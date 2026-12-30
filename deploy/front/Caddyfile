@@ -51,11 +51,11 @@
 		}
 	}
 
-	# /live/<room>/<expiry>/<signature>/<file> and /replay/<room>/<broadcast>/<expiry>/<signature>/<file>. The service checks
-	# every file, with the cookies of the viewer
+	# /live/<room>/<expiry>/<signature>/<file>, /low/<room>-<quality>/<expiry>/<signature>/<file> and
+	# /replay/<room>/<broadcast>/<expiry>/<signature>/<file>. The service checks every file, with the cookies of the viewer
 	@files {
 		method GET HEAD
-		path_regexp file ^/(?:(live)|(replay)/[0-9a-f-]{36})/([0-9a-f-]{36})/\d+/[0-9a-f]+/([\w.-]+)$
+		path_regexp file ^/(?:(live|low)|(replay)/[0-9a-f-]{36})/([0-9a-f-]{36}(?:-\d+)?)/\d+/[0-9a-f]+/([\w.-]+)$
 	}
 	handle @files {
 		route {
@@ -64,7 +64,8 @@
 			}
 			header Cache-Control private
 			rewrite /{re.file.1}{re.file.2}/{re.file.3}/{re.file.4}
-			handle /live/* {
+			@segments path /live/* /low/*
+			handle @segments {
 				import srs
 			}
 			handle_path /replay/* {
@@ -78,10 +79,10 @@
 	# management API, so it only gets paths written here
 	@flv {
 		method GET
-		path_regexp flv ^/live/([0-9a-f-]{36})\.flv$
+		path_regexp flv ^/(live|low)/([0-9a-f-]{36}(?:-\d+)?)\.flv$
 	}
 	handle @flv {
-		rewrite /live/{re.flv.1}.flv
+		rewrite /{re.flv.1}/{re.flv.2}.flv
 		import srs
 	}
 	@publish {
@@ -90,6 +91,21 @@
 	}
 	handle @publish {
 		rewrite /rtc/v1/whip/
+		request_body {
+			max_size 64KB
+		}
+		import srs
+	}
+	# Closing the connection ends it, so there is no DELETE
+	@watch {
+		method POST
+		path /rtc/v1/whep/
+	}
+	handle @watch {
+		rewrite /rtc/v1/whep/
+		request_body {
+			max_size 64KB
+		}
 		import srs
 	}
 
@@ -100,7 +116,7 @@
 		reverse_proxy livekit:7880
 	}
 
-	@media path /live/* /replay/* /rtc/* /livekit/*
+	@media path /live/* /low/* /replay/* /rtc/* /livekit/*
 	handle @media {
 		respond 404
 	}

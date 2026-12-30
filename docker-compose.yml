@@ -35,8 +35,11 @@ services:
     stop_grace_period: 20s
     environment:
       LIVEC_DATABASE_URL: ${LIVEC_DATABASE_URL:?}
+      # Co-hosting is offered with the profile cohost
+      LIVEC_PROFILES: ${COMPOSE_PROFILES:-}
       LIVEC_SRS_URL: http://srs:19850
-      LIVEC_SRS_RTMP_URL: rtmp://srs/live
+      LIVEC_SRS_RTMP_URL: rtmp://srs
+      LIVEC_TRANSCODES: ${LIVEC_TRANSCODES:-2}
       LIVEC_LIVEKIT_URL: http://livekit:7880
       LIVEC_LIVEKIT_PUBLIC_URL: wss://${LIVEC_DOMAIN:?}/livekit
       LIVEC_LIVEKIT_KEY: livec
@@ -71,7 +74,7 @@ services:
     # Owns the recordings, like the service and the front
     user: "10001:10001"
     # SRS writes the whole callback, with the secrets in it, whenever the service refuses someone
-    command: ["bash", "-c", "exec ./objs/srs -c /etc/srs/srs.conf > >(sed -uE 's/(secret|key|token|sig)=[^ &\"]*/\\1=***/g') 2>&1"]
+    command: ["bash", "-c", "exec ./objs/srs -c /etc/srs/srs.conf > >(sed -uE 's/(secret|key|token|sig|composite|transcoder)=[^ &\"]*/\\1=***/g') 2>&1"]
     environment:
       CANDIDATE: ${SRS_CANDIDATE:?}
       SRS_VHOST_HTTP_HOOKS_ON_PUBLISH: http://api:8081/hooks/srs?secret=${LIVEC_HOOK_SECRET:?}
@@ -95,7 +98,7 @@ services:
       api:
         condition: service_healthy
 
-  # Serves the web app and gets its certificate. The only service that browsers reach, apart from WebRTC
+  # Serves the web app and gets its certificate. Browsers reach everything through it, except WebRTC
   front:
     <<: *hardened
     build:
@@ -207,7 +210,7 @@ services:
       test: ["CMD", "redis-cli", "ping"]
     mem_limit: 256m
 
-  # The stage. It announces no public address yet, so it works only inside this network
+  # The stage. Browsers send it media directly
   livekit:
     <<: *restricted
     profiles: [cohost]
@@ -222,11 +225,16 @@ services:
           udp_port: 7882
           tcp_port: 7881
           use_external_ip: false
+          node_ip: ${SRS_CANDIDATE:?}
+          # Egress uses it
+          advertise_internal_ip: true
         prometheus:
           port: 6789
         webhook:
           api_key: livec
           urls: ["http://api:8081/hooks/livekit"]
+    # WebRTC
+    ports: ["0.0.0.0:7882:7882/udp", "0.0.0.0:7881:7881"]
     healthcheck:
       <<: *health
       test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:7880/"]
@@ -241,6 +249,21 @@ services:
     <<: *restricted
     profiles: [cohost]
     image: livekit/egress:v1.16
+    # Starts Chrome once before, because its first start from a cold disk takes too long for a broadcast. Only once per boot
+    # of the host, also when it fails or hangs, so that a restart after a crash does not wait
+    entrypoint:
+      - /tini
+      - --
+      - bash
+      - -c
+      - |
+        boot=/proc/sys/kernel/random/boot_id
+        if ! grep -qsFf $$boot /tmp/warm-up-boot; then
+          cat $$boot >/tmp/warm-up-boot
+          timeout -k 5 60 google-chrome --headless --no-sandbox --user-data-dir=/tmp/warm-up --dump-dom about:blank >/dev/null 2>&1
+          rm -rf /tmp/warm-up
+        fi
+        exec /entrypoint.sh
     environment:
       LIVEKIT_API_KEY: livec
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?}
@@ -253,6 +276,7 @@ services:
     healthcheck:
       <<: *health
       test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9090 && printf 'GET / HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ' 200 ' <&3"]
+      start_period: 120s
     shm_size: 1gb
     mem_limit: 6g
     cpus: 6
