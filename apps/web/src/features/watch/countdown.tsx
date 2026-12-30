@@ -23,7 +23,7 @@ export function Countdown({
     return () => clearTimeout(timer)
   }, [left])
   return (
-    <div className="grid size-full content-center justify-items-center gap-1 overflow-y-auto px-4 text-center sm:gap-2">
+    <div className="grid size-full content-center-safe justify-items-center gap-1 overflow-y-auto px-4 text-center sm:gap-2">
       {/* Screen readers hear only when this changes, not the seconds */}
       <p role="status" className="text-sm sm:text-lg">
         {isPreparing

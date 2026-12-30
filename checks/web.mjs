@@ -61,15 +61,15 @@ const saysQuality = (page, text, seconds = 15) => page.getByRole('button', { nam
 const showsLines = (page, lines, seconds = 20) => page.waitForFunction(lines => document.querySelector('video')?.videoHeight === lines, lines, { timeout: seconds * 1000 });
 const choose = async (page, name) => { await menu(page).click(); await page.getByRole('menuitemradio', { name, exact: true }).click(); };
 
-/** Both widths, high enough for the whole page. */
-const pictures = async (page, name) => {
-  const before = page.viewportSize();
+/** Both widths, high enough for the whole page. The page stays wide. */
+const pictures = async (page, name, height = 1200) => {
   for (const width of [360, 1280]) {
-    await page.setViewportSize({ width, height: 1200 });
+    await page.setViewportSize({ width, height });
     await picture(page, `${name}-${width}`);
     if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)) throw new Error(`${name} is wider than ${width} px`);
+    // What is hidden for the eye can make the page scroll twice
+    if (await page.locator('[data-slot=page-header]').evaluate(e => { let n = 0; while ((e = e.parentElement)) n += e.scrollHeight > e.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(e).overflowY); return n > 1; })) throw new Error(`${name} scrolls twice`);
   }
-  if (before) await page.setViewportSize(before);
 };
 /** On a phone, the header has one line with all of its parts inside, and cuts off the name. */
 const headerFits = async page => {
@@ -132,7 +132,7 @@ const showsCover = image => image.waitFor().then(() => image.evaluate(async imag
 await check('a large photo becomes the cover', showsCover(streamer.getByRole('img', { name: '现在的封面' })));
 await pictures(streamer, 'web-cover');
 await viewer.goto(SITE);
-const card = viewer.getByRole('listitem').filter({ hasText: ORIGINAL });
+const card = viewer.getByRole('list', { name: '房间', exact: true }).getByRole('listitem').filter({ hasText: ORIGINAL });
 await check('the start page shows the cover and the time', Promise.all([showsCover(card.locator('img[src]')), card.getByText(announced.slice(11)).waitFor()]));
 await check('the start page fits', pictures(viewer, 'web-rooms'));
 await card.getByRole('link').focus();
@@ -292,7 +292,7 @@ await check('viewer sees the end', Promise.all([shows(viewer, '直播已结束')
 const replay = check('the replay is offered', viewer.getByRole('link', { name: /\d:\d\d/ }).click({ timeout: 40000 }));
 await check('the studio has figures of the broadcast', figures.getByRole('cell', { name: '1 人' }).waitFor().then(() => figures.getByRole('button').click()).then(() => streamer.getByRole('img', { name: /每分钟的在线人数，最高 1 人/ }).waitFor()));
 await streamer.getByText('每分钟的数字').click();
-await check('the page of the figures fits', pictures(streamer, 'web-figures'));
+await check('the page of the figures fits', pictures(streamer, 'web-figures', 1600));
 await streamer.emulateMedia({ colorScheme: 'dark' });
 await figures.scrollIntoViewIfNeeded();
 await picture(streamer, 'web-figures-dark');

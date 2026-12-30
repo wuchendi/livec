@@ -125,7 +125,7 @@ export function CourseChart({ points, startedMs }: Props) {
       >
         <summary className="w-fit cursor-pointer">每分钟的数字</summary>
         {isTableOpen && (
-          <div className="mt-2 max-h-60 overflow-y-auto">
+          <div className="relative mt-2 max-h-60 overflow-y-auto">
             <table className="w-full max-w-60">
               <caption className="sr-only">每分钟的最高在线人数</caption>
               <thead>

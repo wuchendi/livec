@@ -29,7 +29,7 @@ export function Figures({ roomId }: { roomId: string }) {
     )
   return (
     <>
-      <table className="w-full text-xs tabular-nums sm:text-sm">
+      <table className="relative w-full text-xs tabular-nums sm:text-sm">
         <caption className="sr-only">以往的直播</caption>
         <thead className="border-b text-muted-foreground">
           <tr className="*:py-2 *:font-normal">
