@@ -15,7 +15,7 @@ use livec_api::{
         figure,
         notification::{self, Alertmanager},
         playback::Transcoding,
-        recording::Recorder,
+        recording::{Exporting, Recorder},
         room,
     },
     reconciler::Reconciler,
@@ -37,6 +37,8 @@ const KEEP_TRANSCODE: Duration = Duration::from_secs(15);
 const START_TRANSCODE_WITHIN: Duration = Duration::from_secs(7);
 /// Spares the disk from copying the good parts of a long broadcast again and again.
 const RETRY_AFTER: Duration = Duration::from_secs(5 * 60);
+/// Space that clips and MP4 files leave for running recordings.
+const RESERVE: u64 = 2 << 30;
 
 #[derive(Parser)]
 #[command(version, about = "livec API server")]
@@ -153,6 +155,12 @@ async fn main() -> anyhow::Result<()> {
             keep: KEEP_TRANSCODE,
             start_within: START_TRANSCODE_WITHIN,
         },
+        exporting: Exporting {
+            directory: config.recordings_dir.clone(),
+            ffmpeg: "ffmpeg".into(),
+            time_limit: CONVERT_WITHIN,
+            reserve: RESERVE,
+        },
     };
     let app = Arc::new(App::new(store.clone(), stage.clone(), settings));
     let wake = app.wake.clone();
@@ -185,6 +193,7 @@ async fn main() -> anyhow::Result<()> {
                 tokio::join!(
                     reconciler.run(wake, stop.clone()),
                     recorder.run(stop.clone()),
+                    app.exporter.run(&store, &stop),
                     notification::run(&app),
                     room::remind(&app),
                     figure::run(&app),
