@@ -22,7 +22,7 @@ Four steps; each one passes the checks before the next starts.
 ### 1. Sign-in
 
 - `POST /api/session` sets the cookie `__Host-livec` (HttpOnly, Secure, SameSite=Lax, 7 days) and no longer returns the token. The web app drops its token store. Guests on a stage keep the secret of their seat as a bearer token.
-- Requests other than GET need an `Origin` that matches the host; without one they are refused. SameSite alone is not enough, because other projects share the parent domain. The SRS and LiveKit callbacks are on the internal port and are not affected.
+- Requests other than GET need an `Origin` that matches the host; without one they are refused. SameSite alone is not enough, because other sites share the parent domain. The SRS and LiveKit callbacks are on the internal port and are not affected.
 - Without users and without `LIVEC_ADMIN_PASSWORD`, the service stops with a clear message. The configured password follows the same rules as others.
 - Passwords need 10 characters and must not be on an embedded list of common ones. The development database is reset and seeded, so no old password remains.
 

@@ -1,4 +1,4 @@
-# 20261229-0139-directory-layout Adopt the directory layout of bks
+# 20261229-0139-directory-layout Adopt a layout of apps, crates and migrations
 
 - **status**: completed
 - **priority**: P2

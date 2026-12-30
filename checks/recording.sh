@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Records a show with an interruption, a change of resolution and an SRS crash, and plays the replay with FFmpeg.
 source "$(dirname "$0")/lib.sh"
-start livec-recording -- srs front
+start livec-recording database srs front
 
 files() { docker exec "$P-api-1" sh -c "ls /recordings/$1 2>/dev/null" || true; }
 

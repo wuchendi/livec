@@ -27,17 +27,17 @@ cohost:    Browser of streamer +               | RTMP
 | LiveKit Egress | Composites a stage and pushes it to SRS |
 | FFmpeg | Cuts recorded files into HLS replays without re-encoding; started by the service |
 | Caddy (`front`) | The only public entry besides WebRTC: serves the web app and replays, forwards to the service, SRS and LiveKit, sets the security headers, and hides the management APIs |
-| Prometheus, Grafana, Alertmanager | Collect and show measurements, and tell the service about alerts; optional, in `compose.monitoring.yml` |
+| Prometheus, Grafana, Alertmanager | Collect and show measurements, and tell the service about alerts; optional, with the profile `monitoring` |
 | Redis | Coordination between LiveKit services; not used for business data |
 | React web app | Watching, publishing, stage and administration |
 
-HTTPS ends before the front. The front needs the original `Host`, because the service compares it with `Origin`, and `X-Forwarded-For` from a proxy in a private network. It takes the last public address in there and passes it to the service as `X-Real-IP`; what clients claim is ignored.
+The front gets a certificate for `LIVEC_DOMAIN` and ends HTTPS. It also listens on port 8080 without HTTPS, for the development site or another proxy, which must keep the original `Host`, because the service compares it with `Origin`, and send `X-Forwarded-For` from a private network. It takes the last public address in there and passes it to the service as `X-Real-IP`; what clients claim is ignored.
 
 ## Code layout
 
 ```text
 Cargo.toml, package.json   Rust and Bun workspaces
-Dockerfile                 image of the service
+Dockerfile                 images of the service and the front
 crates/livec-api/src       routers, sign-in, the memory copy and the reconciler
   modules/                 by subject: routes, rules and PostgreSQL access
   servers/                 SRS and LiveKit
@@ -47,8 +47,11 @@ apps/web/src               web app
   app/                     routes and providers
   features/                by subject
   shared/                  components, page frame (components/shell) and helpers
-deploy                     Compose and service configuration
-deploy/check               checks against real servers
+install.sh                 creates .env and downloads the images
+docker-compose.yml         all services; profiles for the optional ones
+deploy                     configuration of the services, and the development site (dev/)
+scripts                    backup and restore
+checks                     checks against real servers
 ```
 
 The service is one crate, `livec-api`. Split it when a second consumer needs the core.

@@ -34,7 +34,7 @@ One directory for each subject, with only the files that it needs:
 
 Shared parts stay outside: `app.rs` (state of the service), `auth.rs`, `error.rs`, `http.rs` (routers and middleware), `kit/` (client, credentials, limits), `metrics.rs`, `reconciler.rs`, `servers/` (SRS and LiveKit), and `store.rs` (memory copy).
 
-A change, its audit entry and the refresh of the memory copy stay together in one method of `Store`. In bks the service opens the transaction and passes a connection to the statements. Here that would only add a second function for every statement, and make it possible to forget the refresh.
+A change, its audit entry and the refresh of the memory copy stay together in one method of `Store`. The service could open the transaction and pass a connection to the statements instead. That would only add a second function for every statement, and make it possible to forget the refresh.
 
 ## Risks
 
@@ -50,7 +50,7 @@ A change, its audit entry and the refresh of the memory copy stay together in on
 | Option | Why not chosen |
 |---|---|
 | Keep `http/` and `store/` by layer | A change of one subject touches three places |
-| The transaction layers of bks | See above |
+| A separate layer for transactions | See above |
 | One crate for each module | Only one program uses them |
 
 ## Annotations

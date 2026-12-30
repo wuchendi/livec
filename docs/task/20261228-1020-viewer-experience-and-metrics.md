@@ -7,7 +7,7 @@
 
 ## Description
 
-The product owner approved these items after the comparison with a reference project.
+The product owner approved these items.
 
 Acceptance criteria:
 

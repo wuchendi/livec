@@ -7,7 +7,7 @@
 
 ## Description
 
-The page 告警通知 knows only one Telegram chat and only alerts. Replace it by a list of notification channels as in bkd. The details are in the plan of the same name.
+The page 告警通知 knows only one Telegram chat and only alerts. Replace it by a list of notification channels. The details are in the plan of the same name.
 
 Acceptance criteria:
 

@@ -1,43 +1,47 @@
-# Shared by the checks; source it from deploy/check/*.sh. Changes to the deploy directory.
+# Shared by the checks; source it from checks/*.sh. Changes to the root of the repository.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-OUT=$(mkdir -p ../.tmp && cd ../.tmp && pwd)
+OUT=$(mkdir -p .tmp && cd .tmp && pwd)
 RUN=(docker run --label ai-agent=true)
-# Update these by hand; the other images are in the Compose files and the Dockerfile
+# Update these by hand; the other images are in docker-compose.yml and the Dockerfile
 PLAYWRIGHT=1.66.1
-NODE_IMAGE=node:24-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
-CHROME_IMAGE=zzci/chrome@sha256:04fd57bfaecc774fcef6c30b9226ca911164de0df204a447b5802838c2ca2e23
-CURL_IMAGE=curlimages/curl:8.17.0@sha256:935d9100e9ba842cdb060de42472c7ca90cfe9a7c96e4dacb55e79e560b3ff40
-SRS_IMAGE=$(bash image.sh ossrs/srs)
+NODE_IMAGE=node:24-slim
+CHROME_IMAGE=zzci/chrome
+CURL_IMAGE=curlimages/curl:8.17.0
 secret() { openssl rand -hex 24; }
 
-# Starts a private copy of the services with an own database. Usage: start <project> <compose file>... -- <service>...
+# The image that docker-compose.yml or the Dockerfile name
+image() { sed -nE "s#^( *image:|FROM) ($1:[^ ]+).*#\2#p" docker-compose.yml Dockerfile | grep -m1 .; }
+SRS_IMAGE=$(image ossrs/srs)
+
+# Starts a private copy of the services with an own database, at https://site.internal inside its network. Usage: start <project> <profiles> <service>...
 start() {
-  [ -e ../apps/web/dist/index.html ] || { echo "build first: bun run build"; exit 1; }
-  P=$1; shift
-  COMPOSE=(docker compose -p "$P" -f compose.yml -f compose.postgres.yml)
-  while [ "$1" != -- ]; do COMPOSE+=(-f "$1"); shift; done; shift
-  export SRS_CANDIDATE='*' POSTGRES_PASSWORD=check LIVEC_DATABASE_URL=postgres://livec:check@postgres/livec
-  export LIVEKIT_API_KEY=check LIVEKIT_PUBLIC_URL=wss://site/livekit LIVEC_ADMIN_USERNAME=admin
+  P=$1
+  export COMPOSE_PROFILES=$2 LIVEC_DOMAIN=site.internal SRS_CANDIDATE='*' LIVEC_ADMIN_USERNAME=admin
+  export POSTGRES_PASSWORD=check LIVEC_DATABASE_URL=postgres://livec:check@postgres/livec LIVEC_GRAFANA_PASSWORD=check
   LIVEC_HOOK_SECRET=$(secret) LIVEC_PLAYBACK_SECRET=$(secret) LIVEKIT_API_SECRET=$(secret) LIVEC_ADMIN_PASSWORD=$(secret)
   export LIVEC_HOOK_SECRET LIVEC_PLAYBACK_SECRET LIVEKIT_API_SECRET LIVEC_ADMIN_PASSWORD
+  shift 2
+  COMPOSE=(docker compose --env-file /dev/null -p "$P" -f "$OUT/$P.json")
   trap stop EXIT
   # Docker refuses more processors than its host has; LIVEC_CHECK_CPUS simulates a smaller host
   local cpus=${LIVEC_CHECK_CPUS:-$(docker info --format '{{.NCPU}}')}
-  # Only what the checks start has the label. Egress refuses a composite that costs more processors than it has; the default is 4
-  "${COMPOSE[@]}" config --format json | jq --argjson cpus "$cpus" '{labels: {"ai-agent": "true"}} as $label
-    | .services.egress.environment.EGRESS_CONFIG_BODY as $egress
-    | {services: (.services | map_values($label + if .cpus then {cpus: ([.cpus, $cpus] | min)} else {} end)),
-      volumes: (.volumes | map_values($label)), networks: (.networks | map_values($label))}
-    | if $egress and $cpus < 4 then .services.egress.environment.EGRESS_CONFIG_BODY =
-      $egress + "\ncpu_cost:\n  room_composite_cpu_cost: \($cpus)\n" else . end' >"$OUT/$P-check.json"
-  COMPOSE+=(-f "$OUT/$P-check.json")
-  "${COMPOSE[@]}" build --quiet api >/dev/null
+  # No ports of this machine. Only what the checks start has the label. Egress refuses a composite that costs more processors
+  # than it has; the default is 4
+  docker compose --env-file /dev/null -p "$P" -f docker-compose.yml config --format json | jq --argjson cpus "$cpus" '
+    {"ai-agent": "true"} as $label
+    | .services[] |= (del(.ports) | .labels = $label | if .cpus then .cpus = ([.cpus, $cpus] | min) else . end)
+    | .volumes[] |= . + {labels: $label} | .networks[] |= . + {labels: $label}
+    | .services |= with_entries(if .value.build then .value.image = "ai-agent/livec-\(.key)" | .value.build.labels = $label else . end)
+    | .services.front.networks.default = {aliases: ["site.internal"]}
+    | if .services.egress and $cpus < 4 then .services.egress.environment.EGRESS_CONFIG_BODY +=
+      "\ncpu_cost:\n  room_composite_cpu_cost: \($cpus)\n" else . end' >"$OUT/$P.json"
+  "${COMPOSE[@]}" build --quiet api front >/dev/null
   "${COMPOSE[@]}" up -d --quiet-pull "$@" >"$OUT/$P-start.log" 2>&1 || { tail -5 "$OUT/$P-start.log"; exit 1; }
   "${RUN[@]}" -d --network "${P}_default" --name "$P-tools" --entrypoint sleep "$CURL_IMAGE" 600 >/dev/null
 }
 stop() {
-  docker rm -f "$P-tools" "$P-obs" "$P-site" "$P-chrome" "$P-chrome-driver" >/dev/null 2>&1 || true
+  docker rm -f "$P-tools" "$P-obs" "$P-chrome" "$P-chrome-driver" >/dev/null 2>&1 || true
   "${COMPOSE[@]}" logs --no-color >"$OUT/$P-services.log" 2>&1 || true
   "${COMPOSE[@]}" down -v -t 1 >/dev/null 2>&1 || true
 }
@@ -90,6 +94,6 @@ drive() {
   local chrome=$1 script=$2 seconds=$3 modules=$OUT/check-modules; shift 3
   npm install --prefix "$modules" --no-save --silent "playwright-core@$PLAYWRIGHT"
   timeout -k 2 "$seconds" "${RUN[@]}" --rm --name "$chrome-driver" --network "container:$chrome" \
-    -e SITE -e LIVEC_ADMIN_USERNAME -e LIVEC_ADMIN_PASSWORD "$@" -v "$OUT:/out" -v "$PWD/check:/check:ro" \
+    -e SITE -e LIVEC_ADMIN_USERNAME -e LIVEC_ADMIN_PASSWORD "$@" -v "$OUT:/out" -v "$PWD/checks:/check:ro" \
     -v "$modules/node_modules:/node_modules:ro" "$NODE_IMAGE" node "/check/$script.mjs"
 }

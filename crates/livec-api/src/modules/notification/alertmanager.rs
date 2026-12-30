@@ -123,7 +123,7 @@ mod tests {
 
     use super::*;
 
-    /// `deploy/check/alerts.sh` checks the same file with Alertmanager.
+    /// `checks/alerts.sh` checks the same file with Alertmanager.
     #[test]
     fn writes_what_alertmanager_accepts() {
         let channel = |kind, target: &str, secret: Option<&str>, events: &[Event], is_active| Channel {

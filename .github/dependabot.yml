@@ -35,7 +35,7 @@ updates:
     cooldown:
       default-days: 7
   - package-ecosystem: docker-compose
-    directory: /deploy
+    directory: /
     schedule:
       interval: weekly
     cooldown:

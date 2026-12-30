@@ -1,9 +1,10 @@
 {
 	admin off
-	auto_https off
 	# Cuts off clients that send slowly to hold connections. No limit for answers, because live streams and chats stay open
 	servers {
-		# Whoever ends HTTPS runs in a private network and tells the address of the client
+		# HTTP/3 would need another port
+		protocols h1 h2
+		# A proxy in front runs in a private network and tells the address of the client
 		trusted_proxies static private_ranges
 		trusted_proxies_strict
 		timeouts {
@@ -32,7 +33,8 @@
 	}
 }
 
-:8080 {
+# Without a domain, somebody else ends HTTPS
+:8080 {$LIVEC_DOMAIN} {
 	header {
 		# Blobs: hls.js runs its worker from one, and players feed video through one. Styles: menus and messages set them inline
 		Content-Security-Policy "default-src 'self'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"

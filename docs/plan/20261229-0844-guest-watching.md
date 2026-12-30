@@ -17,7 +17,7 @@
 | Option | Finding |
 |---|---|
 | `@fingerprintjs/fingerprintjs` 5.3.0, MIT | The browser computes the id, so a client can send any. Equal phones often get the same id, so they would count as one person. |
-| fingerprintd 0.1.0 | The service decides the id and matches changed devices. It needs another service, two more requests for each visitor, and a key. The native server keeps everything in memory with a new salt after each start, so ids do not survive a restart; the lasting version needs Cloudflare Workers. It is meant for risky actions such as registering. |
+| A fingerprint service | The service decides the id and matches changed devices. It needs another service, two more requests for each visitor, and a key. It is meant for risky actions such as registering. |
 | Random id in a cookie | Exact for each browser, no dependency. A client gets a new one by deleting the cookie. |
 
 Watching has no decision that depends on who somebody is. The only gain of a fingerprint is to recognize somebody who deleted the cookie, which matters for muting guests who can write. It is also personal data and would need a notice.
@@ -47,7 +47,7 @@ About 6 files of the service, 8 of the web app, tests, checks and documents. No 
 
 ## Alternatives
 
-- Let guests write in the chat with a nickname. Then muting needs an identity that survives deleted cookies; fingerprintd would be worth another look.
+- Let guests write in the chat with a nickname. Then muting needs an identity that survives deleted cookies; a fingerprint service would be worth another look.
 - Show the list of rooms to guests as well.
 - A switch for each room between public and signed-in only.
 

@@ -1,7 +1,15 @@
-# Only what the image of the service is built from
+# Only what the images are built from
 *
 !Cargo.toml
 !Cargo.lock
 !crates
 !migrations
+!package.json
+!bun.lock
+!apps
+!deploy/front
 crates/*/tests
+apps/*/node_modules
+apps/*/dist
+apps/*/coverage
+apps/*/.tanstack

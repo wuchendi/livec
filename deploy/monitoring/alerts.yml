@@ -7,7 +7,7 @@ groups:
         labels: { severity: critical }
         annotations: { summary: "{{ $labels.job }} 服务没有响应" }
 
-      # Only in use with compose.cohost.yml, so they alert only if they were up within the last day
+      # Only in use with the profile cohost, so they alert only if they were up within the last day
       - alert: CoHostServiceDown
         expr: up{job=~"livekit|egress"} == 0 and max_over_time(up[1d]) == 1
         for: 2m

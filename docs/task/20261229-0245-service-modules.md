@@ -7,7 +7,7 @@
 
 ## Description
 
-Everything about one subject of the service is in one directory under `crates/livec-api/src/modules`, as in bks. Behaviour does not change. The details are in the plan of the same name.
+Everything about one subject of the service is in one directory under `crates/livec-api/src/modules`. Behaviour does not change. The details are in the plan of the same name.
 
 Acceptance criteria:
 

@@ -1,0 +1,19 @@
+# The development site: no certificate, WebRTC on UDP 443, which the public firewall allows, and the front and Grafana
+# in the network of server.js.
+services:
+  srs:
+    environment:
+      SRS_RTC_SERVER_LISTEN: "443"
+    ports: !override ["443:443/udp"]
+  front:
+    environment:
+      LIVEC_DOMAIN: ""
+    ports: !reset []
+    networks: [default, traefik]
+  grafana:
+    ports: !reset []
+    networks: [default, traefik]
+
+networks:
+  traefik:
+    external: true

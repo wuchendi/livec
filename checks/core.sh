@@ -2,7 +2,7 @@
 # Runs the core flow against a real SRS, PostgreSQL and FFmpeg publisher, then removes everything.
 source "$(dirname "$0")/lib.sh"
 # LiveKit does not run here; standard rooms must work without it
-start livec-core -- srs front
+start livec-core database srs front
 
 expect() { until_ok "$1" "$3" "[ \"\$(status)\" = $2 ]"; } # expect <name> <status> <seconds>
 rejected() { [ "$(timeout 10 docker wait "$P-obs")" != 0 ]; }

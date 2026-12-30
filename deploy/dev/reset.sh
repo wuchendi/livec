@@ -1,25 +1,16 @@
 #!/usr/bin/env bash
-# Deletes everything on the development site, creates the database again and adds sample users and rooms. Reads deploy/.env.
+# Deletes everything on the development site, creates the database again and adds sample users and rooms. Reads .env.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
+source scripts/lib.sh
 setting() { sed -n "s/^$1=//p" .env; }
-for name in LIVEC_DATABASE_URL LIVEC_ADMIN_PASSWORD LIVEC_SEED_PASSWORD LIVEC_GRAFANA_PASSWORD; do
-  [ -n "$(setting $name)" ] || { echo "set $name in deploy/.env first"; exit 1; }
-done
-POSTGRES=$(bash image.sh postgres)
-COMPOSE=(docker compose -f compose.yml -f compose.monitoring.yml -f compose.dev.yml)
+[[ $(setting COMPOSE_FILE) == *deploy/dev/compose.yml ]] && [ -n "$(setting LIVEC_SEED_PASSWORD)" ] ||
+  { echo "this is not a development site: .env has no COMPOSE_FILE with deploy/dev/compose.yml, or no LIVEC_SEED_PASSWORD" >&2; exit 1; }
+# With the profile `database`, the server runs here
+start_database() { [[ ,$(setting COMPOSE_PROFILES), != *,database,* ]] || docker compose up --wait postgres; }
+sql() { postgres psql -Xqtv ON_ERROR_STOP=1 -d "$database"; }
 
-# postgres://user:password@host:port/database?options; passed as variables because arguments are visible to others
-url=$(setting LIVEC_DATABASE_URL) && url=${url#*://}
-login=${url%@*} place=${url##*@} password=${login#*:}
-address=${place%%/*} database=${place#*/}
-PGPASSWORD=$(printf '%b' "${password//%/\\x}")
-export PGPASSWORD PGUSER=${login%%:*} PGHOST=${address%:*} PGPORT=${address##*:} PGDATABASE=${database%%\?*}
-sql() {
-  docker run --rm -i --label ai-agent=true -e PGPASSWORD -e PGUSER -e PGHOST -e PGPORT -e PGDATABASE -e PGSSLMODE=require \
-    "$POSTGRES" psql -Xqtv ON_ERROR_STOP=1
-}
-
+start_database
 live=$(sql <<'SQL'
 select to_regclass('public.broadcasts') is not null as ready \gset
 \if :ready
@@ -31,8 +22,9 @@ SQL
 )
 [ "$((live))" = 0 ] || { echo "somebody is live; end the broadcast first"; exit 1; }
 
-"${COMPOSE[@]}" build --quiet api >/dev/null
-"${COMPOSE[@]}" down --volumes --remove-orphans
+docker compose build --quiet api front >/dev/null
+docker compose down --volumes --remove-orphans
+start_database
 sql <<'SQL'
 set client_min_messages = warning;
 do $$ declare name text; begin
@@ -41,7 +33,7 @@ do $$ declare name text; begin
   end loop;
 end $$;
 SQL
-"${COMPOSE[@]}" up -d
+docker compose up --wait
 
 SITE=http://livec-front-1:8080
 until [ "$(curl -s -o /dev/null -w "%{http_code}" "$SITE/api/me")" = 401 ]; do sleep 1; done
@@ -59,4 +51,4 @@ done
 streamer=$(sign_in streamer LIVEC_SEED_PASSWORD)
 call "$streamer" /rooms -o /dev/null <<<'{"name": "示例房间", "mode": "standard", "description": "用来试播的房间。\n每周五晚上八点开播。"}'
 call "$streamer" /rooms -o /dev/null <<<'{"name": "连麦示例", "mode": "cohost"}'
-echo "ready: users $(setting LIVEC_ADMIN_USERNAME), streamer and viewer; passwords are in deploy/.env"
+echo "ready: users $(setting LIVEC_ADMIN_USERNAME), streamer and viewer; passwords are in .env"

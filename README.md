@@ -4,25 +4,57 @@ A web live streaming platform with co-hosting. See [requirements](docs/requireme
 
 Streamers go live from OBS or the browser, alone or with up to three guests. Viewers watch, chat and open replays. Whoever has the link of a room can watch it live and read its chat; everything else needs a sign-in as viewer, streamer or admin, and admins create the users.
 
+## Install
+
+Needs a Linux server (x86-64) with Git, Docker with Compose, at least 2 processors, and a domain with a DNS record of type A for it, without AAAA. Open TCP 80 and 443 and UDP 8000 in the firewall of the provider.
+
+```bash
+git clone https://github.com/wuchendi/livec.git && cd livec
+./install.sh live.example.com
+docker compose up --wait
+```
+
+Sign in as `admin` with `LIVEC_ADMIN_PASSWORD` from `.env`. Keep a copy of that file elsewhere: without it nobody can open the database.
+
+- **Upgrade**: end all broadcasts and run `scripts/backup.sh`, then `git pull && ./install.sh && docker compose up --wait --force-recreate`. The site is away for less than a minute. To go back, set `LIVEC_VERSION` to an older commit of `main`, unless the schema has changed.
+- **Settings** are in `.env`. `COMPOSE_PROFILES` chooses the optional services. For another database, remove `database` there and set `LIVEC_DATABASE_URL` before the first start; it needs PostgreSQL 17 or later. The domain must lead to the server itself, not to a CDN.
+- **Own changes** of the services go in `docker-compose.override.yml`, which Git ignores.
+- **Status and logs**: `docker compose ps`, `docker compose logs -f api`. If the front stays unhealthy it has no certificate yet: `docker compose logs front` tells why. Never use `down --volumes`: it deletes all data.
+- **Measurements**: `ssh -L 3000:127.0.0.1:3000 <server>`, then `http://localhost:3000`, user `admin` with `LIVEC_GRAFANA_PASSWORD`. They stay for 30 days. Alerts show in Grafana under Alerting > Alert rules, and go to the channels that an admin adds on the page 通知.
+- **Co-hosting** works only in the checks so far: LiveKit announces no public address yet.
+- A server in mainland China needs a filed domain before ports 80 and 443 work.
+
+### Backup
+
+```bash
+scripts/backup.sh                             # saves the database and the recordings below ~/livec-backups
+scripts/restore.sh ~/livec-backups/<time>     # replaces ALL data and stops the site meanwhile
+```
+
+Back up while nobody is live and no recording is being processed. Only a replay that is deleted during the backup comes back broken; delete it again. The database dump holds the secrets of the notification channels. Measurements, the settings of Grafana, and `.env` are not included. On a new server, put the old `.env` in place, set `SRS_CANDIDATE` to the new address, run `./install.sh` and start the site before restoring. Keep the copies on another machine, and try a restore from time to time.
+
 ## Checks
 
 ```bash
-bun install && bun run lint && bun run typecheck && bun run test && bun run build
-bash deploy/check/rust.sh          # format, lint and test the service
-bash deploy/check/alerts.sh        # configuration of Prometheus and Alertmanager, and the alert rules
-bash deploy/check/m2.sh            # core flow against a real SRS
-bash deploy/check/m3-cohost.sh     # co-host show in a browser
-bash deploy/check/m4-recording.sh  # recording and replay
-bash deploy/check/web.sh           # web app in a browser, against LIVEC_SITE from deploy/.env
-bash deploy/check/web.sh users     # the same for users and roles
-bash deploy/check/web.sh publish   # the same for publishing from a phone and sharing a screen
+bun install && bun run lint && bun run typecheck && bun run test
+bash checks/rust.sh          # format, lint and test the service
+bash checks/alerts.sh        # configuration of Prometheus and Alertmanager, and the alert rules
+bash checks/core.sh          # core flow against a real SRS
+bash checks/cohost.sh        # co-host show in a browser
+bash checks/recording.sh     # recording and replay
+bash checks/install.sh       # installation, upgrade, backup and restore
+bash checks/web.sh           # web app in a browser, against the development site
+bash checks/web.sh users     # the same for users and roles
+bash checks/web.sh publish   # the same for publishing from a phone and sharing a screen
 ```
 
-The scripts need Docker, npm and access to the image and npm registries. They publish no host ports. `web.sh` and `web.sh publish` cannot run at the same time, because both go live as admin. `m2`, `m3` and `m4` build the image of the service and use the result of `bun run build`.
+The scripts need Docker, npm and access to the image and npm registries. They build the images themselves and publish no host ports. `web.sh` and `web.sh publish` cannot run at the same time, because both go live as admin.
+
+After a push to `main`, CI publishes the images as `ghcr.io/wuchendi/livec-api` and `livec-front`.
 
 ## Development
 
-Run the environment inside the `station` container. Build the web app with `bun run build`, copy `deploy/.env.example` to `deploy/.env` and fill it in first.
+Run the environment inside the `station` container. Copy `.env.example` to `.env` and fill it in first, with `LIVEC_VERSION=dev` and the two settings at its end.
 
 ```bash
 bash deploy/dev/reset.sh              # deletes all data, then starts the services with sample users and rooms
@@ -34,52 +66,10 @@ for p in api live rtc livekit replay; do nsl route livec:/$p 19851; done
 bun run dev                           # web app; keep running, in tmux
 ```
 
-- Web app: `nsl get livec`. Last build of it, with the security headers: `nsl get livec-test`.
-- Measurements: `nsl get livec-metrics`, user `admin` with `LIVEC_GRAFANA_PASSWORD` from `deploy/.env`. They come from `compose.monitoring.yml`, which keeps them for 30 days. Alerts show in Grafana under Alerting > Alert rules, and go to the channels that an admin adds on the page 通知.
-- Users: `admin`, `streamer` and `viewer`. Their passwords are `LIVEC_ADMIN_PASSWORD` and `LIVEC_SEED_PASSWORD` in `deploy/.env`.
+- Web app: `nsl get livec`, only for the domain in `LIVEC_DOMAIN`. Its last image, with the security headers: `nsl get livec-test`. Measurements: `nsl get livec-metrics`.
+- Users: `admin`, `streamer` and `viewer`. Their passwords are `LIVEC_ADMIN_PASSWORD` and `LIVEC_SEED_PASSWORD` in `.env`.
 - OBS 30 or later: service WHIP, with the address the page shows. Turn B-frames off.
-- Co-hosting is not available here yet: LiveKit needs its own public UDP port.
 - WebRTC uses UDP 443 on the host. RTMP and the SRS management API are not published.
 - Logs: `docker logs -f livec-api-1`, one JSON object per line. Successful reads show only with `LIVEC_LOG=livec_api=debug`. Each has the address of the client and the id of the request. What users and the service did is on the page 操作记录, which shows the same id.
-- After a change of the service: `docker compose -f compose.yml -f compose.monitoring.yml -f compose.dev.yml up -d --build` in `deploy/`; without `--build` it only starts, and `down` stops. None of them deletes data. After a schema change: `reset.sh`.
-- Images are pinned by digest. Dependabot updates those in the Compose files and the Dockerfile, which the scripts read; the ones in `deploy/check/lib.sh` are updated by hand.
-
-## Backup
-
-A backup is a dump of the database and a copy of the recordings. The database refers to the files, so keep and restore both together. The dump holds the secrets of the notification channels. Measurements, the settings of Grafana, and `deploy/.env` are not included.
-
-Run everything in one Bash shell in `deploy/`, starting with this. It takes the password out of the address, so that no process shows it, and makes new files readable only by you:
-
-```bash
-umask 077
-url=$(sed -n 's/^LIVEC_DATABASE_URL=//p' .env)
-login=${url%@*} password=${login#*://*:}
-database=${login%":$password"}@${url##*@}
-export PGPASSWORD=$(printf '%b' "${password//%/\\x}")
-image=$(bash image.sh postgres)
-run() { docker run --rm --label ai-agent=true "$@"; }
-```
-
-Back up while nobody is live and no recording is being processed; the service can keep running:
-
-```bash
-dir=~/livec-$(date +%Y%m%d-%H%M%S)
-mkdir "$dir" &&
-  run -e PGPASSWORD "$image" pg_dump -Fc -n public -d "$database" > "$dir/database.dump" &&
-  run -v livec_recordings:/recordings:ro "$image" tar -cC /recordings . > "$dir/recordings.tar" &&
-  echo "saved in $dir"
-```
-
-The database comes first: a recording added in between is then only an extra file, while the other order would give a replay without its file. Only a replay that is deleted in between comes back broken; delete it again.
-
-Restoring **replaces all data** and needs the service stopped. `pg_restore --clean` drops the tables and creates them again, or changes nothing if it fails; `find -delete` then deletes all recordings. Set `dir` to the directory of the backup first; on a new machine, also run `docker compose up --no-start`:
-
-```bash
-docker compose stop &&
-  run -i -e PGPASSWORD "$image" pg_restore --clean --if-exists --no-owner --no-acl --single-transaction -n public -d "$database" < "$dir/database.dump" &&
-  run -i -v livec_recordings:/recordings "$image" sh -c \
-    'find /recordings -mindepth 1 -delete && tar -xpC /recordings' < "$dir/recordings.tar" &&
-  docker compose start
-```
-
-Keep the copies on another machine, and try a restore from time to time.
+- After a change of the service: `docker compose up -d --build`. After a schema change: `reset.sh`.
+- Images use the tag of a major version, or of a minor one where there is no other, so a new download brings fixes. SRS has an exact version, because publishing and recording depend on it. Dependabot proposes new versions for `docker-compose.yml` and the `Dockerfile`; the images in `checks/lib.sh` are updated by hand. A new major version of PostgreSQL cannot open the data of the old one: it needs a backup and a restore.

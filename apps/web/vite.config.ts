@@ -4,10 +4,10 @@ import react from '@vitejs/plugin-react'
 import { loadEnv } from 'vite'
 import { defineConfig } from 'vitest/config'
 
-const { LIVEC_SITE } = loadEnv(
+const { LIVEC_DOMAIN } = loadEnv(
   '',
-  `${import.meta.dirname}/../../deploy`,
-  'LIVEC_SITE',
+  `${import.meta.dirname}/../..`,
+  'LIVEC_DOMAIN',
 )
 
 export default defineConfig({
@@ -25,7 +25,7 @@ export default defineConfig({
   resolve: { tsconfigPaths: true },
   server: {
     host: '0.0.0.0',
-    allowedHosts: LIVEC_SITE ? [new URL(LIVEC_SITE).hostname] : [],
+    allowedHosts: LIVEC_DOMAIN ? [LIVEC_DOMAIN] : [],
   },
   test: {
     environment: 'happy-dom',

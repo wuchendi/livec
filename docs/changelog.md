@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-30 03:29 [progress]
+
+`./install.sh <domain>` and `docker compose up --wait` install the site on a server. One `docker-compose.yml` in the root replaces the Compose files in `deploy/`, and its profiles choose the optional services. The front gets its certificate itself. CI publishes the images, so a server builds nothing. `scripts/` backs up and restores, and the checks moved to `checks/`. `.env` moved to the root, where `LIVEC_DOMAIN` replaces `LIVEC_SITE` and `LIVEKIT_PUBLIC_URL`. Verified with all checks. Not verified: a public certificate, and WebRTC from outside.
+
 ## 2026-12-29 09:44 [progress]
 
 Signing in has its own address, `/login`, for guests and for every page that needs it. It leads back to the page it was opened from, and only to pages of this site. Guests can change the theme and have a sign-in button in the header of the room. Verified with the web tests, and with the web and users checks on private services.
@@ -26,7 +30,7 @@ The service is split into modules by subject, each with its routes, rules and da
 
 ## 2026-12-29 01:47 [progress]
 
-The repository has the directory layout of bks: `crates/livec-api`, `migrations`, `apps/web` in a Bun workspace, the page frame in `shared/components/shell`, the `Dockerfile` in the root, and `AGENTS.md`. The package files name version, license, repository and the version of Bun. Behaviour did not change. This completes 20261229-0139-directory-layout.
+The repository has a new directory layout: `crates/livec-api`, `migrations`, `apps/web` in a Bun workspace, the page frame in `shared/components/shell`, the `Dockerfile` in the root, and `AGENTS.md`. The package files name version, license, repository and the version of Bun. Behaviour did not change. This completes 20261229-0139-directory-layout.
 
 ## 2026-12-28 14:51 [progress]
 

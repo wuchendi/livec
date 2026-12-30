@@ -12,7 +12,7 @@ scrape_configs:
     static_configs: [{ targets: ["api:8081"] }]
   - job_name: srs
     static_configs: [{ targets: ["srs:9972"] }]
-  # Down unless compose.cohost.yml is in use
+  # Down without the profile cohost
   - job_name: livekit
     static_configs: [{ targets: ["livekit:6789"] }]
   - job_name: egress
