@@ -3,7 +3,7 @@ import type { PictureSettings } from '../settings'
 import { DEFAULTS } from '../settings'
 import { createEngine } from './engine'
 import type { Canvas, Picture } from './painter'
-import { outputSize } from './painter'
+import { chooseMode, outputSize } from './painter'
 
 const painter = vi.hoisted(() => ({
   setImage: vi.fn(),
@@ -103,6 +103,28 @@ it('decodes an image once, and replaces a broken one', async () => {
   expect(bitmap.close).toHaveBeenCalledOnce()
   await engine.change(change(3, { background: 'image', image }, 2))
   expect(painter.setImage).toHaveBeenLastCalledWith(undefined)
+})
+
+it('has no image before one is chosen, and none after it was taken away', async () => {
+  const bitmap = { width: 100, height: 50, close: vi.fn() }
+  vi.stubGlobal('createImageBitmap', vi.fn().mockResolvedValue(bitmap))
+  const engine = createEngine({} as Canvas)
+  await engine.change(change(1, { background: 'image' }))
+  expect(engine.draw(camera, 1280, 720)?.id).toBe(1)
+  const image = new Blob(['picture'])
+  await engine.change(change(2, { background: 'image', image }, 1))
+  await engine.change(change(3, { background: 'image' }, 2))
+  expect(painter.setImage.mock.calls).toEqual([
+    [undefined],
+    [bitmap],
+    [undefined],
+  ])
+})
+
+it('replaces a missing image by the gradient, never by the room', () => {
+  expect(chooseMode('image', false)).toBe(chooseMode('gradient', false))
+  expect(chooseMode('image', true)).not.toBe(chooseMode('gradient', true))
+  expect(chooseMode('image', false)).not.toBe(chooseMode('none', false))
 })
 
 it('searches the person less often on a slow device, but at once in another view', async () => {
