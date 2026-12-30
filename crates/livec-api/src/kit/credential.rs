@@ -24,6 +24,32 @@ pub fn unix_now() -> u64 {
 const CONNECTION: &str = "connection";
 const PASS: &str = "pass";
 
+/// What the signed path of a file opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignedFile {
+    Live(Stream),
+    /// A replay of the room.
+    Replay(Uuid),
+    Clip {
+        room: Uuid,
+        id: Uuid,
+    },
+    /// The MP4 file of a replay or clip.
+    Download {
+        room: Uuid,
+        id: Uuid,
+    },
+}
+
+impl SignedFile {
+    pub fn room(self) -> Uuid {
+        match self {
+            Self::Live(stream) => stream.room,
+            Self::Replay(room) | Self::Clip { room, .. } | Self::Download { room, .. } => room,
+        }
+    }
+}
+
 /// Signs addresses and passes. A signature opens only what it was made for.
 #[derive(Clone)]
 pub struct PlaybackSigner(Hmac<Sha256>);
@@ -80,27 +106,49 @@ impl PlaybackSigner {
         self.playlist("replay", &format!("{room}/{broadcast}"), expires)
     }
 
-    /// The signature is a directory, so it also covers the segments next to the playlist.
-    fn playlist(&self, kind: &str, subject: &str, expires: u64) -> String {
-        format!("/{kind}/{subject}/{expires}/{}/index.m3u8", self.sign(kind, subject, &expires.to_string()))
+    /// Path of the playlist of a clip.
+    pub fn clip(&self, room: Uuid, clip: Uuid, expires: u64) -> String {
+        self.playlist("clip", &format!("{room}/{clip}"), expires)
     }
 
-    /// Gives the stream of a playlist or segment when its path is signed; for a replay, the original of its room.
-    pub fn verify_file(&self, path: &str, now: u64) -> Option<Stream> {
+    /// Path of the MP4 file of a replay or clip.
+    pub fn download(&self, room: Uuid, id: Uuid, expires: u64) -> String {
+        self.file("download", &format!("{room}/{id}"), expires, &format!("{id}.mp4"))
+    }
+
+    fn playlist(&self, kind: &str, subject: &str, expires: u64) -> String {
+        self.file(kind, subject, expires, "index.m3u8")
+    }
+
+    /// The signature is a directory, so it also covers the segments next to a playlist.
+    fn file(&self, kind: &str, subject: &str, expires: u64, name: &str) -> String {
+        format!("/{kind}/{subject}/{expires}/{}/{name}", self.sign(kind, subject, &expires.to_string()))
+    }
+
+    /// Tells what the path of a file opens, when it is signed.
+    pub fn verify_file(&self, path: &str, now: u64) -> Option<SignedFile> {
         let parts: Vec<&str> = path.split('/').collect();
-        let (kind, stream, subject, [expires, signature, file]) = match parts[..] {
-            ["", kind @ ("live" | "low"), stream, ref rest @ ..] => (kind, stream, stream.to_owned(), rest.try_into().ok()?),
-            ["", "replay", room, broadcast, ref rest @ ..] => {
-                ("replay", room, format!("{room}/{broadcast}"), rest.try_into().ok()?)
+        let (kind, subject, opened, [expires, signature, name]) = match parts[..] {
+            ["", kind @ ("live" | "low"), stream, ref rest @ ..] => {
+                (kind, stream.to_owned(), SignedFile::Live(stream.parse().ok()?), rest.try_into().ok()?)
+            }
+            ["", kind @ ("replay" | "clip" | "download"), room, id, ref rest @ ..] => {
+                let subject = format!("{room}/{id}");
+                let (room, id) = (room.parse().ok()?, id.parse().ok()?);
+                let opened = match kind {
+                    "replay" => SignedFile::Replay(room),
+                    "clip" => SignedFile::Clip { room, id },
+                    _ => SignedFile::Download { room, id },
+                };
+                (kind, subject, opened, rest.try_into().ok()?)
             }
             _ => return None,
         };
         // Anything else, such as an encoded slash, could lead out of the directory
-        let is_plain = file.starts_with(|c: char| c.is_ascii_alphanumeric())
-            && file.chars().all(|c| c.is_ascii_alphanumeric() || "-.".contains(c));
+        let is_plain = name.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || "-.".contains(c));
         let is_valid = expires.parse::<u64>().is_ok_and(|expires| expires > now);
-        let is_open = is_plain && is_valid && self.is_signed(kind, &subject, expires, signature);
-        is_open.then(|| stream.parse().ok()).flatten()
+        (is_plain && is_valid && self.is_signed(kind, &subject, expires, signature)).then_some(opened)
     }
 }
 
@@ -116,22 +164,33 @@ mod tests {
     fn file_signature_covers_the_directory() {
         let signer = PlaybackSigner::new("secret");
         let (room, broadcast) = (Uuid::new_v4(), Uuid::new_v4());
-        let (original, low) = (Stream::from(room), Stream { room, quality: Some(720) });
-        let paths =
-            [(signer.live(room, 100), original), (signer.live(low, 100), low), (signer.replay(room, broadcast, 100), original)];
-        for (path, stream) in paths {
-            assert_eq!(signer.verify_file(&path, 99), Some(stream));
-            assert_eq!(signer.verify_file(&path.replace("index.m3u8", "0-00001.ts"), 99), Some(stream));
+        let low = Stream { room, quality: Some(720) };
+        let paths = [
+            (signer.live(room, 100), SignedFile::Live(room.into())),
+            (signer.live(low, 100), SignedFile::Live(low)),
+            (signer.replay(room, broadcast, 100), SignedFile::Replay(room)),
+            (signer.clip(room, broadcast, 100), SignedFile::Clip { room, id: broadcast }),
+            (signer.download(room, broadcast, 100), SignedFile::Download { room, id: broadcast }),
+        ];
+        for (path, opened) in paths {
+            let name = path.rsplit('/').next().unwrap();
+            assert_eq!(signer.verify_file(&path, 99), Some(opened));
+            assert_eq!(opened.room(), room);
+            assert_eq!(signer.verify_file(&path.replace(name, "0-00001.ts"), 99), Some(opened));
             assert_eq!(signer.verify_file(&path, 100), None, "expired");
             assert_eq!(signer.verify_file(&path.replace("/100/", "/200/"), 99), None, "changed expiry");
-            for id in [room, broadcast].map(|id| id.to_string()).iter().filter(|id| path.contains(*id)) {
+            let directory = path.strip_suffix(name).unwrap();
+            for id in [room, broadcast].map(|id| id.to_string()).iter().filter(|id| directory.contains(*id)) {
                 assert_eq!(signer.verify_file(&path.replace(id, &Uuid::new_v4().to_string()), 99), None, "other id");
             }
             for file in ["..", "../index.m3u8", "..%2findex.m3u8", "", "a?b"] {
-                assert_eq!(signer.verify_file(&path.replace("index.m3u8", file), 99), None, "{file}");
+                assert_eq!(signer.verify_file(&format!("{directory}{file}"), 99), None, "{file}");
             }
         }
-        assert!(["/live/x", "/replay/x/y", "/"].iter().all(|path| signer.verify_file(path, 99).is_none()), "malformed");
+        assert!(
+            ["/live/x", "/replay/x/y", "/clip/x/y", "/download/x", "/"].iter().all(|path| signer.verify_file(path, 99).is_none()),
+            "malformed"
+        );
     }
 
     #[test]
@@ -141,13 +200,19 @@ mod tests {
         let query = signer.query(room, "", 100);
         let connection = query.split("sig=").nth(1).unwrap();
         let signature = |path: &str| path.rsplit('/').nth(1).unwrap().to_owned();
-        let (live, replay) = (signer.live(room, 100), signer.replay(room, other, 100));
+        let files = [
+            signer.live(room, 100),
+            signer.replay(room, other, 100),
+            signer.clip(room, other, 100),
+            signer.download(room, other, 100),
+        ];
 
         assert!(signer.verify(room, &query, 99));
-        for (path, wrong) in [(&live, &replay), (&replay, &live)] {
+        for path in &files {
             assert!(!signer.verify(room, &format!("exp=100&sig={}", signature(path)), 99), "{path} as a connection");
-            for wrong in [connection, &signature(wrong)] {
-                assert_eq!(signer.verify_file(&path.replace(&signature(path), wrong), 99), None, "{path} with {wrong}");
+            let others = files.iter().filter(|other| *other != path).map(|other| signature(other));
+            for wrong in others.chain([connection.to_owned()]) {
+                assert_eq!(signer.verify_file(&path.replace(&signature(path), &wrong), 99), None, "{path} with {wrong}");
             }
         }
         for kind in ["connection", "pass", "other", ""] {

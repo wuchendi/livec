@@ -19,13 +19,16 @@ use crate::{
     app::{App, AppState},
     auth::Visitor,
     error::ApiError,
-    kit::{credential::unix_now, stream::Stream},
+    kit::{
+        credential::{SignedFile, unix_now},
+        stream::Stream,
+    },
     modules::room::{Holder, Mode},
 };
 pub(crate) use players::Players;
 pub use transcoder::{Transcoder, Transcoding};
 
-/// HLS and replays are checked for every file, so this has to cover a whole show with breaks.
+/// HLS, replays and downloads are checked for every file, so this has to cover a whole show with breaks.
 pub(crate) const FILES_SECONDS: u64 = 12 * 3600;
 /// FLV and WHEP addresses are checked once, when the player connects.
 const CONNECTION_SECONDS: u64 = 300;
@@ -66,16 +69,32 @@ async fn lower_quality(
     Ok(Json(addresses(&app, stream, room.mode, &holder)))
 }
 
-/// Tells the front whether the path of an HLS file is signed and the viewer may still enter the room.
+/// Tells the front whether the path of a file is signed and the viewer may still have it: the files of a room are for who may
+/// enter it, and MP4 files only for who manages it.
 async fn authorize_files(State(app): AppState, headers: HeaderMap) -> Result<StatusCode, ApiError> {
     let path = headers.get("x-forwarded-uri").and_then(|v| v.to_str().ok()).unwrap_or_default();
-    let Some(stream) = app.signer.verify_file(path, unix_now()) else { return Ok(StatusCode::UNAUTHORIZED) };
-    let room = app.store.room(stream.room).ok_or(ApiError::NO_ROOM)?;
-    // Open rooms do not need the cookies
-    if room.admit(&Holder::default(), None).is_err() {
+    let Some(file) = app.signer.verify_file(path, unix_now()) else { return Ok(StatusCode::UNAUTHORIZED) };
+    let room = app.store.room(file.room()).ok_or(ApiError::NO_ROOM)?;
+    let owner = room.owner_id;
+    if let SignedFile::Download { .. } = file {
+        let user = Visitor::of(&app, &headers, room).await?.user.ok_or(ApiError::SIGNED_OUT)?;
+        if !user.can_manage(owner) {
+            return Err(ApiError::FORBIDDEN);
+        }
+    } else if room.admit(&Holder::default(), None).is_err() {
+        // Open rooms do not need the cookies
         Visitor::of(&app, &headers, room).await?;
     }
-    app.transcoder.watched(stream);
+    match file {
+        SignedFile::Live(stream) => {
+            app.transcoder.watched(stream);
+        }
+        SignedFile::Replay(_) => {}
+        // Deleted ones close at once, before their files are gone
+        SignedFile::Clip { room, id } | SignedFile::Download { room, id } => {
+            app.store.media(room, id).await?.ok_or(ApiError::NO_REPLAY)?;
+        }
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

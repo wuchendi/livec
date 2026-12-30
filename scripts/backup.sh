@@ -7,6 +7,7 @@ mkdir -p "$dir.partial"
 trap 'echo "the backup failed; $dir.partial is incomplete" >&2' ERR
 # The database first: a recording added in between is then only an extra file, not a replay without its file
 postgres pg_dump -Fc -n public -d "$database" >"$dir.partial/database.dump"
-recordings tar -cC /recordings . >"$dir.partial/recordings.tar"
+# MP4 files can be made again
+recordings tar -cC /recordings --exclude=./downloads . >"$dir.partial/recordings.tar"
 mv "$dir.partial" "$dir"
 echo "saved in $dir"

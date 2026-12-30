@@ -38,6 +38,9 @@ export interface Entry {
     is_password_reset?: boolean
     reason?: string
     duration_ms?: number | null
+    /** Range of a clip in its replay. */
+    start_ms?: number
+    end_ms?: number
     /** Recorded files that a replay lacks. */
     missing_parts?: number
     channel?: ChannelKind
@@ -62,6 +65,7 @@ export const KINDS = {
   room: '房间',
   chat: '聊天',
   replay: '回放',
+  clip: '片段',
   user: '用户',
   notification: '通知',
   report: '举报',
@@ -98,6 +102,9 @@ const ACTIONS: Record<string, string> = {
   'replay.ready': '回放生成',
   'replay.fail': '回放生成失败',
   'replay.delete': '回放删除',
+  'clip.create': '剪辑片段',
+  'clip.rename': '重命名片段',
+  'clip.delete': '删除片段',
   'user.create': '新建用户',
   'user.update': '修改用户',
   'user.ban': '封禁用户',
@@ -178,6 +185,8 @@ export function detailText({ detail }: Entry): string {
     detail.access && `访问权限：${ACCESS_LABELS[detail.access]}`,
     detail.source && `来源：${SOURCES[detail.source] ?? detail.source}`,
     detail.duration_ms && `时长：${formatDuration(detail.duration_ms)}`,
+    detail.end_ms !== undefined &&
+      `范围：${formatDuration(detail.start_ms ?? 0)} 到 ${formatDuration(detail.end_ms)}`,
     detail.missing_parts && `缺少片段：${detail.missing_parts} 个`,
     detail.channel && `通道：${KIND_LABELS[detail.channel]}`,
     detail.kind && `对象：${REPORT_KINDS[detail.kind]}`,

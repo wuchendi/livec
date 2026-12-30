@@ -51,11 +51,11 @@
 		}
 	}
 
-	# /live/<room>/<expiry>/<signature>/<file>, /low/<room>-<quality>/<expiry>/<signature>/<file> and
-	# /replay/<room>/<broadcast>/<expiry>/<signature>/<file>. The service checks every file, with the cookies of the viewer
+	# /live/<room>/<expiry>/<signature>/<file>, /low/<room>-<quality>/<expiry>/<signature>/<file>, and /replay, /clip or
+	# /download with /<room>/<id>/<expiry>/<signature>/<file>. The service checks every request, with the cookies of the viewer
 	@files {
 		method GET HEAD
-		path_regexp file ^/(?:(live|low)|(replay)/[0-9a-f-]{36})/([0-9a-f-]{36}(?:-\d+)?)/\d+/[0-9a-f]+/([\w.-]+)$
+		path_regexp file ^/(?:(live|low)|(replay|clip|download)/[0-9a-f-]{36})/([0-9a-f-]{36}(?:-\d+)?)/\d+/[0-9a-f]+/([\w.-]+)$
 	}
 	handle @files {
 		route {
@@ -70,6 +70,17 @@
 			}
 			handle_path /replay/* {
 				root /recordings/ready
+				file_server
+			}
+			handle_path /clip/* {
+				root /recordings/clips
+				file_server
+			}
+			# The MP4 file of a replay or clip
+			handle /download/* {
+				header Content-Disposition attachment
+				root /recordings/downloads
+				rewrite /{re.file.3}.mp4
 				file_server
 			}
 		}
@@ -116,7 +127,7 @@
 		reverse_proxy livekit:7880
 	}
 
-	@media path /live/* /low/* /replay/* /rtc/* /livekit/*
+	@media path /live/* /low/* /replay/* /clip/* /download/* /rtc/* /livekit/*
 	handle @media {
 		respond 404
 	}
