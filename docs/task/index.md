@@ -71,3 +71,4 @@ Each task is a single line linking to its detail file. All detailed information 
 - [ ] [**20261230-0917-clips-and-downloads Cut clips and download replays**](20261230-0917-clips-and-downloads.md) `P2`
 - [ ] [**20261230-0917-meeting-service Add meetings to the service**](20261230-0917-meeting-service.md) `P2`
 - [ ] [**20261230-0917-meeting-web Add meetings to the web app**](20261230-0917-meeting-web.md) `P2`
+- [-] [**20261230-1325-frozen-flv-picture Notice an FLV picture that stands still**](20261230-1325-frozen-flv-picture.md) `P1`
