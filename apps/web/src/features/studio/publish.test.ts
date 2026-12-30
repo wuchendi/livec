@@ -96,6 +96,20 @@ it('reconnects with a new credential after the connection failed', async () => {
   expect(connections).toHaveLength(2)
 })
 
+it('goes on when the sound is replaced again and again', async () => {
+  service()
+  const session = new AbortController()
+  const { update } = await publish('r1', stream, session.signal, onConnected)
+  const updates = [1, 2, 3].map(() => {
+    tracks = [tracks[0]!, { kind: 'audio' }]
+    return update()
+  })
+  await Promise.all(updates)
+  expect(connections).toHaveLength(1)
+  expect(connections[0]!.sent[1]).toBe(tracks[1])
+  session.abort()
+})
+
 it('rejects and closes when publishing is refused', async () => {
   service(403)
   await expect(

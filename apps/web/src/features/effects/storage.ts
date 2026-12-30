@@ -65,7 +65,8 @@ export const imageRead = Promise.resolve()
     if (picture.image) return
     if (image) changePicture({ image })
     else if (picture.background === 'image')
-      changePicture({ background: DEFAULTS.picture.background })
+      // Without a background, the room would show without a word
+      changePicture({ background: 'gradient' })
   })
 
 /** Where the browser refuses to store, the choices hold for the page. */

@@ -32,7 +32,13 @@ export function useOwnOutputs(isNeeded: boolean) {
       if (signal.aborted) return release()
       signal.addEventListener('abort', release)
       camera.addEventListener('ended', () => stop(CAMERA_ENDED))
-      const effects = await startEffects(devices, signal, setOutputs)
+      const effects = await startEffects(
+        devices,
+        signal,
+        // Nobody else sees this picture
+        (proceed) => proceed(),
+        setOutputs,
+      )
       setOutputs(effects.outputs)
     }
     start().catch((error) => stop(explain(error)))

@@ -58,7 +58,7 @@ export function EffectsDialog({ outputs, isDisabled }: Props) {
               <Preview
                 label="特效预览"
                 track={picture.track}
-                state={picture.state}
+                notice={shown?.notice}
               />
             )}
             {own.error ? (

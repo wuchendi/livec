@@ -1,6 +1,7 @@
 import { toast } from 'sonner'
 import type { Devices } from './devices'
-import type { PictureOutput, PictureState } from './picture'
+import { goOn, needsConsent } from './failure'
+import type { PictureOutput } from './picture'
 import { startPicture } from './picture'
 import type { Settings } from './settings'
 import { startSound } from './sound'
@@ -11,54 +12,54 @@ export interface Outputs {
   picture?: PictureOutput
   /** Missing without a microphone. */
   sound?: MediaStreamTrack
+  /** What the user has to know about the picture. */
+  notice?: string
 }
 
 export interface Effects {
   readonly outputs: Outputs
-  /** Before another camera opens, because phones often allow only one. */
-  releaseCamera: () => void
+  /** Resolves when another camera can open, because phones often allow only one. */
+  releaseCamera: () => Promise<void>
   setCamera: (camera: MediaStreamTrack) => void
-}
-
-export const STATE_TEXTS: Partial<Record<PictureState, string>> = {
-  reduced: '设备速度不够，特效已简化',
-  failed: '特效已停止，现在是摄像头的原始画面',
 }
 
 /**
  * Puts the stored settings on camera and microphone, and follows their changes until the signal aborts.
- * Resolves with the first outputs. Rejects when the signal aborts before. The caller owns the devices.
+ * Resolves with the first outputs. If these would show a room that should be hidden, it calls `onConsentNeeded` and waits for `proceed`.
+ * Rejects when the signal aborts before. The caller owns the devices.
  */
 export async function startEffects(
   { camera, microphone, sound: openedWith }: Devices,
   signal: AbortSignal,
+  onConsentNeeded: (proceed: () => void) => void,
   onChange: (outputs: Outputs) => void,
 ): Promise<Effects> {
   await imageRead
   signal.throwIfAborted()
   let applied: Settings = { ...readSettings(), sound: openedWith }
   let isStarted = false
-  let state: PictureState | undefined
+  let notice: string | undefined
 
-  function tell(picture?: PictureOutput) {
-    if (picture?.state === state) return
-    state = picture?.state
-    const text = state && STATE_TEXTS[state]
-    if (text) toast.warning(text)
+  function outputs(): Outputs {
+    const shown = picture && goOn(picture.output, applied.picture)
+    return { ...shown, sound: sound?.track }
   }
-  const outputs = (): Outputs => ({
-    picture: picture?.output,
-    sound: sound?.track,
-  })
+  function tell() {
+    const next = outputs().notice
+    if (next && next !== notice) toast.warning(next)
+    notice = next
+  }
   function changed() {
     if (!isStarted) return
-    tell(picture?.output)
+    tell()
     onChange(outputs())
   }
   function follow(next: Settings) {
     const former = applied
     applied = next
     if (next.picture !== former.picture) picture?.change(next.picture)
+    // The same failure can mean something else with other settings
+    if (outputs().notice !== notice) changed()
     if (next.sound !== former.sound) sound?.change(next.sound)
   }
 
@@ -72,15 +73,23 @@ export async function startEffects(
       }),
   ])
   signal.throwIfAborted()
+  if (picture && needsConsent(picture.output, applied.picture)) {
+    await new Promise<void>((proceed, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason))
+      onConsentNeeded(proceed)
+    })
+    // The user has just read it
+    notice = outputs().notice
+  }
   isStarted = true
-  tell(picture?.output)
+  tell()
   signal.addEventListener('abort', watchSettings(follow))
   follow(readSettings())
   return {
     get outputs() {
       return outputs()
     },
-    releaseCamera: () => picture?.releaseCamera(),
+    releaseCamera: async () => picture?.releaseCamera(),
     setCamera: (camera) => picture?.setCamera(camera),
   }
 }

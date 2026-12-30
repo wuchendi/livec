@@ -8,16 +8,25 @@ import type { PictureSettings } from '@/features/effects/settings'
 /** Stand-ins for the media classes that the test environment lacks. */
 export class FakeTrack extends EventTarget {
   isStopped = false
-  enabled = true
+  private isEnabled = true
   constructor(
     readonly kind: 'video' | 'audio',
     private settings: MediaTrackSettings = {},
   ) {
     super()
   }
+  get enabled() {
+    return this.isEnabled
+  }
+  set enabled(isEnabled) {
+    this.isEnabled = isEnabled
+  }
+  /** Tells whether sound comes out, also when `enabled` is hidden. */
+  isSilent = () => !this.isEnabled || this.isStopped
   getSettings = () => this.settings
   getConstraints = (): MediaTrackConstraints => ({})
   applyConstraints = async (_: MediaTrackConstraints) => {}
+  clone = () => new FakeTrack(this.kind, this.settings)
   stop() {
     this.isStopped = true
   }
@@ -107,7 +116,8 @@ export class FakePicture {
       this.isStopped = true
       this.reject(signal.reason)
     })
-    if (settings.filter === 'none') this.show(camera, 'plain')
+    if (settings.filter === 'none' && settings.background === 'none')
+      this.show(camera, 'plain')
   }
   /** Use it for `startPicture`. */
   static start = (...args: ConstructorParameters<typeof FakePicture>) =>
@@ -119,7 +129,7 @@ export class FakePicture {
     else this.onChange(this.output)
   }
   change = (settings: PictureSettings) => void this.settings.push(settings)
-  releaseCamera = () => {
+  releaseCamera = async () => {
     this.isReleased = true
   }
   setCamera = (camera: MediaStreamTrack) => {

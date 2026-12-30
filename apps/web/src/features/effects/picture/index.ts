@@ -15,8 +15,8 @@ export interface PictureEffects {
   readonly output: PictureOutput
   /** The former picture goes on until the first one with these settings. Tries again after a failure. */
   change: (settings: PictureSettings) => void
-  /** Stops the own copy of the camera, before another one opens: phones often allow only one. */
-  releaseCamera: () => void
+  /** Stops the own copy of the camera. Resolves when another one can open: phones often allow only one. */
+  releaseCamera: () => Promise<void>
   setCamera: (camera: MediaStreamTrack) => void
   stop: () => void
 }
@@ -121,7 +121,7 @@ export function startPicture(
     change(next) {
       if (!isStopped) apply(next)
     },
-    releaseCamera: () => way?.releaseCamera(),
+    releaseCamera: async () => way?.releaseCamera(),
     setCamera(next) {
       if (isStopped) return
       camera = next

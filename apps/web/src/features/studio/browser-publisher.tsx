@@ -2,6 +2,7 @@ import { useMutation } from '@tanstack/react-query'
 import { MonitorIcon, SwitchCameraIcon, VideoIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
+import { Consent } from '@/features/effects/consent'
 import type { Facing } from '@/features/effects/devices'
 import { CAMERA_ENDED, isPhone } from '@/features/effects/devices'
 import { EffectsDialog } from '@/features/effects/effects-dialog'
@@ -22,6 +23,8 @@ const STATS_MS = 2000
 export function BrowserPublisher({ roomId }: { roomId: string }) {
   const [capture, setCapture] = useState<Capture | null>(null)
   const [outputs, setOutputs] = useState<Outputs>()
+  /** Set while the user has to agree to show the room. */
+  const [proceed, setProceed] = useState<(() => void) | null>(null)
   const [publication, setPublication] = useState<Publication | null>(null)
   const [isConnected, setIsConnected] = useState(false)
   const session = useRef<AbortController>(undefined)
@@ -43,6 +46,7 @@ export function BrowserPublisher({ roomId }: { roomId: string }) {
         opened.release()
         setCapture(null)
         setOutputs(undefined)
+        setProceed(null)
         setPublication(null)
         setIsConnected(false)
       }
@@ -53,15 +57,21 @@ export function BrowserPublisher({ roomId }: { roomId: string }) {
       setCapture(opened)
       let published: Publication | undefined
       try {
-        const produced = await produce(opened, signal, (outputs) => {
-          setOutputs(outputs)
-          published?.update().catch((error) => {
-            if (signal.aborted) return
-            current.abort()
-            toast.error(explain(error))
-          })
-        })
+        const produced = await produce(
+          opened,
+          signal,
+          (proceed) => setProceed(() => proceed),
+          (outputs) => {
+            setOutputs(outputs)
+            published?.update().catch((error) => {
+              if (signal.aborted) return
+              current.abort()
+              toast.error(explain(error))
+            })
+          },
+        )
         effects.current = produced.effects
+        setProceed(null)
         setOutputs(produced.effects.outputs)
         published = await publish(
           roomId,
@@ -128,9 +138,10 @@ export function BrowserPublisher({ roomId }: { roomId: string }) {
         <Preview
           label="推流预览"
           track={outputs.picture?.track ?? capture.picture}
-          state={outputs.picture?.state}
+          notice={outputs.notice}
         />
       )}
+      {proceed && <Consent onProceed={proceed} />}
       {capture?.notice && (
         <p role="status" className="text-sm text-destructive">
           {capture.notice}
@@ -142,7 +153,7 @@ export function BrowserPublisher({ roomId }: { roomId: string }) {
             <p className="mr-auto text-sm text-muted-foreground tabular-nums">
               <span role="status">
                 {!outputs
-                  ? '正在准备特效…'
+                  ? !proceed && '正在准备特效…'
                   : isConnected
                     ? '正在推流'
                     : '正在连接…'}

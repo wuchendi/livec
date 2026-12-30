@@ -157,6 +157,46 @@ it('gives the microphone when the graph fails', async () => {
   expect((await start(input, LOUD)).track).toBe(input)
 })
 
+it('is silent at volume 0 without a running audio context', async () => {
+  vi.useFakeTimers()
+  FakeAudioContext.next = 'suspended'
+  const input = microphone()
+  const starting = start(input, { ...PLAIN, volume: 0 })
+  await vi.advanceTimersByTimeAsync(1000)
+  const sound = await starting
+  const silence = sound.track as unknown as FakeTrack
+  expect(silence).not.toBe(input)
+  expect(silence.isSilent()).toBe(true)
+  // Receivers would lose the sound of a stopped track
+  expect(silence.isStopped).toBe(false)
+  expect(silence.enabled).toBe(true)
+  expect(input.isSilent()).toBe(false)
+  sound.change({ ...PLAIN, volume: 0.5 })
+  expect(sound.track).toBe(input)
+  sound.change({ ...PLAIN, volume: 0 })
+  await vi.waitFor(() => expect(sound.track).toBe(silence))
+  // Unmuting stays silent, and muting carries over
+  sound.track.enabled = true
+  expect(silence.isSilent()).toBe(true)
+  sound.track.enabled = false
+  sound.change(PLAIN)
+  await vi.waitFor(() => expect(sound.track).toBe(input))
+  expect(input.enabled).toBe(false)
+  sound.stop()
+  expect(silence.isStopped).toBe(true)
+})
+
+it('is silent at volume 0 when the graph fails', async () => {
+  vi.stubGlobal('AudioContext', undefined)
+  const input = microphone()
+  const sound = await start(input, { ...PLAIN, volume: 0 })
+  expect((sound.track as unknown as FakeTrack).isSilent()).toBe(true)
+  sound.change(LOUD)
+  await vi.waitFor(() => expect(sound.track).toBe(input))
+  sound.change({ ...PLAIN, volume: 0 })
+  await vi.waitFor(() => expect(sound.track).not.toBe(input))
+})
+
 it('keeps the microphone when the browser follows the noise suppression', async () => {
   const input = microphone()
   input.applyConstraints = async ({ noiseSuppression }) => {

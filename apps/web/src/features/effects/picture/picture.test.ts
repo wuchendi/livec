@@ -21,7 +21,7 @@ class Camera extends FakeTrack {
   constructor() {
     super('video')
   }
-  clone() {
+  clone = () => {
     const copy = new Camera()
     this.copies.push(copy)
     return copy
@@ -192,12 +192,32 @@ it('keeps the output for another camera, and stops only its own copies', async (
 
 it('closes its copy before another camera opens, and keeps the output', async () => {
   const effects = await start()
-  effects.releaseCamera()
+  await effects.releaseCamera()
   expect(camera.copies[0]!.isStopped).toBe(true)
-  expect(worker().types().at(-1)).toBe('release')
   expect(made[0]!.isStopped).toBe(false)
   effects.setCamera(asTrack(new Camera()))
   expect(worker().types().at(-1)).toBe('camera')
+})
+
+it('waits until a worker has closed the copy that moved there', async () => {
+  vi.stubGlobal('MediaStreamTrackGenerator', undefined)
+  const starting = startPicture(asTrack(camera), WARM, onChange)
+  worker().answer({ ...READY, hasTracks: true })
+  worker().answer({ type: 'track', track: asTrack(new FakeTrack('video')) })
+  worker().answer(drawn(1))
+  const effects = await starting
+  const isFree = vi.fn()
+  void effects.releaseCamera().then(isFree)
+  await vi.advanceTimersByTimeAsync(100)
+  expect(worker().types().at(-1)).toBe('release')
+  expect(isFree).not.toHaveBeenCalled()
+  worker().answer({ type: 'released' })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(isFree).toHaveBeenCalled()
+  // A worker that is gone holds no camera
+  const release = effects.releaseCamera()
+  effects.stop()
+  await release
 })
 
 it('stops with the signal, also before the first picture', async () => {

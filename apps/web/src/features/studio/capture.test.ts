@@ -22,14 +22,16 @@ beforeEach(() => {
   getDisplayMedia.mockReset()
   sources = []
   isClosed = false
-  vi.mocked(startEffects).mockImplementation(async (devices, _, listener) => {
-    outputs = {
-      picture: devices.camera && { track: devices.camera, state: 'plain' },
-      sound: devices.microphone,
-    }
-    onChange = listener
-    return effects
-  })
+  vi.mocked(startEffects).mockImplementation(
+    async (devices, _, __, listener) => {
+      outputs = {
+        picture: devices.camera && { track: devices.camera, state: 'plain' },
+        sound: devices.microphone,
+      }
+      onChange = listener
+      return effects
+    },
+  )
   vi.stubGlobal('MediaStream', FakeStream)
   vi.stubGlobal(
     'AudioContext',
@@ -58,7 +60,7 @@ beforeEach(() => {
 const camera = () => new FakeStream([new FakeTrack('video')])
 
 const asTrack = (track: FakeTrack) => track as unknown as MediaStreamTrack
-const releaseCamera = vi.fn()
+const releaseCamera = vi.fn(async () => {})
 const setCamera = vi.fn()
 const effects = {
   get outputs() {
@@ -80,7 +82,7 @@ it('sends the outputs of the effects, and the next ones', async () => {
   const capture = await captureCamera('user')
   const listener = vi.fn()
   const { signal } = new AbortController()
-  const { stream } = await produce(capture, signal, listener)
+  const { stream } = await produce(capture, signal, vi.fn(), listener)
   expect(stream.getTracks()).toEqual(opened)
   const next: Outputs = {
     picture: { track: asTrack(new FakeTrack('video')), state: 'full' },
@@ -104,7 +106,7 @@ it('mixes the processed microphone into the sound of the screen', async () => {
   const capture = await captureScreen()
   expect(capture.notice).toBeUndefined()
   const session = new AbortController()
-  const { stream } = await produce(capture, session.signal, vi.fn())
+  const { stream } = await produce(capture, session.signal, vi.fn(), vi.fn())
   const [devices] = vi.mocked(startEffects).mock.lastCall!
   expect(devices.camera).toBeUndefined()
   expect(devices.microphone).toBe(voice)
@@ -126,7 +128,7 @@ it('shares the screen without a microphone and says so', async () => {
   getUserMedia.mockRejectedValue(missing())
   const capture = await captureScreen()
   const { signal } = new AbortController()
-  const { stream } = await produce(capture, signal, vi.fn())
+  const { stream } = await produce(capture, signal, vi.fn(), vi.fn())
   expect(stream.getTracks()).toEqual(shared.getTracks())
   expect(capture.notice).toBe('没有麦克风和屏幕的声音，观众听不到声音。')
   expect(getDisplayMedia.mock.lastCall![0].video).toEqual({
@@ -155,6 +157,19 @@ it('switches the camera after closing the old one and its copy', async () => {
   expect(setCamera).toHaveBeenLastCalledWith(capture.picture)
   capture.release()
   expect(next.getTracks()[0]!.isStopped).toBe(true)
+})
+
+it('opens the next camera only when the copy of the former one is gone', async () => {
+  const { capture } = await openFront()
+  let release = () => {}
+  releaseCamera.mockReturnValueOnce(new Promise((r) => (release = r)))
+  getUserMedia.mockClear()
+  getUserMedia.mockResolvedValueOnce(camera())
+  const switching = switchCamera(capture, effects, 'user')
+  await Promise.resolve()
+  expect(getUserMedia).not.toHaveBeenCalled()
+  release()
+  expect(await switching).toBe('environment')
 })
 
 it('returns to the old camera when the other one does not open', async () => {

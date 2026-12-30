@@ -31,13 +31,18 @@ export async function startSound(
   let input = microphone
   let track = microphone
   let chain: Chain | undefined
+  let silence: MediaStreamTrack | undefined
   let { denoise } = settings
   let isStarted = false
   let isBusy = false
   let isStopped = false
 
+  /** Without a chain, only volume 0 can be obeyed. */
+  const unprocessed = () =>
+    settings.volume ? input : (silence ??= createSilence(microphone))
+
   function report() {
-    const next = chain?.isRunning() ? chain.track : input
+    const next = chain?.isRunning() ? chain.track : unprocessed()
     if (isStopped || next === track) return
     if (next === input) {
       input.enabled &&= track.enabled
@@ -90,12 +95,16 @@ export async function startSound(
       if (isStopped) return
     }
     if (settings.enhance || settings.volume !== 1) {
-      if (chain) return chain.change(settings)
+      if (chain) {
+        chain.change(settings)
+        return report()
+      }
       try {
         chain = createChain(input, settings, report)
       } catch {
-        return
+        return report()
       }
+      report()
       await chain.started
       report()
     } else {
@@ -131,9 +140,19 @@ export async function startSound(
     stop() {
       isStopped = true
       chain?.close()
+      silence?.stop()
       if (input !== microphone) input.stop()
     },
   }
+}
+
+/** A disabled copy: unlike a stopped one, it keeps the sound of the receivers open. */
+function createSilence(microphone: MediaStreamTrack) {
+  const silence = microphone.clone()
+  silence.enabled = false
+  // Hides the real switch, so that muting is remembered and unmuting stays silent
+  Object.defineProperty(silence, 'enabled', { value: true, writable: true })
+  return silence
 }
 
 type Chain = ReturnType<typeof createChain>

@@ -79,11 +79,11 @@ it.each(['{', 'null', '3', '{"picture":null,"sound":"loud"}'])(
   },
 )
 
-it('drops the background when its picture is gone', async () => {
+it('takes the gradient when the own picture is gone', async () => {
   localStorage.setItem('effects', '{"picture":{"background":"image"}}')
   const { settings, imageRead } = await visit()
   await imageRead()
-  expect(settings().picture.background).toBe('none')
+  expect(settings().picture.background).toBe('gradient')
 })
 
 it('keeps the picture that is chosen while the stored one is read', async () => {

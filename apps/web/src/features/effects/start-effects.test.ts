@@ -8,6 +8,7 @@ import {
   FakeStream,
   FakeTrack,
 } from '@/test/media'
+import type { PictureState } from './picture'
 import { startPicture } from './picture'
 import type { Settings } from './settings'
 import { DEFAULTS } from './settings'
@@ -21,6 +22,7 @@ const asTrack = (track: FakeTrack) => track as unknown as MediaStreamTrack
 const camera = asTrack(new FakeTrack('video'))
 const microphone = asTrack(new FakeTrack('audio'))
 const drawn = asTrack(new FakeTrack('video'))
+const onConsentNeeded = vi.fn<(proceed: () => void) => void>()
 const onChange = vi.fn<(outputs: Outputs) => void>()
 const LOUD = { ...DEFAULTS.sound, volume: 2 }
 const WARM: Settings = {
@@ -37,12 +39,15 @@ const start = (some: Partial<Parameters<typeof startEffects>[0]> = {}) =>
   startEffects(
     { camera, microphone, sound: DEFAULTS.sound, ...some },
     session.signal,
+    onConsentNeeded,
     onChange,
   )
 
 beforeEach(() => {
   session = new AbortController()
   onChange.mockReset()
+  onConsentNeeded.mockReset()
+  vi.restoreAllMocks()
   FakePicture.last = undefined
   FakeAudioContext.last = undefined
   vi.mocked(startPicture).mockImplementation(FakePicture.start)
@@ -120,20 +125,79 @@ it('starts nothing when it was stopped at once', async () => {
   expect(FakePicture.last).toBeUndefined()
 })
 
-it('says once when effects become simpler or stop', async () => {
+const BLUR: Settings = {
+  ...DEFAULTS,
+  picture: { ...DEFAULTS.picture, background: 'blur' },
+}
+const ROOM_SHOWN = '背景特效已停止，现在画面里能看到你的房间'
+const PLAIN_SHOWN = '特效已停止，现在是摄像头的原始画面'
+
+/** Starts with an effect, up to its first picture. */
+async function startWith(settings: Settings, state: PictureState) {
   const warning = vi.spyOn(toast, 'warning')
-  choose(WARM)
+  choose(settings)
   const starting = start()
   await vi.waitFor(() => expect(FakePicture.last).toBeDefined())
   const picture = FakePicture.last!
-  picture.show(drawn, 'full')
-  await starting
+  picture.show(state === 'failed' ? camera : drawn, state)
+  return { starting, picture, warning }
+}
+
+it('asks before the first picture shows a room that should be hidden', async () => {
+  const { starting, warning } = await startWith(BLUR, 'failed')
+  const started = vi.fn()
+  void starting.then(started)
+  await vi.waitFor(() => expect(onConsentNeeded).toHaveBeenCalledTimes(1))
+  expect(started).not.toHaveBeenCalled()
+  onConsentNeeded.mock.lastCall![0]()
+  const { outputs } = await starting
+  expect(outputs).toMatchObject({
+    picture: { track: camera, state: 'failed' },
+    notice: ROOM_SHOWN,
+  })
+  // The question said it
   expect(warning).not.toHaveBeenCalled()
-  picture.show(drawn, 'reduced')
-  picture.show(drawn, 'reduced')
-  picture.show(camera, 'failed')
-  expect(warning.mock.calls).toEqual([
-    ['设备速度不够，特效已简化'],
-    ['特效已停止，现在是摄像头的原始画面'],
-  ])
+})
+
+it('ends when it is stopped instead of the consent', async () => {
+  const { starting, picture } = await startWith(BLUR, 'failed')
+  await vi.waitFor(() => expect(onConsentNeeded).toHaveBeenCalled())
+  session.abort()
+  await expect(starting).rejects.toBe(session.signal.reason)
+  expect(picture.isStopped).toBe(true)
+})
+
+it('starts with the plain camera when another effect fails, and says so', async () => {
+  const { starting, warning } = await startWith(WARM, 'failed')
+  expect((await starting).outputs.notice).toBe(PLAIN_SHOWN)
+  expect(onConsentNeeded).not.toHaveBeenCalled()
+  expect(warning.mock.calls).toEqual([[PLAIN_SHOWN]])
+})
+
+it.each([
+  ['another effect', WARM, PLAIN_SHOWN],
+  ['a background', BLUR, ROOM_SHOWN],
+])(
+  'goes on with the plain camera when %s fails later, and says so once',
+  async (_, settings, text) => {
+    const { starting, picture, warning } = await startWith(settings, 'full')
+    await starting
+    picture.show(drawn, 'reduced')
+    picture.show(drawn, 'reduced')
+    picture.show(camera, 'failed')
+    expect(onConsentNeeded).not.toHaveBeenCalled()
+    expect(onChange).toHaveBeenLastCalledWith({
+      picture: { track: camera, state: 'failed' },
+      sound: microphone,
+      notice: text,
+    })
+    expect(warning.mock.calls).toEqual([['设备速度不够，特效已简化'], [text]])
+  },
+)
+
+it('says that the room shows when a background is chosen after a failure', async () => {
+  const { starting } = await startWith(WARM, 'failed')
+  await starting
+  choose(BLUR)
+  expect(onChange.mock.lastCall![0].notice).toBe(ROOM_SHOWN)
 })

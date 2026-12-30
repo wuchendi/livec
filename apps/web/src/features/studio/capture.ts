@@ -112,6 +112,7 @@ function put(stream: MediaStream, track: MediaStreamTrack | undefined) {
 export async function produce(
   { picture, devices, screenSound }: Capture,
   signal: AbortSignal,
+  onConsentNeeded: (proceed: () => void) => void,
   onChange: (outputs: Outputs) => void,
 ): Promise<{ stream: MediaStream; effects: Effects }> {
   const stream = new MediaStream()
@@ -121,10 +122,15 @@ export async function produce(
     if (mix) mix.setMicrophone(outputs.sound!)
     put(stream, mix?.track ?? outputs.sound ?? screenSound)
   }
-  const effects = await startEffects(devices, signal, (outputs) => {
-    update(outputs)
-    onChange(outputs)
-  })
+  const effects = await startEffects(
+    devices,
+    signal,
+    onConsentNeeded,
+    (outputs) => {
+      update(outputs)
+      onChange(outputs)
+    },
+  )
   const { sound } = effects.outputs
   if (screenSound && sound) {
     mix = mixSounds(screenSound, sound)
@@ -145,7 +151,7 @@ export async function switchCamera(
 ): Promise<Facing> {
   // Phones often allow only one open camera
   capture.picture.stop()
-  effects.releaseCamera()
+  await effects.releaseCamera()
   const open = async (facingMode: ConstrainDOMString) => {
     capture.picture = await openCamera(facingMode)
     effects.setCamera(capture.picture)

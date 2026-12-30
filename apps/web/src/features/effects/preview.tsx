@@ -1,21 +1,18 @@
 import { useEffect, useRef } from 'react'
-import type { PictureState } from './picture'
-import { STATE_TEXTS } from './start-effects'
 
 interface Props {
   label: string
   track: MediaStreamTrack
-  /** Of the effects. */
-  state?: PictureState
+  /** What happened to its effects. */
+  notice?: string
 }
 
-/** Shows a picture without sound, and what happened to its effects. */
-export function Preview({ label, track, state }: Props) {
+/** Shows a picture without sound. */
+export function Preview({ label, track, notice }: Props) {
   const element = useRef<HTMLVideoElement>(null)
   useEffect(() => {
     element.current!.srcObject = new MediaStream([track])
   }, [track])
-  const text = state && STATE_TEXTS[state]
   return (
     <>
       <video
@@ -26,9 +23,9 @@ export function Preview({ label, track, state }: Props) {
         playsInline
         aria-label={label}
       />
-      {text && (
+      {notice && (
         <p role="status" className="text-sm text-destructive">
-          {text}
+          {notice}
         </p>
       )}
     </>

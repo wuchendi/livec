@@ -8,6 +8,7 @@ import {
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { startPicture } from '@/features/effects/picture'
+import type { PictureSettings } from '@/features/effects/settings'
 import { DEFAULTS } from '@/features/effects/settings'
 import { useSettings } from '@/features/effects/storage'
 import { open, ROOM, read, serve } from '@/test/app'
@@ -29,9 +30,9 @@ let sessions: AbortSignal[]
 let streams: MediaStream[]
 const sent = () => streams.at(-1)!.getVideoTracks()[0]
 
-function chooseFilter(filter: 'none' | 'warm') {
+function choosePicture(some: Partial<PictureSettings>) {
   const { result } = renderHook(() => useSettings())
-  const picture = { ...DEFAULTS.picture, filter }
+  const picture = { ...DEFAULTS.picture, ...some }
   act(() => result.current[1]({ ...DEFAULTS, picture }))
 }
 
@@ -49,7 +50,7 @@ beforeEach(() => {
   cameras = []
   update.mockClear()
   vi.mocked(startPicture).mockImplementation(FakePicture.start)
-  chooseFilter('none')
+  choosePicture({})
   vi.stubGlobal('MediaStream', FakeStream)
   Object.defineProperty(HTMLMediaElement.prototype, 'srcObject', {
     value: null,
@@ -150,8 +151,8 @@ it('shows what is sent', async () => {
 const drawn = () => new FakeTrack('video') as unknown as MediaStreamTrack
 
 /** Clicks the camera with an effect chosen, whose first picture is not there yet. */
-async function prepare() {
-  chooseFilter('warm')
+async function prepare(some: Partial<PictureSettings> = { filter: 'warm' }) {
+  choosePicture(some)
   FakePicture.last = undefined
   open('/studio/r1')
   await user.click(await screen.findByRole('button', { name: '摄像头' }))
@@ -241,4 +242,64 @@ it('closes the camera when the page is left while effects are prepared', async (
   cleanup()
   expect(picture.isStopped).toBe(true)
   expect(cameras[0]!.isStopped).toBe(true)
+})
+
+const HIDDEN = { filter: 'warm', background: 'blur' } as const
+const plain = () => cameras.at(-1) as unknown as MediaStreamTrack
+const proceed = () => screen.findByRole('button', { name: '不用特效继续' })
+
+it('publishes a room that should be hidden only with consent, without opening the devices again', async () => {
+  const picture = await prepare(HIDDEN)
+  act(() => picture.show(plain(), 'failed'))
+  await user.click(await proceed())
+  await screen.findByText(/正在推流/)
+  expect(sent()).toBe(cameras[0])
+  expect(cameras).toHaveLength(1)
+  expect(screen.queryByRole('button', { name: '不用特效继续' })).toBeNull()
+  expect(
+    screen.getByText('背景特效已停止，现在画面里能看到你的房间'),
+  ).toBeDefined()
+})
+
+it('releases the devices when the streamer does not agree', async () => {
+  const picture = await prepare(HIDDEN)
+  act(() => picture.show(plain(), 'failed'))
+  await proceed()
+  expect(screen.queryByText('正在准备特效…')).toBeNull()
+  await user.click(screen.getByRole('button', { name: '停止推流' }))
+  expect(cameras[0]!.isStopped).toBe(true)
+  expect(screen.queryByRole('button', { name: '不用特效继续' })).toBeNull()
+  expect(publish).not.toHaveBeenCalled()
+})
+
+it('publishes without a question when another effect fails', async () => {
+  const picture = await prepare()
+  act(() => picture.show(plain(), 'failed'))
+  await screen.findByText(/正在推流/)
+  expect(sent()).toBe(cameras[0])
+})
+
+it('goes on when a background fails during the broadcast', async () => {
+  const picture = await prepare(HIDDEN)
+  act(() => picture.show(drawn(), 'full'))
+  await screen.findByText(/正在推流/)
+  act(() => picture.show(plain(), 'failed'))
+  expect(sent()).toBe(cameras[0])
+  expect(sessions[0]!.aborted).toBe(false)
+  expect(
+    (await screen.findAllByText('背景特效已停止，现在画面里能看到你的房间'))
+      .length,
+  ).toBeGreaterThan(0)
+})
+
+it('asks again when a phone returns and the background fails', async () => {
+  const picture = await prepare(HIDDEN)
+  act(() => picture.show(drawn(), 'full'))
+  await screen.findByText(/正在推流/)
+  show(true)
+  show(false)
+  await waitFor(() => expect(FakePicture.last).not.toBe(picture))
+  act(() => FakePicture.last!.show(plain(), 'failed'))
+  await user.click(await proceed())
+  await waitFor(() => expect(sessions).toHaveLength(2))
 })

@@ -107,7 +107,7 @@ it('shows the running outputs without opening anything', async () => {
     <EffectsDialog
       outputs={{
         ...outputs,
-        picture: { ...outputs.picture!, state: 'reduced' },
+        notice: '设备速度不够，特效已简化',
       }}
     />,
   )
