@@ -16,10 +16,11 @@ use uuid::Uuid;
 use super::{account::User, audit::Subject};
 use crate::{
     app::{App, AppState},
-    auth::Host,
+    auth::{Host, Visitor},
     error::ApiError,
     servers::livekit::HOST,
 };
+pub(crate) use repo::take_seats;
 pub use repo::{Accepted, Member};
 
 pub(crate) fn router() -> Router<Arc<App>> {
@@ -73,8 +74,8 @@ async fn mute(Host(user): Host, State(app): AppState, Path((id, member)): Path<(
 }
 
 /// Asks the streamer for a seat.
-async fn request_seat(user: User, State(app): AppState, Path(id): Path<Uuid>) -> Result<StatusCode, ApiError> {
-    let stage = app.active_stage(id)?;
+async fn request_seat(user: User, Visitor { room, .. }: Visitor, State(app): AppState) -> Result<StatusCode, ApiError> {
+    let stage = room.stage().ok_or(ApiError::NO_BROADCAST)?;
     if !app.seat_limit.allow(user.id) {
         return Err(ApiError::too_many("too_many_requests"));
     }
@@ -83,8 +84,8 @@ async fn request_seat(user: User, State(app): AppState, Path(id): Path<Uuid>) ->
 }
 
 /// Tells the state of the user's latest request and, once accepted, how to join.
-async fn seat(user: User, State(app): AppState, Path(id): Path<Uuid>) -> Result<Json<Value>, ApiError> {
-    let stage = app.active_stage(id)?;
+async fn seat(user: User, Visitor { room, .. }: Visitor, State(app): AppState) -> Result<Json<Value>, ApiError> {
+    let stage = room.stage().ok_or(ApiError::NO_BROADCAST)?;
     let Some(member) = app.store.seat(stage, user.id).await? else { return Ok(Json(json!({ "status": null }))) };
     if member.status != "accepted" {
         return Ok(Json(json!({ "status": member.status })));
@@ -93,6 +94,7 @@ async fn seat(user: User, State(app): AppState, Path(id): Path<Uuid>) -> Result<
     Ok(Json(json!({ "status": member.status, "url": app.stage_url, "token": token })))
 }
 
+/// Works also for those who may no longer enter.
 async fn leave(user: User, State(app): AppState, Path(id): Path<Uuid>) -> Result<StatusCode, ApiError> {
     if app.store.leave_stage(app.active_stage(id)?, user.id, Some(&user)).await? {
         app.wake.notify_one();

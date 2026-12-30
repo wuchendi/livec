@@ -24,7 +24,7 @@ use crate::{
     store::Store,
 };
 
-const SIGN_IN_WINDOW: Duration = Duration::from_secs(300);
+const PASSWORD_WINDOW: Duration = Duration::from_secs(300);
 
 pub struct Config {
     pub playback_secret: String,
@@ -67,6 +67,9 @@ pub struct App {
     pub(crate) sign_in_limit: RateLimiter<Option<IpAddr>>,
     /// Audit entries about networks that reached the limit.
     pub(crate) sign_in_notice: RateLimiter<Option<IpAddr>>,
+    /// The same for the passwords of rooms.
+    pub(crate) entry_limit: RateLimiter<Option<IpAddr>>,
+    pub(crate) entry_notice: RateLimiter<Option<IpAddr>>,
 }
 
 impl App {
@@ -91,8 +94,10 @@ impl App {
             message_limit: RateLimiter::new(5, Duration::from_secs(10)),
             message_pace: Pace::default(),
             seat_limit: RateLimiter::new(5, Duration::from_secs(60)),
-            sign_in_limit: RateLimiter::new(20, SIGN_IN_WINDOW),
-            sign_in_notice: RateLimiter::new(1, SIGN_IN_WINDOW),
+            sign_in_limit: RateLimiter::new(20, PASSWORD_WINDOW),
+            sign_in_notice: RateLimiter::new(1, PASSWORD_WINDOW),
+            entry_limit: RateLimiter::new(20, PASSWORD_WINDOW),
+            entry_notice: RateLimiter::new(1, PASSWORD_WINDOW),
         }
     }
 
