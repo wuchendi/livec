@@ -41,7 +41,7 @@ start() {
   "${RUN[@]}" -d --network "${P}_default" --name "$P-tools" --entrypoint sleep "$CURL_IMAGE" 600 >/dev/null
 }
 stop() {
-  docker rm -f "$P-tools" "$P-obs" "$P-chrome" "$P-chrome-driver" >/dev/null 2>&1 || true
+  docker rm -f "$P-tools" "$P-obs" "$P-chrome" "$P-chrome-hidden" "$P-chrome-driver" >/dev/null 2>&1 || true
   "${COMPOSE[@]}" logs --no-color >"$OUT/$P-services.log" 2>&1 || true
   "${COMPOSE[@]}" down -v -t 1 >/dev/null 2>&1 || true
 }
@@ -80,12 +80,14 @@ obs() { # obs <key> [size]; publishes like OBS
     -c:v libx264 -preset ultrafast -bf 0 -g 30 -c:a aac -f flv "rtmp://srs/live/$ROOM?key=$1" >/dev/null
 }
 
-start_chrome() { # start_chrome <name> [docker argument]...
+# Without these, Chrome slows down pages that are not in front
+FULL_SPEED="--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows"
+start_chrome() { # start_chrome <name> [docker argument]...; CHROME_FLAGS replaces FULL_SPEED
   local name=$1; shift
   "${RUN[@]}" -d --name "$name" "$@" --shm-size 1g --entrypoint google-chrome "$CHROME_IMAGE" \
     --headless=new --no-sandbox --remote-debugging-port=9222 --user-data-dir=/dev/shm/profile --lang=zh-CN --window-size=1280,800 \
     --use-fake-device-for-media-stream --use-fake-ui-for-media-stream --autoplay-policy=no-user-gesture-required ${OWN_CERTIFICATE:+--ignore-certificate-errors} \
-    --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows about:blank >/dev/null
+    ${CHROME_FLAGS-$FULL_SPEED} about:blank >/dev/null
   for _ in $(seq 40); do docker logs "$name" 2>&1 | grep -q 'DevTools listening' && return; sleep 0.5; done
   echo "Chrome did not start"; exit 1
 }
