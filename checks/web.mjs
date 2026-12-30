@@ -133,6 +133,7 @@ await check('a large photo becomes the cover', showsCover(streamer.getByRole('im
 await pictures(streamer, 'web-cover', 640);
 await streamer.setViewportSize({ width: 360, height: 640 });
 await check('a small phone reaches the end of the form', button(streamer, '保存').scrollIntoViewIfNeeded().then(() => button(streamer, '保存').evaluate(e => { const { top, bottom } = e.getBoundingClientRect(); if (top < 0 || bottom > innerHeight) throw new Error(`the button is at ${top}`); })));
+await streamer.setViewportSize({ width: 1280, height: 1200 });
 await viewer.goto(SITE);
 const card = viewer.getByRole('list', { name: '房间', exact: true }).getByRole('listitem').filter({ hasText: ORIGINAL });
 await check('the start page shows the cover and the time', Promise.all([showsCover(card.locator('img[src]')), card.getByText(announced.slice(11)).waitFor()]));
