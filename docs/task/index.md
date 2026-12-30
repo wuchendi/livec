@@ -61,9 +61,9 @@ Each task is a single line linking to its detail file. All detailed information 
 - [x] [**20261229-0844-guest-watching Let guests watch a room from its link**](20261229-0844-guest-watching.md) `P1`
 - [x] [**20261230-0154-production-deploy Deploy to a production server with two commands**](20261230-0154-production-deploy.md) `P1`
 - [x] [**20261230-0633-matching-upgrades Make upgrades use matching images and settings**](20261230-0633-matching-upgrades.md) `P1`
-- [-] [**20261230-0917-realtime-network Give LiveKit its own public ports**](20261230-0917-realtime-network.md) `P1`
-- [-] [**20261230-0917-low-delay-playback Play with low delay**](20261230-0917-low-delay-playback.md) `P1`
-- [-] [**20261230-0917-playback-qualities Offer several qualities**](20261230-0917-playback-qualities.md) `P1`
+- [x] [**20261230-0917-realtime-network Give LiveKit its own public ports**](20261230-0917-realtime-network.md) `P1`
+- [x] [**20261230-0917-low-delay-playback Play with low delay**](20261230-0917-low-delay-playback.md) `P1`
+- [x] [**20261230-0917-playback-qualities Offer several qualities**](20261230-0917-playback-qualities.md) `P1`
 - [-] [**20261230-0917-camera-effects Add effects to camera and microphone**](20261230-0917-camera-effects.md) `P1`
 - [x] [**20261230-0917-room-access Protect rooms with a password or invitations**](20261230-0917-room-access.md) `P1`
 - [x] [**20261230-0917-moderation Block words and take reports**](20261230-0917-moderation.md) `P1`

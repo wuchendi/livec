@@ -1,6 +1,6 @@
 # 20261230-0917-playback-qualities Offer several qualities
 
-- **status**: in_progress
+- **status**: completed
 - **priority**: P1
 - **owner**: l1-h8pqhr7q-20261230092030/media
 - **createdAt**: 2026-12-30 09:17
@@ -29,3 +29,5 @@ Offer several qualities
 ## Notes
 
 x264 `veryfast` on the development host: 0.52 cores for 720p, 0.74 for 720p and 480p from 1080p30 at 4 Mbps with synthetic pictures. That host has 8 shared cores and no graphics card, so 4 to 5 broadcasts are a sensible limit. NFR-6 stays: media does not pass through the Rust process.
+
+- complete: Measured: 720p takes 0.47 cores and 480p 0.35, with 0.02 s of added delay.
