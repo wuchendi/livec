@@ -18,6 +18,12 @@ const LOOKS: Record<PictureSettings['filter'], number[]> = {
 }
 const MODES = { none: 0, blur: 1, gradient: 2, image: 3 }
 
+/** What to draw behind the person. The gradient replaces a missing image, because the room must not show. */
+export const chooseMode = (
+  background: PictureSettings['background'],
+  hasImage: boolean,
+) => MODES[background === 'image' && !hasImage ? 'gradient' : background]
+
 /** The size of the output; encoders want even numbers. */
 export function outputSize(width: number, height: number, isSmall: boolean) {
   const scale = isSmall ? Math.min(1, Math.max(0.5, MIN_WIDTH / width)) : 1
@@ -227,8 +233,7 @@ export function createPainter(canvas: Canvas) {
         resize(skin, scaled(width, by), scaled(height, by))
         runTwice(soften, skin, camera, (unit * 2.6) / by)
       }
-      let mode = MODES[settings.background]
-      if (settings.background === 'image' && !imageRatio) mode = MODES.gradient
+      const mode = chooseMode(settings.background, !!imageRatio)
       if (mode === MODES.blur) {
         resize(room, scaled(width, 4), scaled(height, 4))
         run(cut, room[0], { source: camera, mask }, {})
