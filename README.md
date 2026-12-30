@@ -4,11 +4,11 @@ A web live streaming platform. See [requirements](docs/requirements.md) and [arc
 
 Streamers go live from OBS or the browser. Viewers watch, chat and open replays. Whoever has the link of an open room can watch it live and read its chat; a room can also have a password or be only for invited users. Everything else needs a sign-in as viewer, streamer or admin, and admins create the users.
 
-**Experimental**: co-hosting with up to three guests. It works in the checks, but not on a public server yet, because LiveKit announces no public address.
+**Experimental**: co-hosting with up to three guests, with the profile `cohost`. It has public ports of its own, so it works next to other broadcasts, but it has been tried only inside one network, not over the internet yet.
 
 ## Install
 
-Needs a Linux server (x86-64) with Git, Docker with Compose, at least 2 processors, and a domain with a DNS record of type A for it, without AAAA. Open TCP 80 and 443 and UDP 8000 in the firewall of the provider.
+Needs a Linux server (x86-64) with Git, Docker with Compose, at least 2 processors, and a domain with a DNS record of type A for it, without AAAA. Open TCP 80 and 443 and UDP 8000 in the firewall of the provider, and with the profile `cohost` also UDP 7882 and TCP 7881.
 
 ```bash
 git clone https://github.com/wuchendi/livec.git && cd livec
@@ -19,7 +19,7 @@ docker compose up --wait
 Sign in as `admin` with `LIVEC_ADMIN_PASSWORD` from `.env`. Keep a copy of that file elsewhere: without it nobody can open the database.
 
 - **Upgrade**: end all broadcasts and run `scripts/backup.sh`, then `git pull && ./install.sh && docker compose up --wait --force-recreate`. The site is away for less than a minute. `install.sh` downloads the images of exactly this commit and stops if CI has not published them, which takes about 30 minutes after a push; the site then keeps running as before. To go back, unless the schema has changed: `git checkout <commit>` and the same commands without `git pull`; `git switch main` returns.
-- **Settings** are in `.env`. `COMPOSE_PROFILES` chooses the optional services. For another database, remove `database` there and set `LIVEC_DATABASE_URL` before the first start; it needs PostgreSQL 17 or later. The domain must lead to the server itself, not to a CDN.
+- **Settings** are in `.env`. `COMPOSE_PROFILES` chooses the optional services. Rooms can use co-hosting only with `cohost` there. For another database, remove `database` there and set `LIVEC_DATABASE_URL` before the first start; it needs PostgreSQL 17 or later. The domain must lead to the server itself, not to a CDN. `LIVEC_TRANSCODES` limits the broadcasts that can be watched in 720p and 480p at the same time, 2 by default and 0 for none: each takes about one processor core while somebody watches a lower quality, and the service uses at most two.
 - **Own changes** of the services go in `docker-compose.override.yml`, which Git ignores.
 - **Status and logs**: `docker compose ps`, `docker compose logs -f api`. If the front stays unhealthy it has no certificate yet: `docker compose logs front` tells why. Never use `down --volumes`: it deletes all data.
 - **Measurements**: `ssh -L 3000:127.0.0.1:3000 <server>`, then `http://localhost:3000`, user `admin` with `LIVEC_GRAFANA_PASSWORD`. They stay for 30 days. Alerts show in Grafana under Alerting > Alert rules, and go to the channels that an admin adds on the page 通知.
@@ -44,13 +44,14 @@ bash checks/core.sh          # core flow against a real SRS
 bash checks/cohost.sh        # co-host show in a browser
 bash checks/effects.sh       # effects of camera and microphone in a browser
 bash checks/recording.sh     # recording and replay
+bash checks/transcode.sh     # lower qualities: playback, limit, cost and delay
 bash checks/install.sh       # installation, upgrade, backup and restore
-bash checks/web.sh           # web app in a browser, against the development site
+bash checks/web.sh           # web app in a browser, the delay of each format, and the choice of the quality
 bash checks/web.sh users     # the same for users and roles
 bash checks/web.sh publish   # the same for publishing from a phone and sharing a screen
 ```
 
-The scripts need Docker, npm and access to the image and npm registries; `effects.sh` also downloads a photo from Wikimedia Commons. They build the images themselves and publish no host ports. `web.sh` and `web.sh publish` cannot run at the same time, because both go live as admin.
+The scripts need Docker, npm and access to the image and npm registries; `effects.sh` also downloads a photo from Wikimedia Commons. They build the images themselves and publish no host ports. `web.sh` can also check a running site: `bash checks/web.sh publish https://live.example.com` reads the password of the admin from `.env`, and creates and deletes its own room and users. On the same site `web` and `publish` cannot run at the same time, because both go live as admin.
 
 After a push to `main`, CI publishes the images as `ghcr.io/wuchendi/livec-api` and `livec-front`.
 
@@ -64,7 +65,7 @@ PORT=19851 bun deploy/dev/server.js   # gives the front a local port; keep runni
 nsl route livec-test 19851
 PORT=19852 FRONT=livec-grafana-1 bun deploy/dev/server.js   # the same for Grafana
 nsl route livec-metrics 19852
-for p in api live rtc livekit replay; do nsl route livec:/$p 19851; done
+for p in api live low rtc livekit replay; do nsl route livec:/$p 19851; done
 bun run dev                           # web app; keep running, in tmux
 ```
 

@@ -278,7 +278,8 @@ const frames = () => viewer.evaluate(() => document.querySelector('video').getVi
 const counts = [];
 await check('when the browser takes no more pictures, others follow and never show the room', until(async () => {
   const seen = await look(viewer, '直播画面');
-  expect(seen && isGreyPicture(seen), JSON.stringify(seen));
+  // The player may connect again meanwhile and then has no picture
+  expect(!seen || isGreyPicture(seen), JSON.stringify(seen));
   counts.push(await frames());
   return counts;
 }, () => requests.some(url => programs.fallback.test(url)) && counts.at(-1) - counts.at(-7) > 20));

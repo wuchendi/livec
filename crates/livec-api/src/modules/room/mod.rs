@@ -18,13 +18,13 @@ use uuid::Uuid;
 
 use super::{
     account::{Role, User, hash_password},
-    playback::FILES_SECONDS,
+    playback::addresses,
 };
 use crate::{
     app::{App, AppState},
     auth::{Host, Streamer, Visitor, pass_header},
     error::ApiError,
-    kit::{credential::unix_now, limits::MAX_PAUSE},
+    kit::limits::MAX_PAUSE,
 };
 pub use access::{Access, Holder};
 use dto::{Entry, Invitation, Listing, NewRoom, RoomChange, RoomSummary, Scope};
@@ -33,8 +33,6 @@ pub use repo::{Changed, Invited, Mode, Room, RoomEdit};
 
 /// Rooms on the start page.
 const LIST_LENGTH: usize = 100;
-/// FLV is checked once, when the player connects.
-const FLV_SECONDS: u64 = 300;
 
 const INVALID_PASSWORD: ApiError = ApiError::invalid("invalid_room_password");
 
@@ -70,10 +68,14 @@ async fn create(
     State(app): AppState,
     Json(room): Json<NewRoom>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-    let (name, mode) = (app.store.allowed(valid_name(&room.name)?).await?, room.mode);
-    let description = app.store.allowed(valid_description(&room.description)?).await?;
+    let (name, mode) = (valid_name(&room.name)?, room.mode);
+    let description = valid_description(&room.description)?;
+    app.check_mode(mode)?;
     if (room.access == Access::Password) != room.password.is_some() {
         return Err(INVALID_PASSWORD);
+    }
+    for text in [name, description] {
+        app.store.allowed(text).await?;
     }
     let password_hash = hash_room_password(room.password.as_deref()).await?;
     let lock = (room.access, password_hash.as_deref());
@@ -104,6 +106,10 @@ async fn update(
     if edit.chat_pause_seconds.is_some_and(|seconds| !(0..=MAX_PAUSE.as_secs()).contains(&seconds.try_into().unwrap_or(u64::MAX)))
     {
         return Err(ApiError::invalid("invalid_pause"));
+    }
+    let old = app.store.room(id).ok_or(ApiError::NO_ROOM)?.mode;
+    if let Some(mode) = edit.mode.filter(|mode| *mode != old) {
+        app.check_mode(mode)?;
     }
     changed(&app.store.update_room(id, edit, Some(&user)).await?)
 }
@@ -169,12 +175,9 @@ async fn uninvite(Host(host): Host, State(app): AppState, Path((id, user)): Path
 }
 
 async fn get(Visitor { room, user, holder }: Visitor, State(app): AppState) -> Json<Value> {
-    let (id, now) = (room.id, unix_now());
     Json(json!({
+        "playback": addresses(&app, room.id.into(), room.mode, &holder),
+        "qualities": app.transcoder.qualities(&app.store, &room),
         "room": RoomSummary::new(room, user.as_ref(), &app.presence.count()),
-        "playback": {
-            "flv": format!("/live/{id}.flv?{}", app.signer.query(id, &holder.to_query(), now + FLV_SECONDS)),
-            "hls": app.signer.live(id, now + FILES_SECONDS),
-        },
     }))
 }

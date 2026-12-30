@@ -1,6 +1,6 @@
 # 20261230-0917-realtime-network Give LiveKit its own public ports
 
-- **status**: in_progress
+- **status**: completed
 - **priority**: P1
 - **owner**: l1-h8pqhr7q-20261230092030/media
 - **createdAt**: 2026-12-30 09:17
@@ -28,3 +28,5 @@ Give LiveKit its own public ports
 ## Notes
 
 A test on 2026-12-30 with `node_ip` and `advertise_internal_ip: true` on a borrowed UDP 443 worked through the public address. The first composite after a start took 46 s instead of 11 s. The firewall of the development server has to allow the ports; only the product owner can do that.
+
+- complete: Verified inside container networks. The way from outside over UDP 7882 and TCP 7881 is part of the acceptance.

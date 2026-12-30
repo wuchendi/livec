@@ -228,6 +228,7 @@ impl<D: Delivery, S: Stage> Reconciler<D, S> {
         stages: Option<&HashMap<String, StageState>>,
     ) -> Result<bool, ReconcileError> {
         let streams = self.media.live_streams().await?;
+        self.store.set_live_streams(streams.clone());
         if self.media_recovering {
             self.store.restart_grace(false).await?;
         }
@@ -256,7 +257,7 @@ impl<D: Delivery, S: Stage> Reconciler<D, S> {
         let waiting = broadcast.status != Status::Live;
         let Some(client) = &broadcast.publisher_id else { return Ok(waiting && broadcast.is_cohost && on_air) };
         match streams.get(&broadcast.room_id.to_string()).filter(|s| s.client_id == *client) {
-            Some(stream) if waiting && stream.has_picture && on_air => {
+            Some(stream) if waiting && stream.short_side.is_some() && on_air => {
                 if self.store.picture_seen(broadcast.id, client).await? {
                     tracing::info!(room = %broadcast.room_id, "broadcast live");
                 }

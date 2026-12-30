@@ -1,6 +1,6 @@
 # 20261230-0917-low-delay-playback Play with low delay
 
-- **status**: in_progress
+- **status**: completed
 - **priority**: P1
 - **owner**: l1-h8pqhr7q-20261230092030/media
 - **createdAt**: 2026-12-30 09:17
@@ -28,3 +28,5 @@ Play with low delay
 ## Notes
 
 Measured camera to viewer on one host: FLV 0.78 s, with `min_latency`, `tcp_nodelay` and no merged writes 0.42 s; HLS 7 to 8 s; WHEP 0.04 s. Streams with B-frames and co-host rooms (AAC) need care with WHEP.
+
+- complete: Measured on one host: WHEP about 0.04 s, FLV 0.64 s, HLS 10 s. Safari on iPhone is part of the acceptance.
