@@ -8,10 +8,47 @@ const streamer = await open('streamer'), viewer = await open('viewer'), guest = 
 for (const page of [viewer, guest]) await page.addInitScript(() => {
   window.peers = [];
   window.RTCPeerConnection = class extends RTCPeerConnection { constructor(...args) { super(...args); window.peers.push(this); } };
+  const videoBuffers = [], { addSourceBuffer } = MediaSource.prototype, { appendBuffer } = SourceBuffer.prototype;
+  let frozen = [];
+  MediaSource.prototype.addSourceBuffer = function (type) {
+    const buffer = addSourceBuffer.call(this, type);
+    if (type.startsWith('video')) videoBuffers.push(buffer);
+    return buffer;
+  };
+  SourceBuffer.prototype.appendBuffer = function (data) { appendBuffer.call(this, frozen.includes(this) ? new Uint8Array() : data); };
+  /** The current connection gets no more pictures, while its sound goes on. */
+  window.freeze = () => { frozen = [...videoBuffers]; };
+  /** The longest time without a new picture during so many seconds, in ms. Fails when none comes at the end. */
+  window.longestStop = async seconds => {
+    const start = performance.now();
+    let pictures = 0, at = start, longest = 0;
+    while (performance.now() - start < seconds * 1000) {
+      const total = document.querySelector('video')?.getVideoPlaybackQuality().totalVideoFrames ?? 0, now = performance.now();
+      longest = Math.max(longest, now - at);
+      if (total && total !== pictures) { pictures = total; at = now; }
+      await new Promise(r => setTimeout(r, 50));
+    }
+    if (performance.now() - at > 1000) throw new Error(`no new picture for ${(performance.now() - at).toFixed(0)} ms`);
+    return Math.round(longest);
+  };
   window.received = async kind => [...(await window.peers.at(-1).getStats()).values()].find(s => s.type === 'inbound-rtp' && s.kind === kind);
 });
 // The camera shows the wall clock: 16 cells in the top row hold the milliseconds modulo 65536, lowest bit first
 await streamer.addInitScript(() => {
+  window.RTCPeerConnection = class extends RTCPeerConnection { constructor(...args) { super(...args); window.publisher = this; } };
+  const camera = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+  /** Changes to Chrome's test camera and back, each time after a moment without pictures, as when a device opens. */
+  window.changeTracks = async () => {
+    const sender = window.publisher.getSenders().find(s => s.track?.kind === 'video'), clock = sender.track;
+    const [other] = (await camera({ video: { width: 1280, height: 720 } })).getVideoTracks();
+    for (const next of [other, clock]) {
+      await sender.replaceTrack(null);
+      await new Promise(r => setTimeout(r, 1500));
+      await sender.replaceTrack(next);
+      await new Promise(r => setTimeout(r, 4000));
+    }
+    other.stop();
+  };
   navigator.mediaDevices.getUserMedia = async () => {
     const canvas = Object.assign(document.createElement('canvas'), { width: 1280, height: 720 }), g = canvas.getContext('2d');
     setInterval(() => {
@@ -81,7 +118,6 @@ await guest.route(PATHS.WHEP, async route => {
 });
 await guest.goto(`${SITE}/rooms/${room}`);
 await check('a guest without UDP watches over FLV, without signing in', playsOver(guest, 'FLV'));
-await guest.unroute(PATHS.WHEP);
 await check('a guest reads the chat and counts', Promise.all([shows(guest, '几点开始'), shows(streamer, '1 人在线')]));
 await check('a guest sees nothing else', Promise.all([guest.getByRole('navigation'), guest.getByLabel('消息', { exact: true })].map(async l => { if (await l.count()) throw new Error(`${l}`); })));
 await picture(guest, 'web-guest');
@@ -92,6 +128,15 @@ await viewer.route(PATHS.WHEP, route => route.abort());
 await viewer.reload();
 await check('viewer falls back to FLV', playsOver(viewer, 'FLV'));
 await delayBelow(viewer, 'FLV', 1000);
+// After the delays, which a changed track could influence
+const stops = (name, seconds, limit, stop) => check(name, Promise.all([guest.evaluate(s => window.longestStop(s), seconds), stop()]).then(([ms]) => {
+  console.log(`longest time without a new picture ${ms} ms`);
+  if (ms >= limit) throw new Error('too long');
+}));
+await stops('the picture over FLV goes on when the streamer changes the track', 11, 3500, () => streamer.evaluate(() => window.changeTracks()));
+await stops('a picture over FLV that stands still moves again', 11, 10000, () => guest.evaluate(() => window.freeze()));
+await playsOver(guest, 'FLV');
+await guest.unroute(PATHS.WHEP);
 await viewer.route(PATHS.FLV, route => route.abort());
 await viewer.reload();
 await check('viewer falls back to HLS', playsOver(viewer, 'HLS', 30));
