@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-30 09:17 [decision]
+
+Meetings are built on LiveKit as a part of the product instead of running a separate conferencing system. Effects run in the browser of the user, several qualities are transcoded on the server on demand, and adaptive quality is no longer out of scope. The requirements have milestones M5 to M7, and plan 20261230-0917-live-extension-and-meetings splits them into ten tasks.
+
 ## 2026-12-30 06:33 [progress]
 
 `install.sh` downloads the images of exactly the checked out commit, stops if they are not published, and adds new settings to an older `.env`. CI builds every commit of `main` and no longer publishes `latest`. Webhooks cannot reach the metadata of Alibaba Cloud, or of AWS over IPv6. The browser checks validate certificates. Co-hosting is marked as experimental. This completes 20261230-0633-matching-upgrades.
