@@ -92,27 +92,24 @@ export function ReplayPlayer({
   const fail = useRef(onFail)
 
   useEffect(() => {
-    let isClosed = false
-    let close: (() => void) | undefined
+    const controller = new AbortController()
+    const { signal } = controller
     const report = () => {
-      if (!isClosed) fail.current()
+      if (!signal.aborted) fail.current()
     }
     async function start(element: HTMLVideoElement) {
       // Development builds close the first player at once, and two must not share the element
       await null
-      if (isClosed) return
-      const opened = await connections.hls(element, firstUrl, report)
-      if (isClosed) return opened()
-      close = opened
+      if (signal.aborted) return
+      const player = await connections.hls(firstUrl, signal, report)
+      if (signal.aborted) return
+      player.show(element)
       // The attribute `autoplay` waits forever when the picture starts later than the sound.
       // Rejected when the browser blocks it; the viewer can press play
       element.play().catch(() => {})
     }
     start(video.current!).catch(report)
-    return () => {
-      isClosed = true
-      close?.()
-    }
+    return () => controller.abort()
   }, [firstUrl])
 
   return (

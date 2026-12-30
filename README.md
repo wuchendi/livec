@@ -45,12 +45,12 @@ bash checks/cohost.sh        # co-host show in a browser
 bash checks/recording.sh     # recording and replay
 bash checks/transcode.sh     # lower qualities: playback, limit, cost and delay
 bash checks/install.sh       # installation, upgrade, backup and restore
-bash checks/web.sh           # web app in a browser, against the development site
+bash checks/web.sh           # web app in a browser, and the delay of each format
 bash checks/web.sh users     # the same for users and roles
 bash checks/web.sh publish   # the same for publishing from a phone and sharing a screen
 ```
 
-The scripts need Docker, npm and access to the image and npm registries. They build the images themselves and publish no host ports. `web.sh` and `web.sh publish` cannot run at the same time, because both go live as admin.
+The scripts need Docker, npm and access to the image and npm registries. They build the images themselves and publish no host ports. `web.sh` can also check a running site: `bash checks/web.sh publish https://live.example.com` reads the password of the admin from `.env`, and creates and deletes its own room and users. On the same site `web` and `publish` cannot run at the same time, because both go live as admin.
 
 After a push to `main`, CI publishes the images as `ghcr.io/wuchendi/livec-api` and `livec-front`.
 

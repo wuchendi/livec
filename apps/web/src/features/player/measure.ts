@@ -1,3 +1,5 @@
+import type { Player } from './keep-playing'
+
 const TICK_MS = 250
 /** Ticks come this late when the tab is hidden or the computer slept; nobody watched then. */
 const LONGEST_TICK_MS = 2000
@@ -12,15 +14,15 @@ export interface Report {
   first_picture_ms?: number
 }
 
-/** Watches a live video and reports every 30 s and at the end, until the returned function is called. */
+/** Watches a live player and reports every 30 s and at the end, until the returned function is called. */
 export function measurePlayback(
-  video: HTMLVideoElement,
+  player: Pick<Player, 'position' | 'isPaused'>,
   send: (report: Report) => void,
 ): () => void {
   const startedAt = performance.now()
   let tickAt = startedAt
   let reportAt = startedAt
-  let position = video.currentTime
+  let position = player.position()
   let hasPicture = false
   /** Not in the report yet, because the end of a broadcast looks the same at first. */
   let stall = 0
@@ -35,9 +37,11 @@ export function measurePlayback(
   const timer = setInterval(() => {
     const now = performance.now()
     const passed = Math.round(now - tickAt)
-    const isMoving = video.currentTime !== position
+    const isPaused = player.isPaused()
+    // Over WebRTC pictures arrive also during a pause
+    const isMoving = !isPaused && player.position() !== position
     tickAt = now
-    position = video.currentTime
+    position = player.position()
     if (isMoving && !hasPicture) {
       hasPicture = true
       const waited = Math.round(now - startedAt)
@@ -50,7 +54,7 @@ export function measurePlayback(
         stall = 0
       }
       // Reconnecting counts too: the viewer sees nothing new
-      else if (!video.paused) stall += passed
+      else if (!isPaused) stall += passed
     }
     if (now - reportAt < REPORT_MS) return
     report.stalled_ms += stall

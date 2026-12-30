@@ -46,8 +46,8 @@ it('shows no list without replays', async () => {
 
 it('uses one player at a time and starts it', async () => {
   offer(READY)
-  const close = vi.fn()
-  const connect = vi.spyOn(connections, 'hls').mockResolvedValue(close)
+  const show = vi.fn()
+  const connect = vi.spyOn(connections, 'hls').mockResolvedValue({ show })
   // The attribute alone does not start a replay whose picture comes later than its sound
   const play = vi.spyOn(HTMLMediaElement.prototype, 'play')
   play.mockResolvedValue()
@@ -58,8 +58,11 @@ it('uses one player at a time and starts it', async () => {
   )
   await waitFor(() => expect(play).toHaveBeenCalledOnce())
   expect(connect).toHaveBeenCalledOnce()
+  expect(show).toHaveBeenCalledOnce()
+  const signal = connect.mock.calls[0]![1]
+  expect(signal.aborted).toBe(false)
   view.unmount()
-  expect(close).toHaveBeenCalledOnce()
+  expect(signal.aborted).toBe(true)
 })
 
 it('says when a replay is gone', async () => {

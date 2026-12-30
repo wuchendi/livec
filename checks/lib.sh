@@ -90,6 +90,14 @@ start_chrome() { # start_chrome <name> [docker argument]...
   for _ in $(seq 40); do docker logs "$name" 2>&1 | grep -q 'DevTools listening' && return; sleep 0.5; done
   echo "Chrome did not start"; exit 1
 }
+# Starts Chrome in the network of the private copy, and waits until that serves the web app
+start_chrome_inside() {
+  # Browsers allow cameras and the session cookie only over HTTPS
+  # OWN_CERTIFICATE makes the browser accept one that no public authority signed
+  export SITE=https://site.internal OWN_CERTIFICATE=1
+  start_chrome "$P-chrome" --network "${P}_default"
+  until_ok "site is up" 20 'curl_in -fk -o /dev/null https://site.internal/ && [ "$(api GET /livez)" = ok ]'
+}
 # Runs a script against a Chrome container. Usage: drive <chrome> <script> <seconds> [docker argument]...
 drive() {
   local chrome=$1 script=$2 seconds=$3 modules=$OUT/check-modules; shift 3
