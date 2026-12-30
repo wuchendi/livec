@@ -56,6 +56,11 @@ async fn detail(app: &Arc<App>, room: Uuid) -> Value {
     send(app, "GET", &format!("/api/rooms/{room}"), "", json!({})).await.1["room"]["cover"].take()
 }
 
+/// Whether the details offer to remove the cover.
+async fn has_cover(app: &Arc<App>, room: Uuid, token: &str) -> Value {
+    send(app, "GET", &format!("/api/rooms/{room}"), token, json!({})).await.1["room"]["has_cover"].take()
+}
+
 /// The streamers `ann` and `bob`, the admin `adm`, the viewer `vic`, and a room of `ann`.
 async fn site(pool: PgPool) -> (Arc<App>, Uuid) {
     let app = app(pool).await;
@@ -83,6 +88,9 @@ async fn hosts_choose_the_cover(pool: PgPool) {
         addresses.push(detail(&app, room).await);
         assert_eq!(listed(&app, room, &session("vic")).await.as_ref(), addresses.last());
     }
+    for (token, expected) in [("", false), ("vic", false), ("bob", false), ("ann", true), ("adm", true)] {
+        assert_eq!(has_cover(&app, room, token).await, json!(expected), "{token}");
+    }
     assert_ne!(addresses[0], addresses[1], "another address for another picture");
     let version = addresses[1].as_str().unwrap().strip_prefix(&format!("/api/rooms/{room}/cover?v=")).unwrap();
     let response = ask(&app, "GET", room, "", "", vec![]).await;
@@ -98,6 +106,7 @@ async fn hosts_choose_the_cover(pool: PgPool) {
         assert_eq!(ask(&app, "DELETE", room, &session("ann"), "", vec![]).await.status(), StatusCode::NO_CONTENT);
     }
     assert_eq!((get(&app, room, "").await, detail(&app, room).await), (StatusCode::NOT_FOUND, Value::Null));
+    assert_eq!(has_cover(&app, room, "ann").await, json!(false));
     let expected = [("ann", "room.cover"), ("adm", "room.cover"), ("ann", "room.uncover")];
     assert_eq!(audit(&app.store, &["actor", "action"]).await, expected.map(|(actor, action)| json!([actor, action])));
 }
@@ -341,6 +350,7 @@ async fn a_picture_goes_with_its_broadcast_or_for_a_cover(pool: PgPool) {
         live.picture(room).await;
     }
     let owner = live.app.store.room(ended).unwrap().owner_id.unwrap();
+    assert_eq!(has_cover(&live.app, ended, "ann").await, json!(false), "a picture of the broadcast is none");
     live.app.store.end_broadcast(ended, &by(owner)).await.unwrap().unwrap();
     assert!(live.app.store.publisher_lost(interrupted, "c").await.unwrap());
     for room in [ended, interrupted] {

@@ -31,6 +31,8 @@ pub struct RoomSummary {
     announcement: Option<Announcement>,
     /// Address of the picture, for those who may enter. Changes with the picture.
     cover: Option<String>,
+    /// It has a cover of its own, for those who manage the room.
+    has_cover: bool,
     can_manage: bool,
     /// Username, for those who manage the room.
     owner: Option<String>,
@@ -42,6 +44,7 @@ impl RoomSummary {
         Self {
             announcement: room.announcement(unix_ms()),
             cover,
+            has_cover: can_manage && room.cover.is_some(),
             id: room.id,
             name: room.name,
             mode: room.mode,
