@@ -58,7 +58,9 @@ refused POST /api/rooms && refused PATCH "/api/rooms/$ROOM" && pass "co-hosting 
 obs "$KEY"; rejected && pass "publishing without a broadcast is rejected" || fail "publishing without a broadcast"
 [ "$(api_code POST "/api/rooms/$ROOM/broadcast")" = 201 ] || fail "create broadcast"
 [ "$(api_code POST "/api/rooms/$ROOM/broadcast")" = 409 ] && pass "second active broadcast is refused" || fail "second broadcast"
-obs wrong; rejected && pass "wrong key is rejected" || fail "wrong key"
+# The key of a composite is only there for the log
+COMPOSITE=$(secret)
+obs "wrong&composite=$COMPOSITE"; rejected && pass "wrong key is rejected" || fail "wrong key"
 
 obs "$KEY"; expect "goes live" live 6
 playback=$(api GET "/api/rooms/$ROOM")
@@ -131,7 +133,7 @@ rejected && pass "ending disconnects the publisher" || fail "publisher still con
 obs "$KEY"; rejected && pass "publisher cannot return" || fail "publisher returned"
 
 logs=$("${COMPOSE[@]}" logs --no-color 2>&1)
-for value in "$KEY" "$signature" "${whep##*sig=}" "${flv##*sig=}" "${COOKIE#*=}" "${PASS#*=}" "$ROOM_PASSWORD" "$NEW_ROOM_PASSWORD" "${guest_flv##*sig=}" "$LIVEC_HOOK_SECRET" "$LIVEC_ADMIN_PASSWORD"; do
+for value in "$KEY" "$COMPOSITE" "$signature" "${whep##*sig=}" "${flv##*sig=}" "${COOKIE#*=}" "${PASS#*=}" "$ROOM_PASSWORD" "$NEW_ROOM_PASSWORD" "${guest_flv##*sig=}" "$LIVEC_HOOK_SECRET" "$LIVEC_ADMIN_PASSWORD"; do
   ! grep -qF "$value" <<<"$logs" || fail "a secret is in the logs: $(grep -m1 -F "$value" <<<"$logs" | sed "s/$value/<secret>/g" | cut -c1-300)"
 done
 pass "no secret is in the logs"
