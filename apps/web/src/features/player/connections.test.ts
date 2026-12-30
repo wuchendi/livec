@@ -18,7 +18,18 @@ class FakePeer extends EventTarget {
     peer = this
   }
   getStats = async () =>
-    new Map([['v', { type: 'inbound-rtp', kind: 'video', framesDecoded }]])
+    new Map([
+      [
+        'v',
+        {
+          type: 'inbound-rtp',
+          kind: 'video',
+          framesDecoded,
+          packetsReceived: 90,
+          packetsLost: 10,
+        },
+      ],
+    ])
 }
 
 const fail = vi.fn()
@@ -133,4 +144,30 @@ it('tries FLV in the background only when data arrives', async () => {
   await expect(
     connections.flv('/r1.flv?sig=1', abort.signal, fail, true),
   ).rejects.toThrow('502')
+})
+
+it('tells how many packets got lost', async () => {
+  framesDecoded = 1
+  const opening = open()
+  await pass(250)
+  expect((await opening).packets!()).toEqual({ received: 90, lost: 10 })
+})
+
+it('waits for the playlist of a new stream over HLS', async () => {
+  vi.stubGlobal('MediaSource', class {})
+  vi.mocked(fetch).mockResolvedValue(new Response('', { status: 404 }))
+  const isReady = vi.fn()
+  connections.hls('/r1/index.m3u8', abort.signal, fail).then(isReady)
+  await pass(2000)
+  expect(isReady).not.toHaveBeenCalled()
+  vi.mocked(fetch).mockResolvedValue(new Response('#EXTM3U'))
+  await pass(500)
+  await vi.waitFor(() => expect(isReady).toHaveBeenCalled())
+})
+
+it('fails over HLS when the playlist is refused', async () => {
+  vi.mocked(fetch).mockResolvedValue(new Response('', { status: 403 }))
+  await expect(
+    connections.hls('/r1/index.m3u8', abort.signal, fail),
+  ).rejects.toThrow('403')
 })

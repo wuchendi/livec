@@ -14,5 +14,16 @@ else
   trap 'docker rm -f "$P-chrome" "$P-chrome-driver" >/dev/null 2>&1 || true' EXIT
   start_chrome "$P-chrome"
 fi
-# The web check watches how the player returns to WHEP, which takes over a minute
-drive "$P-chrome" "$CHECK" "$([ "$CHECK" = web ] && echo 170 || echo 125)"
+# The driver asks for a crash of the lower quality by creating a file
+rm -f "$OUT/web-crash"
+# The web check watches how the player returns to WHEP, which takes over a minute, and how it changes the quality
+drive "$P-chrome" "$CHECK" "$([ "$CHECK" = web ] && echo 240 || echo 125)" &
+driver=$!
+while kill -0 "$driver" 2>/dev/null; do
+  if [ -e "$OUT/web-crash" ]; then
+    rm "$OUT/web-crash"
+    docker exec "$P-api-1" bash -c 'for p in /proc/[0-9]*; do [ "$(cat $p/comm 2>/dev/null)" != ffmpeg ] || kill -9 ${p#/proc/}; done' || true
+  fi
+  sleep 0.5
+done
+wait "$driver"

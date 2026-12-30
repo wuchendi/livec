@@ -1,10 +1,21 @@
 export type Kind = 'whep' | 'flv' | 'hls'
 
+/** The picture of the streamer, or the lines of a lower quality. */
+export type Quality = 'original' | number
+
+/** Since the start of a connection. */
+export interface Packets {
+  received: number
+  lost: number
+}
+
 export interface Connection {
   /** Puts the picture into the video, which no other connection may use any more. */
   show: (video: HTMLVideoElement) => void
   /** Changes while the picture moves, where the time of the video does not tell. */
   position?: () => number
+  /** Only where lost packets are not sent again. */
+  packets?: () => Packets
 }
 
 /** Prepares one connection, which lasts until `signal` aborts. `fail` reports its end. In the background another one is playing meanwhile. */
@@ -21,9 +32,13 @@ interface Options {
   /** Formats in order of preference. */
   kinds: Kind[]
   connect: Record<Kind, Connect>
-  /** Gives freshly signed addresses, because SRS checks them whenever a player connects. A room may lack a format. */
-  getUrls: () => Promise<Urls>
+  /** Gives freshly signed addresses, because SRS checks them whenever a player connects. A room may lack a format. For a lower quality it waits until that has a picture. */
+  getUrls: (quality: Quality) => Promise<Urls>
   onPlaying: (isPlaying: boolean) => void
+  /** Another quality is shown. */
+  onQuality: (quality: Quality) => void
+  /** The quality that was set cannot be played, so the player gave it up. */
+  onFailed: (error?: unknown) => void
 }
 
 export interface Player {
@@ -31,6 +46,11 @@ export interface Player {
   position: () => number
   /** Whether the viewer paused, not a missing connection. */
   isPaused: () => boolean
+  /** The one that is shown; undefined while there is none. */
+  connection: () => Connection | undefined
+  quality: () => Quality
+  /** Changes to this quality while the current picture goes on. */
+  setQuality: (quality: Quality) => void
   stop: () => void
 }
 
@@ -47,17 +67,24 @@ const BACKGROUND_MS = 5000
 const FIRST_PAUSE_MS = 60_000
 const MAX_PAUSE_MS = 600_000
 
-/** Keeps a live stream playing until it is stopped: reconnects after errors and stalls, changes to a slower format when one does not work, and returns to a faster one. */
+/** Keeps a live stream playing until it is stopped: reconnects after errors and stalls, changes to a slower format when one does not work, and returns to a faster one. A lower quality that ends gives way to the original. */
 export function keepPlaying(
   video: HTMLVideoElement,
-  { kinds, connect, getUrls, onPlaying }: Options,
+  { kinds, connect, getUrls, onPlaying, onQuality, onFailed }: Options,
 ): Player {
   /** Those the room has. */
   let formats = kinds
   let kind = kinds[0]!
+  let quality: Quality = 'original'
+  /** The quality to change to when the picture is there. */
+  let wanted: Quality = quality
+  /** A lower quality ended, and the original has not played since. */
+  let hasLost = false
   let connection: Connection | undefined
   let foreground = new AbortController()
-  let background = new AbortController()
+  /** Prepares a connection of the quality `preparing`. */
+  let background: AbortController | undefined
+  let preparing: Quality | undefined
   let reopening: ReturnType<typeof setTimeout> | undefined
   let returning: ReturnType<typeof setTimeout> | undefined
   /** Of the current format in a row. */
@@ -72,14 +99,9 @@ export function keepPlaying(
   let base = 0
   let origin = 0
 
+  const isPaused = () => connection !== undefined && video.paused
   const read = () => connection?.position?.() ?? video.currentTime
   const position = () => (connection ? base + read() - origin : base)
-
-  async function load() {
-    const urls = await getUrls()
-    formats = kinds.filter((format) => urls[format])
-    return urls
-  }
 
   function prepare(format: Kind, urls: Urls, attempt: AbortController) {
     const fail = () => {
@@ -122,13 +144,14 @@ export function keepPlaying(
     progressAt = Date.now()
     let urls: Urls
     try {
-      urls = await load()
+      urls = await getUrls(quality)
     } catch {
       // Says nothing about the format
       if (!attempt.signal.aborted) reopen()
       return
     }
     if (attempt.signal.aborted) return
+    formats = kinds.filter((format) => urls[format])
     if (!formats.includes(kind)) kind = formats[0]!
     try {
       const opened = await prepare(kind, urls, attempt)
@@ -149,6 +172,15 @@ export function keepPlaying(
     close()
     hasPlayed = false
     onPlaying(false)
+    if (quality !== 'original') {
+      if (preparing === quality) cancel()
+      if (wanted === quality) wanted = 'original'
+      quality = 'original'
+      hasLost = true
+      onQuality(quality)
+      void open()
+      return
+    }
     if (wasSteady) {
       failures = 0
       retries = -1
@@ -166,23 +198,44 @@ export function keepPlaying(
 
   function returnLater() {
     clearTimeout(returning)
-    background.abort()
+    if (preparing === quality) cancel()
     returning = setTimeout(returnToFaster, pause)
     pause = Math.min(pause * 2, MAX_PAUSE_MS)
   }
 
-  /** Tries the faster formats while the current one plays on. */
-  async function returnToFaster() {
+  function returnToFaster() {
     clearTimeout(returning)
-    background.abort()
+    returning = undefined
+    // A change of the quality goes first
+    if (preparing === undefined || preparing === quality)
+      void prepareNext(quality)
+    else returning = setTimeout(returnToFaster, BACKGROUND_MS)
+  }
+
+  function cancel() {
+    background?.abort()
+    background = preparing = undefined
+  }
+
+  /** Prepares a faster format or another quality while the current one plays on. */
+  async function prepareNext(target: Quality) {
+    cancel()
     let attempt = new AbortController()
     background = attempt
-    const isPaused = () => connection && video.paused
-    const urls = await load().catch(() => undefined)
-    if (attempt !== background || attempt.signal.aborted) return
-    const faster =
-      urls && !isPaused() ? formats.slice(0, formats.indexOf(kind)) : []
-    for (const format of faster) {
+    preparing = target
+    let error: unknown
+    const urls = await getUrls(target).catch((reason) => {
+      error = reason
+    })
+    if (attempt !== background) return
+    const offered = urls ? kinds.filter((format) => urls[format]) : []
+    let candidates = offered
+    if (target === quality) candidates = offered.slice(0, offered.indexOf(kind))
+    // The faster ones do not work here
+    else if (kind !== formats[0])
+      candidates = offered.slice(offered.indexOf(kind))
+    for (const format of candidates) {
+      if (isPaused()) break
       attempt = background = new AbortController()
       const current = attempt
       const timer = setTimeout(() => current.abort(), BACKGROUND_MS)
@@ -196,49 +249,78 @@ export function keepPlaying(
       }
       close()
       foreground = attempt
-      background = new AbortController()
+      background = undefined
       kind = format
+      formats = offered
       failures = retries = 0
+      if (target !== quality) {
+        quality = target
+        onQuality(quality)
+      }
       show(opened)
       break
     }
-    if (kind !== formats[0]) returnLater()
+    background = preparing = undefined
+    if (target !== quality && !isPaused()) {
+      wanted = quality
+      onFailed(error)
+    }
+    planReturn()
+  }
+
+  function planReturn() {
+    if (kind === formats[0]) {
+      clearTimeout(returning)
+      returning = undefined
+    } else if (returning === undefined) returnLater()
   }
 
   function onOnline() {
     pause = FIRST_PAUSE_MS
-    if (kind !== formats[0]) void returnToFaster()
+    if (kind !== formats[0]) returnToFaster()
   }
 
   const watchdog = setInterval(() => {
     // Waiting for the next attempt
     if (foreground.signal.aborted) return
     const now = Date.now()
-    if (connection && video.paused) {
+    if (isPaused()) {
       progressAt = now
     } else if (position() !== lastPosition) {
       progressAt = now
       if (!hasPlayed) {
         hasPlayed = true
         onPlaying(true)
+        if (hasLost) onFailed()
+        hasLost = false
       }
     } else if (now - progressAt > LIMITS[kind].stallMs) {
       reconnect()
     }
     lastPosition = position()
+    if (wanted !== quality && preparing !== wanted && connection && !isPaused())
+      void prepareNext(wanted)
   }, 250)
 
   window.addEventListener('online', onOnline)
   void open()
   return {
     position,
-    isPaused: () => connection !== undefined && video.paused,
+    isPaused,
+    connection: () => connection,
+    quality: () => quality,
+    setQuality: (next) => {
+      wanted = next
+      hasLost = false
+      if (preparing === undefined || preparing === next) return
+      cancel()
+      planReturn()
+    },
     stop: () => {
       clearInterval(watchdog)
       window.removeEventListener('online', onOnline)
       clearTimeout(returning)
-      background.abort()
-      background = new AbortController()
+      cancel()
       close()
     },
   }

@@ -1,8 +1,15 @@
+import { writeFileSync } from 'node:fs';
 import { button, call, check, confirm, createRoom, link, open, picture, plays, row, say, shows, signIn, SITE } from './browser.mjs';
 
 const ORIGINAL = `check ${Date.now()}`, NAME = `${ORIGINAL} renamed`;
 const streamer = await open('streamer'), viewer = await open('viewer'), guest = await open('guest', true);
 
+// Statistics tell what arrives over WHEP, also in a tab behind another one
+for (const page of [viewer, guest]) await page.addInitScript(() => {
+  window.peers = [];
+  window.RTCPeerConnection = class extends RTCPeerConnection { constructor(...args) { super(...args); window.peers.push(this); } };
+  window.received = async kind => [...(await window.peers.at(-1).getStats()).values()].find(s => s.type === 'inbound-rtp' && s.kind === kind);
+});
 // The camera shows the wall clock: 16 cells in the top row hold the milliseconds modulo 65536, lowest bit first
 await streamer.addInitScript(() => {
   navigator.mediaDevices.getUserMedia = async () => {
@@ -49,6 +56,11 @@ const playsOver = async (page, format, seconds = 15) => {
   if (latest.get(page) !== format) throw new Error(`it plays over ${latest.get(page)}`);
 };
 
+const menu = page => page.getByRole('button', { name: /^清晰度：/ });
+const saysQuality = (page, text, seconds = 15) => page.getByRole('button', { name: `清晰度：${text}`, exact: true }).waitFor({ timeout: seconds * 1000 });
+const showsLines = (page, lines, seconds = 20) => page.waitForFunction(lines => document.querySelector('video')?.videoHeight === lines, lines, { timeout: seconds * 1000 });
+const choose = async (page, name) => { await menu(page).click(); await page.getByRole('menuitemradio', { name, exact: true }).click(); };
+
 await signIn(streamer, '/studio');
 const room = await createRoom(streamer, ORIGINAL);
 await check('room created', button(streamer, '开始直播').waitFor());
@@ -93,6 +105,49 @@ await check('viewer plays over WHEP again', playsOver(viewer, 'WHEP'));
 await button(viewer, '打开声音').waitFor();
 await picture(viewer, 'web-sound');
 await check('sound is off until the viewer turns it on', button(viewer, '打开声音').click().then(() => viewer.waitForFunction(() => !document.querySelector('video').muted)));
+
+const { qualities } = await call(viewer, 'GET', `/rooms/${room}`), isPrivate = SITE === 'https://site.internal';
+// A running site may be at its limit, and nothing there may crash
+const hasLower = isPrivate || qualities.length > 0;
+if (hasLower) {
+  await menu(viewer).focus();
+  await viewer.keyboard.press('Enter');
+  await check('the menu offers what the source allows', viewer.getByRole('menuitemradio', { name: '480p' }).waitFor().then(() => viewer.getByRole('menuitemradio').allTextContents()).then(names => {
+    if (`${names}` !== '自动,原画,480p') throw new Error(`it offers ${names}`);
+  }));
+  await picture(viewer, 'web-menu');
+  // From 自动 to 480p
+  for (const key of ['ArrowDown', 'ArrowDown', 'Enter']) await viewer.keyboard.press(key);
+  await check('480p plays over WHEP', Promise.all([showsLines(viewer, 480), saysQuality(viewer, '480p')]).then(() => playsOver(viewer, 'WHEP')));
+  await check('480p has picture and sound', viewer.evaluate(async () => {
+    const [video, audio] = [await window.received('video'), await window.received('audio')];
+    await new Promise(r => setTimeout(r, 2000));
+    const frames = (await window.received('video')).framesDecoded - video.framesDecoded, energy = (await window.received('audio')).totalAudioEnergy - audio.totalAudioEnergy;
+    if (frames < 30 || !(energy > 0)) throw new Error(`${frames} pictures, sound energy ${energy}`);
+    return `480p in 2 s: ${frames} pictures, sound energy ${energy.toFixed(3)}`;
+  }).then(console.log));
+  await delayBelow(viewer, 'WHEP in 480p', 2000);
+}
+if (isPrivate) {
+  // The longest time without a new picture for a viewer of the original
+  await guest.evaluate(() => {
+    let frames = 0, at = performance.now();
+    window.watched = { peers: window.peers.length, gap: 0 };
+    setInterval(async () => {
+      const { framesDecoded } = await window.received('video'), now = performance.now();
+      window.watched.gap = Math.max(window.watched.gap, now - at);
+      if (framesDecoded !== frames) { frames = framesDecoded; at = now; }
+    }, 100);
+  });
+  writeFileSync('/out/web-crash', '');
+  await check('without its FFmpeg the viewer returns to the original', Promise.all([shows(viewer, '这个清晰度中断了，已切回原画', 20), saysQuality(viewer, '原画'), showsLines(viewer, 720)]));
+  await check('another viewer of the original sees no break', guest.evaluate(() => ({ ...window.watched, now: window.peers.length })).then(({ peers, gap, now }) => {
+    console.log(`longest gap of the original ${gap.toFixed(0)} ms`);
+    if (gap > 1000 || now !== peers) throw new Error(`${now - peers} new connections`);
+  }));
+  await choose(viewer, '480p');
+  await check('480p can be chosen again', showsLines(viewer, 480));
+}
 await picture(streamer, 'web-studio');
 await picture(viewer, 'web-watch');
 
@@ -103,6 +158,28 @@ await check('the player reports the quality', report.then(r => console.log(r.pos
 await button(streamer, '摄像头').click();
 await check('viewer resumes without action', playsOver(viewer, 'WHEP'));
 await check('the sound stays on', viewer.waitForFunction(() => !document.querySelector('video').muted));
+if (isPrivate) {
+  await check('the chosen quality stays', Promise.all([showsLines(viewer, 480), saysQuality(viewer, '480p')]));
+  await guest.route(PATHS.WHEP, route => route.abort());
+  await guest.reload();
+  await guest.bringToFront();
+  await check('the guest plays the original over FLV', playsOver(guest, 'FLV').then(() => saysQuality(guest, '自动（原画）')));
+  const network = await guest.context().newCDPSession(guest);
+  let bytes = 0;
+  network.on('Network.dataReceived', data => { bytes += data.dataLength; });
+  await network.send('Network.enable');
+  // Longer than the start of a connection, which may stall
+  await guest.waitForTimeout(6000);
+  const downloadThroughput = bytes / 6 * 0.6;
+  console.log(`the original takes ${(bytes / 6 / 125).toFixed(0)} kbit/s; the network gets 60 % of it`);
+  await network.send('Network.emulateNetworkConditions', { offline: false, latency: 0, uploadThroughput: -1, downloadThroughput });
+  await check('a slow network brings the guest to 480p', saysQuality(guest, '自动（480p）', 50));
+  await network.send('Network.emulateNetworkConditions', { offline: false, latency: 0, uploadThroughput: -1, downloadThroughput: -1 });
+  await check('480p plays over FLV', showsLines(guest, 480).then(() => playsOver(guest, 'FLV')));
+  await guest.setViewportSize({ width: 390, height: 844 });
+  await menu(guest).click();
+  await picture(guest, 'web-menu-phone');
+}
 
 await button(streamer, '结束直播').click();
 await confirm(streamer, '结束直播');
