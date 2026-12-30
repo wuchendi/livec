@@ -70,8 +70,8 @@ async fn create(
     State(app): AppState,
     Json(room): Json<NewRoom>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-    let (name, mode) = (valid_name(&room.name)?, room.mode);
-    let description = valid_description(&room.description)?;
+    let (name, mode) = (app.store.allowed(valid_name(&room.name)?).await?, room.mode);
+    let description = app.store.allowed(valid_description(&room.description)?).await?;
     if (room.access == Access::Password) != room.password.is_some() {
         return Err(INVALID_PASSWORD);
     }
@@ -87,11 +87,16 @@ async fn update(
     Path(id): Path<Uuid>,
     Json(change): Json<RoomChange>,
 ) -> Result<StatusCode, ApiError> {
+    let name = change.name.as_deref().map(valid_name).transpose()?;
+    let description = change.description.as_deref().map(valid_description).transpose()?;
+    for text in [name, description].into_iter().flatten() {
+        app.store.allowed(text).await?;
+    }
     let password_hash = hash_room_password(change.password.as_deref()).await?;
     let edit = RoomEdit {
-        name: change.name.as_deref().map(valid_name).transpose()?,
+        name,
         mode: change.mode,
-        description: change.description.as_deref().map(valid_description).transpose()?,
+        description,
         chat_pause_seconds: change.chat_pause_seconds,
         access: change.access,
         password_hash: password_hash.as_deref(),

@@ -2,6 +2,8 @@
 
 #[path = "broadcast/access.rs"]
 mod access;
+#[path = "broadcast/moderation.rs"]
+mod moderation;
 
 use std::{
     collections::HashMap,
@@ -985,6 +987,10 @@ async fn roles_limit_what_users_can_do(pool: PgPool) {
         ("GET", "/api/notifications/channels"),
         ("POST", "/api/notifications/channels"),
         ("GET", "/api/notifications/deliveries"),
+        ("GET", "/api/blocked-words"),
+        ("PUT", "/api/blocked-words"),
+        ("GET", "/api/reports"),
+        ("POST", "/api/reports/1/settle"),
         ("PUT", &ban),
         ("DELETE", &ban),
     ] {
@@ -1768,6 +1774,8 @@ async fn stored(pool: &PgPool) -> Vec<Value> {
         "messages",
         "mutes",
         "room_invitations",
+        "blocked_words",
+        "reports",
     ] {
         let rows = format!("SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)), '[]') FROM {table} t");
         tables.push(sqlx::query_scalar(AssertSqlSafe(rows)).fetch_one(pool).await.unwrap());
@@ -1828,6 +1836,10 @@ async fn a_change_without_its_entry_does_not_happen(pool: PgPool) {
         StatusCode::NO_CONTENT
     );
     let message = store.messages(stage).await.unwrap().last().unwrap().id;
+    let reports = format!("{stage_path}/reports");
+    assert_eq!(send(&app, "POST", &reports, "vic", json!({ "reason": "a" })).await.0, StatusCode::NO_CONTENT);
+    let report: i64 = sqlx::query_scalar("SELECT id FROM reports").fetch_one(pool).await.unwrap();
+    let mut notices = store.notices();
     let mut follower = Follower::new(&app, &stage_path, "ann").await;
     follower.next().await;
     while app.wake.notified().now_or_never().is_some() {}
@@ -1858,6 +1870,9 @@ async fn a_change_without_its_entry_does_not_happen(pool: PgPool) {
         ("DELETE", format!("{stage_path}/stage/seat"), "leaving", none.clone(), &["stage.leave"]),
         ("PUT", format!("{stage_path}/mutes/{vic}"), "ann", none.clone(), &["chat.mute"]),
         ("DELETE", format!("{stage_path}/mutes/{fay}"), "ann", none.clone(), &["chat.unmute"]),
+        ("POST", reports, "vic", json!({ "message": message, "reason": "b" }), &["report.create"]),
+        ("POST", format!("/api/reports/{report}/settle"), "adm", json!({ "outcome": "acted" }), &["report.settle"]),
+        ("PUT", "/api/blocked-words".into(), "adm", json!({ "words": ["bad"] }), &["word.update"]),
         ("DELETE", format!("{stage_path}/messages/{message}"), "ann", none.clone(), &["chat.delete_message"]),
         ("DELETE", format!("{stage_path}/broadcast"), "ann", none.clone(), &["broadcast.end"]),
         ("DELETE", "/api/session".into(), "vic", none.clone(), &["session.delete"]),
@@ -1882,7 +1897,10 @@ async fn a_change_without_its_entry_does_not_happen(pool: PgPool) {
         assert_eq!(send(&app, "GET", "/api/me", token, json!({})).await.0, StatusCode::OK, "{token}");
     }
     assert!(follower.0.next().now_or_never().is_none(), "nobody hears of it");
+    assert!(notices.try_recv().is_err());
     assert!(app.wake.notified().now_or_never().is_none());
+    let renamed = send(&app, "PATCH", &format!("/api/rooms/{idle}"), "fay", json!({ "description": "bad" })).await.0;
+    assert_eq!(renamed, StatusCode::INTERNAL_SERVER_ERROR, "the word is not blocked");
 
     allow_entries(pool).await;
     assert!(sign_in(&app, "fay", "password").await.is_ok(), "the old password");
@@ -2367,6 +2385,7 @@ async fn channels_get_the_events_they_want(pool: PgPool) {
         "broadcast.end",
         "replay.ready",
         "replay.fail",
+        "report.create",
     ];
     for (kind, key, events, is_active) in [
         ("webhook", "all", &all[..], true),

@@ -120,15 +120,16 @@ async fn post_message(
     if text.is_empty() || text.chars().count() > 200 {
         return Err(ApiError::invalid("invalid_message"));
     }
-    let room = found.id;
+    let (room, text) = (found.id, app.store.allowed(text).await);
     let pause = Duration::from_secs(found.chat_pause_seconds.unsigned_abs().into());
-    if !pause.is_zero() && !user.can_manage(found.owner_id) && !app.message_pace.allow((room, user.id), pause) {
+    // A refused text counts for the limit, but the next one need not wait
+    if text.is_ok() && !pause.is_zero() && !user.can_manage(found.owner_id) && !app.message_pace.allow((room, user.id), pause) {
         return Err(ApiError::too_many("chat_pause"));
     }
     if !app.message_limit.allow(user.id) {
         return Err(ApiError::too_many("too_many_messages"));
     }
-    match app.store.post_message(room, &user, text).await? {
+    match app.store.post_message(room, &user, text?).await? {
         Posted::Yes(message) => app.store.chat().send(room, &ChatEvent::Message { message }),
         Posted::Muted => return Err(ApiError::conflict("muted")),
         Posted::NoRoom => return Err(ApiError::NO_ROOM),
