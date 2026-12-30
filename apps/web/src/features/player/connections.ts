@@ -32,10 +32,15 @@ const whep: Connect = async (url, signal, fail) => {
   let frames = 0
   let frameAt = 0
   let frameMs = 0
+  let packets = { received: 0, lost: 0 }
   await new Promise<void>((resolve, reject) => {
     const timer = setInterval(async () => {
       for (const entry of (await peer.getStats()).values()) {
         if (entry.type !== 'inbound-rtp' || entry.kind !== 'video') continue
+        packets = {
+          received: entry.packetsReceived ?? 0,
+          lost: entry.packetsLost ?? 0,
+        }
         const decoded = entry.framesDecoded ?? 0
         if (decoded <= frames) continue
         const now = performance.now()
@@ -61,6 +66,7 @@ const whep: Connect = async (url, signal, fail) => {
     },
     // Goes on for three pictures, because a shared screen that stands still sends only one per second
     position: () => Math.min(performance.now(), frameAt + 3 * frameMs),
+    packets: () => packets,
   }
 }
 
@@ -92,7 +98,18 @@ const flv: Connect = async (url, signal, fail, isBackground) => {
   }
 }
 
+/** A new stream has no playlist in its first seconds. */
+async function waitForPlaylist(url: string, signal: AbortSignal) {
+  for (;;) {
+    const { ok, status } = await fetch(url, { signal })
+    if (ok) return
+    if (status !== 404) throw new Error(`HLS failed with status ${status}`)
+    await new Promise((resolve) => setTimeout(resolve, 500))
+  }
+}
+
 const hls: Connect = async (url, signal, fail) => {
+  await waitForPlaylist(url, signal)
   if (!hasMediaSource()) {
     return {
       show: (video) => {

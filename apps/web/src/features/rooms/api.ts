@@ -34,10 +34,18 @@ export interface Room {
   owner: string | null
 }
 
+/** Signed addresses; `whep` is null for the original of co-host rooms. */
+export interface Playback {
+  whep: string | null
+  flv: string
+  hls: string
+}
+
 export interface RoomDetail {
   room: Room
-  /** Signed addresses; `whep` is null in co-host rooms. */
-  playback: { whep: string | null; flv: string; hls: string }
+  playback: Playback
+  /** Lines of the lower qualities that can be watched now. */
+  qualities: number[]
 }
 
 export const isActive = (room: Room) =>
@@ -46,6 +54,10 @@ export const isActive = (room: Room) =>
 const POLL_MS = 3000
 
 export const fetchRoom = (id: string) => http<RoomDetail>('GET', `/rooms/${id}`)
+
+/** Starts a lower quality and answers when it has a picture. */
+export const startQuality = (id: string, quality: number) =>
+  http<Playback>('POST', `/rooms/${id}/playback/${quality}`)
 
 const roomOptions = (id: string) =>
   queryOptions({

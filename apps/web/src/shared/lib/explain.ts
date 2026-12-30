@@ -10,6 +10,8 @@ const MESSAGES: Record<string, string> = {
   room_not_found: '房间不存在或已删除',
   user_not_found: '用户不存在或已删除',
   no_broadcast: '直播已经结束',
+  quality_busy: '看其他清晰度的直播间太多了，现在只能看原画',
+  quality_unavailable: '这个清晰度现在看不了，继续播放原画',
   broadcast_active: '房间正在直播，请先结束直播',
   mode_unavailable: '这个网站没有启用连麦直播，请改用单人直播',
   other_broadcast_active: '主播的另一个房间还在直播，请先结束那一场',

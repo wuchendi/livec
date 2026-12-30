@@ -45,7 +45,7 @@ bash checks/cohost.sh        # co-host show in a browser
 bash checks/recording.sh     # recording and replay
 bash checks/transcode.sh     # lower qualities: playback, limit, cost and delay
 bash checks/install.sh       # installation, upgrade, backup and restore
-bash checks/web.sh           # web app in a browser, and the delay of each format
+bash checks/web.sh           # web app in a browser, the delay of each format, and the choice of the quality
 bash checks/web.sh users     # the same for users and roles
 bash checks/web.sh publish   # the same for publishing from a phone and sharing a screen
 ```

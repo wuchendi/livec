@@ -60,8 +60,9 @@ export function serve(answer: (request: string, body: unknown) => Answer) {
   return requests
 }
 
-export const detail = (room: Room) => ({
+export const detail = (room: Room, qualities: number[] = []) => ({
   room,
+  qualities,
   playback: {
     whep: '/rtc/v1/whep/?app=live&stream=r1&sig=1',
     flv: '/live/r1.flv?sig=1',
@@ -70,13 +71,17 @@ export const detail = (room: Room) => ({
 })
 
 /** Answers the lists and the detail of one room. */
-export const read = (request: string, room: Room): Answer => [
+export const read = (
+  request: string,
+  room: Room,
+  qualities?: number[],
+): Answer => [
   200,
   request.startsWith('GET /api/rooms?')
     ? [room]
     : request.endsWith('/recordings') || request.endsWith('/mutes')
       ? []
-      : detail(room),
+      : detail(room, qualities),
 ]
 
 export function open(path: string) {

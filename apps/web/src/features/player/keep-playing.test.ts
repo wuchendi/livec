@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import type { Kind, Player } from './keep-playing'
+import type { Kind, Player, Quality } from './keep-playing'
 import { keepPlaying } from './keep-playing'
 
 /** One connection with its address, failure callback and whether it is open. */
@@ -26,6 +26,12 @@ let hasWhep: boolean
 let isOffline: boolean
 /** Pictures over WHEP; `currentTime` tells nothing about them. */
 let frames: number
+/** Whether the service gives addresses of lower qualities. */
+let isRefused: boolean
+/** Lower qualities that were asked for. */
+let asked: Quality[]
+let onQuality: ReturnType<typeof vi.fn<(quality: Quality) => void>>
+let onFailed: ReturnType<typeof vi.fn<(error?: unknown) => void>>
 let onPlaying: ReturnType<typeof vi.fn<(isPlaying: boolean) => void>>
 let player: Player
 let signature: number
@@ -72,8 +78,19 @@ async function start(kinds: Kind[]) {
       flv: connect('flv'),
       hls: connect('hls'),
     },
-    getUrls: async () => {
+    getUrls: async (quality) => {
       if (isOffline) throw new TypeError('offline')
+      if (quality !== 'original') {
+        asked.push(quality)
+        // Until it has a picture
+        await new Promise((resolve) => setTimeout(resolve, 2000))
+        if (isRefused) throw new Error('quality_busy')
+        return {
+          whep: `whep-${quality}`,
+          flv: `flv-${quality}`,
+          hls: `hls-${quality}`,
+        }
+      }
       signature++
       return {
         whep: hasWhep ? `whep${signature}` : null,
@@ -82,6 +99,8 @@ async function start(kinds: Kind[]) {
       }
     },
     onPlaying,
+    onQuality,
+    onFailed,
   })
   await pass(0)
 }
@@ -94,6 +113,10 @@ beforeEach(() => {
   network = {}
   hasWhep = true
   isOffline = false
+  isRefused = false
+  asked = []
+  onQuality = vi.fn()
+  onFailed = vi.fn()
   video = {
     currentTime: 0,
     paused: false,
@@ -360,4 +383,129 @@ it('tells a position that never jumps when the connection changes', async () => 
   expect(player.isPaused()).toBe(false)
   await pass(0)
   expect(player.position()).toBe(position)
+})
+
+const urls = () => shown().map((c) => c.url)
+
+it('changes the quality when it is ready, without an interruption', async () => {
+  await start(['whep', 'flv', 'hls'])
+  await playFor(5000)
+  onPlaying.mockClear()
+  player.setQuality(480)
+  await playFor(1500)
+  expect(urls()).toEqual(['whep1'])
+  await playFor(1000)
+  expect(urls()).toEqual(['whep-480'])
+  expect(player.quality()).toBe(480)
+  await playFor(10 * MINUTE)
+  expect(asked).toEqual([480])
+  player.setQuality('original')
+  await playFor(1000)
+  expect(urls()).toEqual(['whep2'])
+  expect(onQuality.mock.calls.flat()).toEqual([480, 'original'])
+  expect(onPlaying).not.toHaveBeenCalled()
+  expect(onFailed).not.toHaveBeenCalled()
+})
+
+it('keeps the picture when a quality is refused, and asks only once', async () => {
+  await start(['whep', 'flv', 'hls'])
+  isRefused = true
+  player.setQuality(480)
+  await playFor(MINUTE)
+  expect(urls()).toEqual(['whep1'])
+  expect(asked).toEqual([480])
+  expect(onFailed.mock.calls).toEqual([[new Error('quality_busy')]])
+})
+
+it('returns to the original at once when a quality ends', async () => {
+  await start(['flv', 'hls'])
+  await playFor(5000)
+  player.setQuality(480)
+  await playFor(3000)
+  current().fail()
+  await pass(0)
+  expect(urls()).toEqual(['flv2'])
+  expect(onFailed).not.toHaveBeenCalled()
+  await playFor(MINUTE)
+  expect(onFailed).toHaveBeenCalledTimes(1)
+  expect(asked).toEqual([480])
+  expect(player.quality()).toBe('original')
+})
+
+it('says nothing about a quality that ended with the broadcast', async () => {
+  await start(['flv'])
+  player.setQuality(480)
+  await playFor(3000)
+  network.flv = 'refused'
+  current().fail()
+  await pass(MINUTE)
+  expect(onFailed).not.toHaveBeenCalled()
+})
+
+it('returns to the original when a quality freezes over WHEP', async () => {
+  await start(['whep', 'flv'])
+  player.setQuality(480)
+  await playFor(5000)
+  await pass(6000)
+  expect(urls()).toEqual(['whep2'])
+})
+
+it('keeps the format when the quality changes', async () => {
+  network.whep = 'silent'
+  await start(['whep', 'flv', 'hls'])
+  await playFor(10_000)
+  player.setQuality(480)
+  await playFor(3000)
+  expect(urls()).toEqual(['flv-480'])
+  expect(count('whep')).toBe(1)
+  network = {}
+  await playFor(MINUTE)
+  expect(urls()).toEqual(['whep-480'])
+})
+
+it('uses the next format when a quality has no media over WHEP', async () => {
+  hasWhep = false
+  await start(['whep', 'flv', 'hls'])
+  await playFor(5000)
+  network.whep = 'silent'
+  player.setQuality(720)
+  await playFor(6000)
+  expect(urls()).toEqual(['flv1'])
+  await playFor(2000)
+  expect(urls()).toEqual(['flv-720'])
+  network = {}
+  await playFor(MINUTE + 5000)
+  expect(urls()).toEqual(['whep-720'])
+  player.setQuality('original')
+  await playFor(1000)
+  expect(shown().map((c) => c.kind)).toEqual(['flv'])
+})
+
+it('follows the last choice', async () => {
+  await start(['whep', 'flv'])
+  player.setQuality(720)
+  await playFor(1000)
+  player.setQuality(480)
+  await playFor(1000)
+  player.setQuality(720)
+  await playFor(3000)
+  expect(urls()).toEqual(['whep-720'])
+  player.setQuality(480)
+  await playFor(1000)
+  player.setQuality(720)
+  await playFor(5000)
+  expect(urls()).toEqual(['whep-720'])
+  expect(onFailed).not.toHaveBeenCalled()
+})
+
+it('changes the quality only after a pause of the viewer', async () => {
+  await start(['whep', 'flv'])
+  await playFor(1000)
+  video.paused = true
+  player.setQuality(480)
+  await pass(MINUTE)
+  expect(asked).toEqual([])
+  video.paused = false
+  await playFor(3000)
+  expect(urls()).toEqual(['whep-480'])
 })
