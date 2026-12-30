@@ -92,7 +92,12 @@ it('creates a room and opens it', async () => {
   expect(changes).toEqual([
     [
       'POST /api/rooms',
-      { name: '新节目', mode: 'standard', description: '每周五' },
+      {
+        name: '新节目',
+        mode: 'standard',
+        description: '每周五',
+        access: 'open',
+      },
     ],
   ])
 })
@@ -109,7 +114,12 @@ it('renames a room', async () => {
     expect(changes).toEqual([
       [
         'PATCH /api/rooms/r1',
-        { name: '早间节目', mode: 'standard', description: '' },
+        {
+          name: '早间节目',
+          mode: 'standard',
+          description: '',
+          access: 'open',
+        },
       ],
     ]),
   )

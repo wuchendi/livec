@@ -39,13 +39,21 @@ async function readOnce<Event>(
   }
 }
 
-/** Follows the events of the service at a path, reconnecting until `signal` aborts. */
+interface Options {
+  onDisconnect?: () => void
+  /** Whether to ask again after a 403. */
+  canRegainAccess?: boolean
+}
+
+/** Follows the events of the service at a path, reconnecting until `signal` aborts or the service refuses. */
 export async function follow<Event>(
   path: string,
   onEvent: (event: Event) => void,
   signal: AbortSignal,
-  onDisconnect?: () => void,
+  { onDisconnect, canRegainAccess = false }: Options = {},
 ) {
+  const refusals = canRegainAccess ? [401, 404] : [401, 403, 404]
+
   while (!signal.aborted) {
     try {
       await readOnce(path, onEvent, signal)
@@ -53,8 +61,7 @@ export async function follow<Event>(
       if (signal.aborted) return
       onDisconnect?.()
       // The session ended, the role changed or the room is gone; other requests report it
-      if (error instanceof HttpError && [401, 403, 404].includes(error.status))
-        return
+      if (error instanceof HttpError && refusals.includes(error.status)) return
     }
     // Spreads out clients that lost the service at the same moment
     await new Promise((resolve) =>

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{Mode, Room};
+use super::{Access, Mode, Room};
 use crate::modules::{
     account::User,
     broadcast::{EndReason, Status},
@@ -16,6 +16,7 @@ pub struct RoomSummary {
     id: Uuid,
     name: String,
     mode: Mode,
+    access: Access,
     description: String,
     /// How long people wait between two messages.
     chat_pause_seconds: i32,
@@ -36,6 +37,7 @@ impl RoomSummary {
             id: room.id,
             name: room.name,
             mode: room.mode,
+            access: room.access,
             description: room.description,
             chat_pause_seconds: room.chat_pause_seconds,
             online: online.get(&room.id).copied().unwrap_or_default(),
@@ -72,6 +74,9 @@ pub struct NewRoom {
     pub mode: Mode,
     #[serde(default)]
     pub description: String,
+    #[serde(default)]
+    pub access: Access,
+    pub password: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -80,4 +85,17 @@ pub struct RoomChange {
     pub mode: Option<Mode>,
     pub description: Option<String>,
     pub chat_pause_seconds: Option<i32>,
+    pub access: Option<Access>,
+    /// A new password, for a room that has one or gets `access` with it.
+    pub password: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct Entry {
+    pub password: String,
+}
+
+#[derive(Deserialize)]
+pub struct Invitation {
+    pub username: String,
 }

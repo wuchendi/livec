@@ -8,6 +8,7 @@ import {
   useEndBroadcastMutation,
   useUpdateRoomMutation,
 } from './api'
+import { InvitationsDialog } from './invitations'
 import { RoomDialog } from './room-dialog'
 
 /** Buttons for editing and deleting a room in a list. */
@@ -16,6 +17,7 @@ export function RoomActions({ room }: { room: Room }) {
   const remove = useDeleteRoomMutation()
   return (
     <>
+      {room.access === 'private' && <InvitationsDialog room={room} />}
       <RoomDialog
         room={room}
         trigger={<IconButton label={`编辑 ${room.name}`} icon={PencilIcon} />}

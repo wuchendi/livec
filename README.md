@@ -2,7 +2,7 @@
 
 A web live streaming platform. See [requirements](docs/requirements.md) and [architecture](docs/architecture.md).
 
-Streamers go live from OBS or the browser. Viewers watch, chat and open replays. Whoever has the link of a room can watch it live and read its chat; everything else needs a sign-in as viewer, streamer or admin, and admins create the users.
+Streamers go live from OBS or the browser. Viewers watch, chat and open replays. Whoever has the link of an open room can watch it live and read its chat; a room can also have a password or be only for invited users. Everything else needs a sign-in as viewer, streamer or admin, and admins create the users.
 
 **Experimental**: co-hosting with up to three guests. It works in the checks, but not on a public server yet, because LiveKit announces no public address.
 

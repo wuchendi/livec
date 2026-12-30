@@ -21,10 +21,12 @@ let connections: {
 let changes: [string, unknown][]
 let muted: { id: string; username: string }[]
 let refusal: string | undefined
+/** Answers for the next connections, instead of streams. */
+let refusedConnections: number[]
 
 /** Serves the page of a room without a broadcast, with streams that the test controls. */
 function visit(path = '/rooms/r1', change: Partial<Room> = {}) {
-  serve((request, body) => {
+  const requests = serve((request, body) => {
     const [method] = request.split(' ')
     if (request.endsWith('/mutes')) return [200, muted]
     if (method === 'GET') return read(request, { ...ROOM, ...change })
@@ -34,6 +36,8 @@ function visit(path = '/rooms/r1', change: Partial<Room> = {}) {
   const answer = fetch
   vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
     if (init.method || !url.endsWith('/messages')) return answer(url, init)
+    const status = refusedConnections.shift()
+    if (status) return new Response(null, { status })
     const { readable, writable } = new TransformStream<Uint8Array>()
     const writer = writable.getWriter()
     connections.push({
@@ -51,6 +55,7 @@ function visit(path = '/rooms/r1', change: Partial<Room> = {}) {
     return new Response(readable)
   })
   open(path)
+  return requests
 }
 
 const connected = (count = 1) =>
@@ -61,6 +66,7 @@ beforeEach(() => {
   changes = []
   muted = []
   refusal = undefined
+  refusedConnections = []
 })
 afterEach(() => vi.restoreAllMocks())
 
@@ -125,6 +131,20 @@ test('a lost connection is replaced and catches up', async () => {
   expect(screen.queryByText('hi')).toBeNull()
 })
 
+test('connects again after access was lost for a moment', async () => {
+  vi.spyOn(Math, 'random').mockReturnValue(0)
+  visit('/rooms/r1', { can_manage: false })
+  await connected()
+  await connections[0]!.send({ type: 'history', messages: [HI] })
+  refusedConnections = [403, 403]
+  connections[0]!.close()
+  await connected(2)
+  const missed = { ...HI, id: 5, text: 'missed' }
+  await connections[1]!.send({ type: 'history', messages: [missed] })
+  await screen.findByText('missed')
+  expect(screen.queryByText('正在重新连接…')).toBeNull()
+})
+
 test('sends a message and keeps a refused one', async () => {
   visit()
   const field = await screen.findByLabelText('消息')
@@ -134,6 +154,10 @@ test('sends a message and keeps a refused one', async () => {
   refusal = 'muted'
   await user.type(field, 'more{Enter}')
   await screen.findByText('你在这个房间被禁言了')
+  expect(field).toHaveProperty('value', 'more')
+  refusal = 'blocked_word'
+  await user.type(field, '{Enter}')
+  await screen.findByText('内容包含屏蔽词，请修改后再试')
   expect(field).toHaveProperty('value', 'more')
 })
 
@@ -168,8 +192,52 @@ test('viewers take back only their own messages', async () => {
   await waitFor(() =>
     expect(changes).toEqual([['DELETE /api/rooms/r1/messages/2', undefined]]),
   )
-  expect(screen.queryByLabelText('管理 ann 的消息')).toBeNull()
+  await user.click(screen.getByLabelText('管理 ann 的消息'))
+  await screen.findByRole('menuitem', { name: '举报消息' })
+  expect(screen.queryByRole('menuitem', { name: /删除|撤回|禁言/ })).toBeNull()
 })
+
+test('viewers report messages of others and their authors', async () => {
+  const requests = visit('/rooms/r1', { can_manage: false })
+  await connected()
+  const own = { ...HI, id: 2, user_id: ME.id, username: 'me', text: 'own' }
+  const orphan = { ...HI, id: 3, user_id: null, username: 'eve', text: 'old' }
+  await connections[0]!.send({ type: 'history', messages: [HI, own, orphan] })
+  const items = async (author: string) => {
+    await user.click(await screen.findByLabelText(`管理 ${author} 的消息`))
+    const menu = await screen.findAllByRole('menuitem')
+    return menu.map((item) => item.textContent)
+  }
+  const close = async () => {
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('menuitem')).toBeNull())
+  }
+  expect(await items('me')).toEqual(['撤回消息'])
+  await close()
+  expect(await items('eve')).toEqual(['举报消息'])
+  await close()
+  const report = async (item: string, reason: string) => {
+    expect(await items('ann')).toEqual(['举报消息', '举报 ann'])
+    await user.click(screen.getByRole('menuitem', { name: item }))
+    await user.type(await screen.findByLabelText('举报原因'), reason)
+  }
+  const submit = async () => {
+    await user.click(screen.getByRole('button', { name: '提交举报' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  }
+  await report('举报 ann', '骂人')
+  await submit()
+  await report('举报消息', '广告')
+  // The form outlives the message
+  await connections[0]!.send({ type: 'delete', id: 1 })
+  await submit()
+  expect(changes).toEqual([
+    ['POST /api/rooms/r1/reports', { user: 'u2', reason: '骂人' }],
+    ['POST /api/rooms/r1/reports', { message: 1, reason: '广告' }],
+  ])
+  expect(await screen.findAllByText('举报已提交，管理员会处理')).toBeTruthy()
+  expect(requests).not.toContain('GET /api/rooms/r1/mutes')
+}, 20_000)
 
 test('the host chooses a pause between messages', async () => {
   visit('/studio/r1', { chat_pause_seconds: 30 })

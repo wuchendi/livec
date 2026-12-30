@@ -6,6 +6,7 @@ import {
   PanelSection,
 } from '@/shared/components/shell/layout/panel'
 import { useShellPathname } from '@/shared/components/shell/router'
+import { AccessIcon } from './access-icon'
 import type { Scope, Status } from './api'
 import { isActive, useRoomsQuery } from './api'
 
@@ -46,6 +47,11 @@ export function RoomsPanel({ title, scope, base }: Props) {
                     href: `${base}/${room.id}`,
                   })}
                   title={room.name}
+                  count={
+                    room.access === 'open' ? null : (
+                      <AccessIcon access={room.access} />
+                    )
+                  }
                 >
                   {room.name}
                 </PanelRow>

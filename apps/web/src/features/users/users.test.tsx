@@ -80,17 +80,21 @@ test('users change the own password', async () => {
   ])
 })
 
-it.each(['/studio', '/studio/r1', '/manage', '/users', '/audit'])(
-  'keeps viewers out of %s',
-  async (path) => {
-    ME.role = 'viewer'
-    service()
-    open(path)
-    await screen.findByText('没有权限')
-    expect(screen.queryByRole('link', { name: '主播台' })).toBeNull()
-    expect(screen.queryByRole('link', { name: '用户' })).toBeNull()
-  },
-)
+it.each([
+  '/studio',
+  '/studio/r1',
+  '/manage',
+  '/users',
+  '/audit',
+  '/moderation',
+])('keeps viewers out of %s', async (path) => {
+  ME.role = 'viewer'
+  service()
+  open(path)
+  await screen.findByText('没有权限')
+  expect(screen.queryByRole('link', { name: '主播台' })).toBeNull()
+  expect(screen.queryByRole('link', { name: '用户' })).toBeNull()
+})
 
 test('streamers manage only their own rooms', async () => {
   ME.role = 'streamer'

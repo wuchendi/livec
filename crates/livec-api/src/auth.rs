@@ -17,35 +17,52 @@ use uuid::Uuid;
 use crate::{
     app::App,
     error::ApiError,
-    modules::account::{Role, SESSION_DAYS, User},
+    modules::{
+        account::{Role, SESSION_DAYS, User},
+        room::{Holder, Room},
+    },
 };
 
 /// Browsers accept this prefix only with `Secure`, `Path=/` and no domain, so no other host can set it.
 const SESSION_COOKIE: &str = "__Host-livec";
+const PASS_DAYS: i32 = 30;
 
 /// The secret of the session that a request belongs to.
 pub struct Token(pub String);
 
 impl Token {
     fn of(headers: &HeaderMap) -> Option<Self> {
-        let cookies = headers.get_all(COOKIE).iter().filter_map(|value| value.to_str().ok()).flat_map(|value| value.split(';'));
-        let mut pairs = cookies.filter_map(|cookie| cookie.trim().split_once('='));
-        pairs.find(|(name, _)| *name == SESSION_COOKIE).map(|(_, token)| Self(token.to_owned()))
+        cookie_value(headers, SESSION_COOKIE).map(|token| Self(token.to_owned()))
     }
 
     /// Makes the browser keep the session.
     pub fn header(&self) -> [(HeaderName, String); 1] {
-        cookie(&self.0, SESSION_DAYS * 86400)
+        cookie(SESSION_COOKIE, &self.0, SESSION_DAYS)
     }
 
     pub fn expired_header() -> [(HeaderName, String); 1] {
-        cookie("", 0)
+        cookie(SESSION_COOKIE, "", 0)
     }
 }
 
-fn cookie(value: &str, seconds: i32) -> [(HeaderName, String); 1] {
+fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    let cookies = headers.get_all(COOKIE).iter().filter_map(|value| value.to_str().ok()).flat_map(|value| value.split(';'));
+    let mut pairs = cookies.filter_map(|cookie| cookie.trim().split_once('='));
+    pairs.find(|(other, _)| *other == name).map(|(_, value)| value)
+}
+
+fn cookie(name: &str, value: &str, days: i32) -> [(HeaderName, String); 1] {
     let attributes = "Path=/; HttpOnly; Secure; SameSite=Lax";
-    [(SET_COOKIE, format!("{SESSION_COOKIE}={value}; Max-Age={seconds}; {attributes}"))]
+    [(SET_COOKIE, format!("{name}={value}; Max-Age={}; {attributes}", days * 86400))]
+}
+
+fn pass_cookie(room: Uuid) -> String {
+    format!("{SESSION_COOKIE}-{room}")
+}
+
+/// Makes the browser keep the proof that somebody knew the password of the room.
+pub fn pass_header(room: Uuid, pass: &str) -> [(HeaderName, String); 1] {
+    cookie(&pass_cookie(room), pass, PASS_DAYS)
 }
 
 impl<S: Sync> FromRequestParts<S> for Token {
@@ -103,6 +120,45 @@ impl FromRequestParts<Arc<App>> for Streamer {
     }
 }
 
+/// The room `id` in the path.
+async fn room_in_path(parts: &mut Parts, app: &Arc<App>) -> Result<Room, ApiError> {
+    let params = RawPathParams::from_request_parts(parts, app).await.map_err(|_| ApiError::NO_ROOM)?;
+    let id = params.iter().find(|(name, _)| *name == "id").and_then(|(_, id)| Uuid::parse_str(id).ok());
+    id.and_then(|id| app.store.room(id)).ok_or(ApiError::NO_ROOM)
+}
+
+/// Somebody who may enter the room `id` in the path, which exists.
+pub struct Visitor {
+    pub room: Room,
+    pub user: Option<User>,
+    pub holder: Holder,
+}
+
+impl Visitor {
+    /// Applies the rule of the room to the session and the pass in the cookies.
+    pub async fn of(app: &App, headers: &HeaderMap, room: Room) -> Result<Self, ApiError> {
+        let user = match Token::of(headers) {
+            Some(Token(token)) => app.store.session_user(&token).await?,
+            None => None,
+        };
+        let pass = cookie_value(headers, &pass_cookie(room.id));
+        let has_pass =
+            pass.zip(room.password_hash.as_ref()).is_some_and(|(pass, hash)| app.signer.verify_pass(room.id, hash, pass));
+        let holder = Holder { user: user.as_ref().map(|user| user.id), entry: room.entry().filter(|_| has_pass) };
+        room.admit(&holder, user.as_ref())?;
+        Ok(Self { room, user, holder })
+    }
+}
+
+impl FromRequestParts<Arc<App>> for Visitor {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, app: &Arc<App>) -> Result<Self, ApiError> {
+        let room = room_in_path(parts, app).await?;
+        Self::of(app, &parts.headers, room).await
+    }
+}
+
 /// A user who may manage the room `id` in the path, which exists.
 pub struct Host(pub User);
 
@@ -111,9 +167,7 @@ impl FromRequestParts<Arc<App>> for Host {
 
     async fn from_request_parts(parts: &mut Parts, app: &Arc<App>) -> Result<Self, ApiError> {
         let user = User::from_request_parts(parts, app).await?;
-        let params = RawPathParams::from_request_parts(parts, app).await.map_err(|_| ApiError::NO_ROOM)?;
-        let id = params.iter().find(|(name, _)| *name == "id").and_then(|(_, id)| Uuid::parse_str(id).ok());
-        let room = id.and_then(|id| app.store.room(id)).ok_or(ApiError::NO_ROOM)?;
+        let room = room_in_path(parts, app).await?;
         if user.can_manage(room.owner_id) { Ok(Self(user)) } else { Err(ApiError::FORBIDDEN) }
     }
 }
