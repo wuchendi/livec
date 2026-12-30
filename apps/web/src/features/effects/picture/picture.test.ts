@@ -97,6 +97,14 @@ beforeEach(() => {
 })
 afterEach(() => vi.restoreAllMocks())
 
+/** Finishes a picture in every second. */
+async function goOn(seconds: number, id = 1) {
+  for (let i = 0; i < seconds; i++) {
+    worker().answer(drawn(id))
+    await vi.advanceTimersByTimeAsync(1000)
+  }
+}
+
 /** Starts with effects in the worker. */
 async function start(first = WARM) {
   const starting = startPicture(asTrack(camera), first, onChange)
@@ -139,7 +147,7 @@ it('resolves only with the first finished picture', async () => {
   worker().answer(drawn(1))
   const { output } = await starting
   expect(output).toEqual({ track: made[0], state: 'full' })
-  await vi.advanceTimersByTimeAsync(60_000)
+  await goOn(60)
   expect(output.state).toBe('full')
 })
 
@@ -253,7 +261,7 @@ it('uses the track that a worker with its own classes sends', async () => {
 const failures: [string, () => Promise<unknown> | void][] = [
   ['an error', () => worker().answer({ type: 'failed', message: 'lost' })],
   ['a dead worker', () => worker().onerror?.(new Event('error'))],
-  ['a silent worker', async () => vi.advanceTimersByTimeAsync(30_000)],
+  ['5 s without a picture', async () => vi.advanceTimersByTimeAsync(5000)],
 ]
 it.each(failures)(
   'returns to the camera once after %s, and can try again',
@@ -288,13 +296,23 @@ it('can try again right when it hears of a failure', async () => {
   expect(made[1]!.isStopped).toBe(false)
 })
 
-it('keeps a worker that answers', async () => {
-  await start()
-  for (let i = 0; i < 10; i++) {
-    await vi.advanceTimersByTimeAsync(10_000)
-    worker().answer({ type: 'pong' })
-  }
+it('waits for pictures while the camera is muted, ended or just changed', async () => {
+  const effects = await start()
+  camera.muted = true
+  await vi.advanceTimersByTimeAsync(60_000)
+  effects.change(WARM)
+  await vi.advanceTimersByTimeAsync(60_000)
+  camera.muted = false
+  await vi.advanceTimersByTimeAsync(3000)
+  await goOn(1, 2)
+  camera.stop()
+  await vi.advanceTimersByTimeAsync(60_000)
+  const next = new Camera()
+  effects.setCamera(asTrack(next))
+  await vi.advanceTimersByTimeAsync(3000)
   expect(onChange).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(2000)
+  expect(onChange.mock.calls).toEqual([[{ track: next, state: 'failed' }]])
 })
 
 it('gives up after 20 s without a picture, at the start and after a change', async () => {
@@ -322,6 +340,7 @@ async function startInPage() {
   Object.defineProperties(video, {
     readyState: { value: 4 },
     srcObject: { value: null, writable: true },
+    currentTime: { value: 0, writable: true },
   })
   const canvas = { captureStream: () => new FakeStream([output]) }
   vi.spyOn(document, 'createElement').mockImplementation(
@@ -353,6 +372,24 @@ it('draws in the page where the worker cannot, by the clock of a worker', async 
   expect(video.srcObject).toBeNull()
   expect(engine.close).toHaveBeenCalled()
   expect(camera.isStopped).toBe(false)
+})
+
+it('returns to the camera when the page draws nothing new', async () => {
+  const { starting, tick, video } = await startInPage()
+  tick()
+  await starting
+  for (let time = 1; time <= 10; time++) {
+    Object.assign(video, { currentTime: time })
+    tick()
+    await vi.advanceTimersByTimeAsync(1000)
+  }
+  expect(onChange).not.toHaveBeenCalled()
+  // The last picture is drawn again and again
+  for (let i = 0; i < 5; i++) {
+    tick()
+    await vi.advanceTimersByTimeAsync(1000)
+  }
+  expect(states()).toEqual(['failed'])
 })
 
 it('returns to the camera when drawing in the page fails', async () => {

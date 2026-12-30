@@ -1,8 +1,6 @@
 import type { Change, Feed, FromWorker, Report, ToWorker, Way } from './way'
 import { chooseWay, pageStreams } from './way'
 
-const PING_MS = 10_000
-
 /** Draws in a worker. `giveUp` is called when the browser cannot do that. */
 export function openWorkerWay(
   camera: MediaStreamTrack,
@@ -17,7 +15,6 @@ export function openWorkerWay(
   let copy: MediaStreamTrack | undefined
   let output: MediaStreamTrack | undefined
   let released: (() => void) | undefined
-  let unanswered = 0
 
   const post = (message: ToWorker, transfer: unknown[] = []) =>
     worker.postMessage(message, transfer as Transferable[])
@@ -62,18 +59,12 @@ export function openWorkerWay(
     } else if (data.type === 'track') output = data.track
     else if (data.type === 'picture') report.picture(output!, data.drawn)
     else if (data.type === 'failed') report.fail(new Error(data.message))
-    else if (data.type === 'released') released?.()
-    else unanswered = 0
+    else released?.()
   }
   worker.onerror = (event) => {
     event.preventDefault()
     report.fail(new Error(event.message || 'The worker did not start'))
   }
-  // A worker that dies does not always tell
-  const watchdog = setInterval(() => {
-    if (unanswered++ === 2) report.fail(new Error('The worker is silent'))
-    post({ type: 'ping' })
-  }, PING_MS)
 
   return {
     change(next) {
@@ -92,7 +83,6 @@ export function openWorkerWay(
       if (way) send((feed) => ({ type: 'camera', feed }))
     },
     stop() {
-      clearInterval(watchdog)
       worker.onmessage = worker.onerror = null
       copy?.stop()
       output?.stop()

@@ -9,19 +9,21 @@ export function createTimeline() {
   }
 }
 
-/** Sends every picture of a camera through `draw`, until the camera ends. Closes all pictures. */
+/** Sends every picture of a camera through `draw`, until the camera ends. `waited` is how long the camera took to deliver it. Closes all pictures. */
 export async function pump(
   reader: ReadableStreamDefaultReader<VideoFrame>,
   writer: WritableStreamDefaultWriter<VideoFrame>,
-  draw: (picture: VideoFrame) => VideoFrame | undefined,
+  draw: (picture: VideoFrame, waited: number) => VideoFrame | undefined,
   onWritten: () => void,
 ) {
   for (;;) {
+    const began = performance.now()
     const { value } = await reader.read()
+    const waited = performance.now() - began
     if (!value) return
     let drawn: VideoFrame | undefined
     try {
-      drawn = draw(value)
+      drawn = draw(value, waited)
     } finally {
       value.close()
     }

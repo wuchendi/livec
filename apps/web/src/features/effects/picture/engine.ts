@@ -55,6 +55,7 @@ export function createEngine(canvas: Canvas) {
   let mask: Float32Array | undefined
   let turn = 0
   let size = ''
+  let lastEnd: number | undefined
 
   /** For another view, which the old mask does not fit. */
   function resetMask() {
@@ -102,12 +103,13 @@ export function createEngine(canvas: Canvas) {
       current = change
     },
     resetMask,
-    /** Draws nothing until the first settings are ready. Pictures that are not counted say nothing about the pace. */
+    /** Draws nothing until the first settings are ready. Pictures that are not counted say nothing about the pace. With `waited`, all time since the former picture counts as work, except this wait for the camera. */
     draw(
       source: Picture,
       width: number,
       height: number,
       isCounted = true,
+      waited?: number,
     ): Drawn | undefined {
       if (!current) return
       const began = performance.now()
@@ -119,7 +121,10 @@ export function createEngine(canvas: Canvas) {
         findPerson(source, width, height)
       painter.draw(source, width, height, current.settings, pace.taken)
       const now = performance.now()
-      if (isCounted) pace.add(now, now - began)
+      const isWhole = waited !== undefined && lastEnd !== undefined
+      const cost = isWhole ? now - lastEnd! - waited! : now - began
+      if (isCounted) pace.add(now, cost)
+      lastEnd = now
       return { id: current.id, isReduced: pace.taken.size > 0 }
     },
     close() {

@@ -4,6 +4,7 @@ import { DEFAULTS } from '../settings'
 import { createEngine } from './engine'
 import type { Canvas, Picture } from './painter'
 import { chooseMode, outputSize } from './painter'
+import { pump } from './pump'
 
 const painter = vi.hoisted(() => ({
   setImage: vi.fn(),
@@ -125,6 +126,37 @@ it('replaces a missing image by the gradient, never by the room', () => {
   expect(chooseMode('image', false)).toBe(chooseMode('gradient', false))
   expect(chooseMode('image', true)).not.toBe(chooseMode('gradient', true))
   expect(chooseMode('image', false)).not.toBe(chooseMode('none', false))
+})
+
+it.each([
+  ['the browser is slow to take the pictures', 10, 60, true],
+  ['the camera is slow', 70, 0, false],
+])('when %s, it takes a step or not', async (_, wait, write, isReduced) => {
+  const engine = createEngine({} as Canvas)
+  await engine.change(change(1, { smooth: 1 }))
+  painter.draw.mockImplementation(() => void (now += 5))
+  const picture = () => ({ close: () => {} }) as VideoFrame
+  let left = 100
+  const reader = {
+    read: async () => {
+      now += wait
+      return left-- ? { value: picture() } : { done: true }
+    },
+  } as ReadableStreamDefaultReader<VideoFrame>
+  const writer = {
+    write: async () => void (now += write),
+  } as unknown as WritableStreamDefaultWriter<VideoFrame>
+  let drawn: ReturnType<typeof engine.draw>
+  await pump(
+    reader,
+    writer,
+    (source, waited) => {
+      drawn = engine.draw(source, 1280, 720, true, waited)
+      return picture()
+    },
+    () => {},
+  )
+  expect(drawn?.isReduced).toBe(isReduced)
 })
 
 it('searches the person less often on a slow device, but at once in another view', async () => {

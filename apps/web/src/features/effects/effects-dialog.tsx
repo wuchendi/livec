@@ -77,7 +77,7 @@ export function EffectsDialog({ outputs, isDisabled }: Props) {
             {sound && <SoundTest track={sound} />}
             {shown && !sound && (
               <p role="status" className="text-sm text-destructive">
-                没有找到麦克风。
+                {isOwn ? '没有找到麦克风。' : '麦克风现在没有打开。'}
               </p>
             )}
           </div>

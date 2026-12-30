@@ -266,6 +266,17 @@ await worker.evaluate(() => { for (const context of self.contexts) context.getEx
 await check('after a lost WebGL context the viewer sees the plain camera', watches(isPlain));
 await check('the streamer is told so', shows(streamer, '背景特效已停止'));
 await check('the broadcast goes on', (async () => expect(whips() === 1 && await status() === 'live', `${whips()} ${await status()}`))());
+
+// Chrome can lose track of a picture on its way through the graphics card; then it takes no more of them
+await openDialog();
+await slide('磨皮', 'ArrowLeft');
+await closeDialog();
+await check('a change brings the effects back', watches(isGreyPicture));
+await streamer.getByText('背景特效已停止').waitFor({ state: 'detached' });
+await streamer.workers().at(-1).evaluate(() => { WritableStreamDefaultWriter.prototype.write = () => new Promise(() => {}); });
+await check('when the browser takes no more pictures, the streamer is told so', shows(streamer, '背景特效已停止', 10));
+await check('the viewer sees the plain camera again', watches(isPlain, viewer));
+await check('the broadcast still goes on', (async () => expect(whips() === 1 && await status() === 'live', `${whips()} ${await status()}`))());
 await button(streamer, '停止推流').click();
 await check('stopping releases the devices', released());
 await call(streamer, 'DELETE', `/rooms/${room}/broadcast`);
