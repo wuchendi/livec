@@ -52,6 +52,9 @@ use uuid::Uuid;
 
 const KEY: PublishCredential = PublishCredential::StreamKey("key");
 
+/// The media server gives this name for addresses without another one.
+const VHOST: &str = "__defaultVhost__";
+
 /// `None` stands for an unreachable media server.
 #[derive(Clone, Default)]
 struct FakeMedia {
@@ -757,20 +760,50 @@ async fn callbacks_check_secret_and_playback_signature(pool: PgPool) {
     let (live, replay) = (app.signer.live(room, expires), app.signer.replay(room, Uuid::new_v4(), expires));
     let store = app.store.clone();
     let router = internal_router(app);
-    let call = async |secret: &str, action: &str, param: String| {
-        let body = json!({ "action": action, "client_id": "c", "app": "live", "stream": room, "param": param });
+    let id = room.to_string();
+    let call_as = async |secret: &str, action: &str, [vhost, app, stream]: [&str; 3], param: String| {
+        let body = json!({ "action": action, "client_id": "c", "vhost": vhost, "app": app, "stream": stream, "param": param });
         let request = Request::post(format!("/hooks/srs?secret={secret}")).header("content-type", "application/json");
         let response = router.clone().oneshot(request.body(Body::from(body.to_string())).unwrap()).await.unwrap();
         let status = response.status();
         let body: Value = serde_json::from_slice(&to_bytes(response.into_body(), 1000).await.unwrap()).unwrap();
         (status, body["code"].as_i64())
     };
+    let names = [VHOST, "live", &*id];
+    let call = async |secret: &str, action: &str, param: String| call_as(secret, action, names, param).await;
 
     assert_eq!(call("wrong", "on_play", format!("?{query}")).await.0, StatusCode::FORBIDDEN);
     assert_eq!(call("hook", "on_play", format!("?{query}")).await.1, Some(0));
     assert_eq!(call("hook", "on_play", format!("app=live&stream={room}&{query}")).await.1, Some(0));
     assert_eq!(call("hook", "on_play", format!("?{old}")).await.1, Some(1));
     assert_eq!(call("hook", "on_play", String::new()).await.1, Some(1));
+    let (whep, other) = (format!("app=live&stream={room}&{query}"), Uuid::new_v4());
+    for changed in [
+        format!("{whep}&stream={room}"),
+        format!("{whep}&stream={other}"),
+        format!("stream={other}&{whep}"),
+        format!("app=live&stream={other}&{query}"),
+        format!("app=other&{whep}"),
+        format!("{whep}&vhost=other"),
+        format!("{whep}&exp={}", expires + 1),
+        format!("{whep}&%65xp={}", expires + 1),
+        format!("app=live&stream={room}&exp={}&{query}", expires + 1),
+        format!("{whep}&sig=00"),
+        format!("app=live&stream={room}&sig=00&{query}"),
+        format!("{whep}&action=publish"),
+        format!("{whep}&user={other}"),
+        format!("app=live&stream={room}&{old}"),
+        format!("app=live&stream={room}"),
+        format!("app=live&stream={room}&exp={expires}"),
+        format!("?{query}&vhost=other"),
+    ] {
+        assert_eq!(call("hook", "on_play", changed.clone()).await.1, Some(1), "{changed}");
+    }
+    let upper = id.to_uppercase();
+    let wrong_names = [["other", "live", &*id], [VHOST, "other", &*id], [VHOST, "live", &*upper]];
+    for names in wrong_names {
+        assert_eq!(call_as("hook", "on_play", names, format!("?{query}")).await.1, Some(1), "{names:?}");
+    }
     let signature = |playlist: &str| playlist.rsplit('/').nth(1).unwrap().to_owned();
     for playlist in [&live, &replay] {
         let param = format!("?exp={expires}&sig={}", signature(playlist));
@@ -781,19 +814,39 @@ async fn callbacks_check_secret_and_playback_signature(pool: PgPool) {
         let request = Request::get("/authorize/files").header("x-forwarded-uri", path).body(Body::empty()).unwrap();
         router.clone().oneshot(request).await.unwrap().status()
     };
-    let flv = query.split_once("sig=").unwrap().1;
+    let connection = query.split_once("sig=").unwrap().1;
     for (path, other) in [(&live, &replay), (&replay, &live)] {
         let with = |wrong: &str| path.replace(&signature(path), wrong);
         assert_eq!(file(path.clone()).await, StatusCode::NO_CONTENT, "{path}");
         assert_eq!(file(with(&signature(other))).await, StatusCode::UNAUTHORIZED, "{path} with the signature of the other");
-        assert_eq!(file(with(flv)).await, StatusCode::UNAUTHORIZED, "{path} with the signature of FLV");
+        assert_eq!(file(with(connection)).await, StatusCode::UNAUTHORIZED, "{path} with the signature of a connection");
     }
 
     assert_eq!(call("hook", "on_publish", "?key=".into()).await.1, Some(1), "a room without a key");
     store.set_stream_key(room, "key", None).await.unwrap();
     assert_eq!(call("hook", "on_publish", "?key=wrong".into()).await.1, Some(1));
     assert_eq!(call("hook", "on_publish", "?key=key&token=x".into()).await.1, Some(1));
+    assert_eq!(call("hook", "on_publish", format!("?{query}")).await.1, Some(1), "an address for watching");
+    for names in wrong_names {
+        assert_eq!(call_as("hook", "on_publish", names, "?key=key".into()).await.1, Some(1), "{names:?}");
+    }
+    assert_eq!(call("hook", "on_publish", format!("app=live&stream={room}&key=key&vhost=other")).await.1, Some(1));
+    assert_eq!(call("hook", "on_publish", format!("app=live&stream={room}&key=key")).await.1, Some(0));
     assert_eq!(call("hook", "on_publish", "?key=key".into()).await.1, Some(0));
+}
+
+#[sqlx::test]
+async fn only_standard_rooms_play_over_whep(pool: PgPool) {
+    let app = app(pool).await;
+    let ann = add_user(&app, "ann", Role::Streamer).await;
+    for mode in [Mode::Standard, Mode::Cohost] {
+        let room = app.store.create_room(ann, "a", mode, "", None).await.unwrap();
+        let playback = send(&app, "GET", &format!("/api/rooms/{room}"), "ann", json!({})).await.1["playback"].take();
+        let query = playback["flv"].as_str().unwrap().split_once('?').unwrap().1;
+        assert!(query.contains(&format!("&user={ann}&sig=")));
+        let whep = format!("/rtc/v1/whep/?app=live&stream={room}&{query}");
+        assert_eq!(playback["whep"], if mode == Mode::Standard { json!(whep) } else { Value::Null });
+    }
 }
 
 impl Setup {
@@ -1798,7 +1851,8 @@ async fn a_callback_finishes_without_the_media_server(pool: PgPool) {
     let mut lock = app.store.pool.begin().await.unwrap();
     sqlx::query("LOCK TABLE audit_log IN EXCLUSIVE MODE").execute(&mut *lock).await.unwrap();
 
-    let hook = json!({ "action": "on_publish", "client_id": "c1", "app": "live", "stream": room, "param": "?key=key" });
+    let hook =
+        json!({ "action": "on_publish", "client_id": "c1", "vhost": VHOST, "app": "live", "stream": room, "param": "?key=key" });
     let stream = connect(internal_router(app.clone()), "POST", "/hooks/srs?secret=hook", "", &hook).await;
     until(&app.store.pool, AUDIT_IS_STUCK).await;
     hang_up(stream).await;

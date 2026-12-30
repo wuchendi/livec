@@ -62,8 +62,11 @@ async fn file(app: &Arc<App>, path: &str, cookies: &str) -> StatusCode {
 }
 
 /// Connects a player like the media server does. Gives whether it may play.
-async fn play(app: &Arc<App>, client: &str, room: Uuid, query: &str) -> bool {
-    let hook = json!({ "action": "on_play", "client_id": client, "app": "live", "stream": room, "param": format!("?{query}") });
+async fn play(app: &Arc<App>, client: &str, room: Uuid, address: &str) -> bool {
+    // It leaves out the question mark only for WebRTC
+    let (path, query) = address.split_once('?').unwrap();
+    let param = if path.starts_with("/rtc/") { query.to_owned() } else { format!("?{query}") };
+    let hook = json!({ "action": "on_play", "client_id": client, "vhost": VHOST, "app": "live", "stream": room, "param": param });
     let request = Request::post("/hooks/srs?secret=hook").header("content-type", "application/json");
     let response = internal_router(app.clone()).oneshot(request.body(Body::from(hook.to_string())).unwrap()).await.unwrap();
     body(response).await.1["code"] == 0
@@ -90,8 +93,8 @@ async fn try_everything(app: &Arc<App>, room: Uuid, viewer: &Viewer) -> Vec<(&'s
         answer(app, method, &format!("{path}{suffix}"), &viewer.cookies, body).await.status()
     };
     let expires = unix_now() + 60;
-    let query = app.signer.query(room, &viewer.holder(app, room).to_query(), expires);
-    let played = if play(app, "c", room, &query).await { StatusCode::OK } else { StatusCode::FORBIDDEN };
+    let flv = format!("/live/{room}.flv?{}", app.signer.query(room, &viewer.holder(app, room).to_query(), expires));
+    let played = if play(app, "c", room, &flv).await { StatusCode::OK } else { StatusCode::FORBIDDEN };
     let report = json!({ "playing_ms": 1, "stalled_ms": 0 });
     let (ok, done) = (StatusCode::OK, StatusCode::NO_CONTENT);
     vec![
@@ -180,7 +183,7 @@ async fn a_player_is_checked_with_the_holder_of_its_address(pool: PgPool) {
     invite(&app, room, "ivy").await;
     let address = async |viewer: &Viewer| {
         let detail = body(answer(&app, "GET", &format!("/api/rooms/{room}"), &viewer.cookies, json!({})).await).await.1;
-        detail["playback"]["flv"].as_str().unwrap().split_once('?').unwrap().1.to_owned()
+        detail["playback"]["flv"].as_str().unwrap().to_owned()
     };
     let (guest, invited) = (address(&Viewer::guest()).await, address(&Viewer::user("ivy", ivy)).await);
     assert!(invited.contains(&format!("&user={ivy}&")) && !guest.contains("user="));
@@ -392,7 +395,7 @@ impl Show {
         let path = format!("/api/rooms/{}", self.room);
         let get = async |path: &str| body(answer(&self.app, "GET", path, &viewer.cookies, json!({})).await).await.1;
         let detail = get(&path).await;
-        let flv = detail["playback"]["flv"].as_str().unwrap().split_once('?').unwrap().1;
+        let flv = detail["playback"]["flv"].as_str().unwrap();
         assert!(play(&self.app, viewer.name, self.room, flv).await, "{}", viewer.name);
         self.list(viewer.name, true);
         let replay = get(&format!("{path}/recordings")).await[0]["url"].as_str().map(String::from);
@@ -491,6 +494,49 @@ async fn a_withdrawn_invitation_ends_everything_of_that_user(pool: PgPool) {
     show.expect(&mut lost, false).await;
     show.expect(&mut kept, true).await;
     show.expect(&mut host, true).await;
+}
+
+#[sqlx::test]
+async fn whep_viewers_who_lose_access_are_disconnected(pool: PgPool) {
+    let app = app(pool).await;
+    let ann = add_user(&app, "ann", Role::Streamer).await;
+    let (vic, ivy) = (add_user(&app, "vic", Role::Viewer).await, add_user(&app, "ivy", Role::Viewer).await);
+    let (room, _) = add_live(&app.store, ann, Mode::Standard).await;
+    let media = FakeMedia::default();
+    media.show(&[(room, "c", true)]);
+    let mut reconciler = Reconciler::new(app.store.clone(), media.clone(), FakeStage::default(), "rtmp://srs/live".into());
+    let watch = async |viewer: &Viewer, client: &str| {
+        let detail = body(answer(&app, "GET", &format!("/api/rooms/{room}"), &viewer.cookies, json!({})).await).await.1;
+        let whep = detail["playback"]["whep"].as_str().unwrap();
+        assert!(play(&app, client, room, whep).await, "{client}");
+        let player = Player { client_id: client.into(), stream: room.to_string(), is_settled: true };
+        media.players.lock().unwrap().get_or_insert_default().push(player);
+        whep.to_owned()
+    };
+    let disconnected = || std::mem::take(&mut *media.disconnected.lock().unwrap());
+
+    change(&app, room, json!({ "access": "password", "password": "first" })).await;
+    let old = watch(&Viewer::guest().with_pass(&app, room, "first").await, "guest").await;
+    watch(&Viewer::user("ann", ann), "host").await;
+    reconciler.round().await.unwrap();
+    assert!(disconnected().is_empty());
+    change(&app, room, json!({ "password": "second" })).await;
+    reconciler.round().await.unwrap();
+    assert_eq!(disconnected(), ["guest"]);
+    assert!(!play(&app, "again", room, &old).await);
+
+    *media.players.lock().unwrap() = None;
+    for name in ["vic", "ivy"] {
+        invite(&app, room, name).await;
+    }
+    change(&app, room, json!({ "access": "private" })).await;
+    watch(&Viewer::user("vic", vic), "vic").await;
+    watch(&Viewer::user("ivy", ivy), "ivy").await;
+    reconciler.round().await.unwrap();
+    assert!(disconnected().is_empty());
+    assert!(app.store.uninvite(room, vic, None).await.unwrap());
+    reconciler.round().await.unwrap();
+    assert_eq!(disconnected(), ["vic"]);
 }
 
 #[sqlx::test]

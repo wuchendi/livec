@@ -18,7 +18,8 @@ pub fn unix_now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-const FLV: &str = "flv";
+/// A connection for watching, over FLV or WHEP. The media server asks the same question about both.
+const CONNECTION: &str = "connection";
 const PASS: &str = "pass";
 
 /// Signs addresses and passes. A signature opens only what it was made for.
@@ -52,16 +53,18 @@ impl PlaybackSigner {
         self.is_signed(PASS, &room.to_string(), password_hash, pass)
     }
 
-    /// Parameters of an FLV address. `holder` has the parameters that tell for whom it is, or is empty.
+    /// Parameters of an FLV or WHEP address. `holder` has the parameters that tell for whom it is, or is empty.
     pub fn query(&self, room: Uuid, holder: &str, expires: u64) -> String {
         let signed = format!("exp={expires}{holder}");
-        let signature = self.sign(FLV, &room.to_string(), &signed);
+        let signature = self.sign(CONNECTION, &room.to_string(), &signed);
         format!("{signed}&sig={signature}")
     }
 
-    /// Checks the parameters of an FLV address.
-    pub fn verify(&self, room: Uuid, holder: &str, expires: u64, signature: &str, now: u64) -> bool {
-        expires > now && self.is_signed(FLV, &room.to_string(), &format!("exp={expires}{holder}"), signature)
+    /// Checks the parameters of an FLV or WHEP address. They must be exactly as signed, so nothing can be added or repeated.
+    pub fn verify(&self, room: Uuid, query: &str, now: u64) -> bool {
+        let Some((signed, signature)) = query.rsplit_once("&sig=") else { return false };
+        let expires = signed.strip_prefix("exp=").and_then(|rest| rest.split('&').next()?.parse::<u64>().ok());
+        expires.is_some_and(|expires| expires > now) && self.is_signed(CONNECTION, &room.to_string(), signed, signature)
     }
 
     /// Path of the playlist of a live room.
@@ -130,18 +133,18 @@ mod tests {
         let signer = PlaybackSigner::new("secret");
         let (room, other) = (Uuid::new_v4(), Uuid::new_v4());
         let query = signer.query(room, "", 100);
-        let flv = query.split("sig=").nth(1).unwrap();
+        let connection = query.split("sig=").nth(1).unwrap();
         let signature = |path: &str| path.rsplit('/').nth(1).unwrap().to_owned();
         let (live, replay) = (signer.live(room, 100), signer.replay(room, other, 100));
 
-        assert!(signer.verify(room, "", 100, flv, 99));
+        assert!(signer.verify(room, &query, 99));
         for (path, wrong) in [(&live, &replay), (&replay, &live)] {
-            assert!(!signer.verify(room, "", 100, &signature(path), 99), "{path} as FLV");
-            for wrong in [flv, &signature(wrong)] {
+            assert!(!signer.verify(room, &format!("exp=100&sig={}", signature(path)), 99), "{path} as a connection");
+            for wrong in [connection, &signature(wrong)] {
                 assert_eq!(signer.verify_file(&path.replace(&signature(path), wrong), 99), None, "{path} with {wrong}");
             }
         }
-        for kind in ["flv", "pass", "other", ""] {
+        for kind in ["connection", "pass", "other", ""] {
             assert_eq!(signer.verify_file(&signer.playlist(kind, &room.to_string(), 100), 99), None, "unknown kind {kind}");
         }
     }
@@ -153,14 +156,25 @@ mod tests {
         let query = signer.query(room, "&user=a", 100);
         let signature = query.strip_prefix("exp=100&user=a&sig=").unwrap();
 
-        assert!(signer.verify(room, "&user=a", 100, signature, 99));
-        assert!(!signer.verify(room, "&user=a", 100, signature, 100), "expired");
-        assert!(!signer.verify(room, "&user=a", 200, signature, 99), "changed expiry");
-        assert!(!signer.verify(room, "&user=b", 100, signature, 99), "other holder");
-        assert!(!signer.verify(room, "", 100, signature, 99), "no holder");
-        assert!(!signer.verify(other, "&user=a", 100, signature, 99), "other room");
-        assert!(!signer.verify(room, "&user=a", 100, "zz", 99), "malformed");
-        assert!(!PlaybackSigner::new("other").verify(room, "&user=a", 100, signature, 99), "other key");
+        assert!(signer.verify(room, &query, 99));
+        assert!(!signer.verify(room, &query, 100), "expired");
+        assert!(!signer.verify(other, &query, 99), "other room");
+        assert!(!PlaybackSigner::new("other").verify(room, &query, 99), "other key");
+        for changed in [
+            format!("exp=200&user=a&sig={signature}"),
+            format!("exp=100&user=b&sig={signature}"),
+            format!("exp=100&sig={signature}"),
+            format!("exp=200&{query}"),
+            format!("{query}&exp=200"),
+            format!("{query}&user=a"),
+            format!("{query}&sig={signature}"),
+            format!("sig={signature}&exp=100&user=a"),
+            "exp=100&user=a&sig=zz".into(),
+            "exp=100&user=a".into(),
+            String::new(),
+        ] {
+            assert!(!signer.verify(room, &changed, 99), "{changed}");
+        }
     }
 
     #[test]

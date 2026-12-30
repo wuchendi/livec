@@ -14,6 +14,41 @@ curl_in -o /dev/null -H 'Origin: http://front:8080' -H 'Content-Type: applicatio
   -H 'X-Forwarded-For: 192.0.2.66, 203.0.113.7, 127.0.0.1' -d '{"username":"admin","password":"wrong"}' http://front:8080/api/session
 entry=$(api GET '/api/audit?kind=session&search=admin' | jq -r '.items[] | select(.action == "session.refuse") | .ip')
 [ "$entry" = 203.0.113.7 ] && pass "the log has the real address of a client" || fail "address: $entry"
+
+# Before anything is published over RTMP, because SRS refuses WebRTC players of such a stream without asking the service
+new_room
+offer='v=0
+o=- 1 1 IN IP4 0.0.0.0
+s=-
+t=0 0
+a=group:BUNDLE 0
+m=video 9 UDP/TLS/RTP/SAVPF 106
+c=IN IP4 0.0.0.0
+a=ice-ufrag:abcd
+a=ice-pwd:abcdefghijklmnopqrstuvwx
+a=fingerprint:sha-256 AB:AB
+a=setup:actpass
+a=mid:0
+a=recvonly
+a=rtcp-mux
+a=rtpmap:106 H264/90000
+a=fmtp:106 packetization-mode=1;profile-level-id=42e01f'
+rtc() { curl_in -o /dev/null -w '%{http_code}' -X "$1" --data-binary "${3:-$offer}" "http://front:8080$2" || true; } # rtc <method> <path> [body]
+whep=$(api GET "/api/rooms/$ROOM" | jq -r .playback.whep) unsigned="app=live&stream=$ROOM"
+[ "$(rtc POST "$whep")" = 201 ] && pass "WHEP accepts a signed address" || fail "signed WHEP: $(rtc POST "$whep")"
+for path in "/rtc/v1/whep/?$unsigned" "/rtc/v1/whep/?$unsigned&action=publish" "/rtc/v1/whip/?$unsigned&action=play" "${whep/sig=/sig=00}" \
+  "${whep/exp=/exp=9}" "${whep/app=live/app=other}" "$whep&vhost=other" "$whep&stream=$(cat /proc/sys/kernel/random/uuid)" "$whep&stream=$ROOM" "$whep&exp=9999999999" "$whep&sig=00"; do
+  result=$(rtc POST "$path"); [ "$result" = 401 ] || fail "${path%%sig=*}: $result"
+done
+pass "WHEP refuses every address that is not signed"
+for method in GET PUT PATCH DELETE OPTIONS; do [ "$(rtc $method "$whep")" = 404 ] || fail "$method for WHEP: $(rtc $method "$whep")"; done
+for path in play publish whip-play whep/x; do [ "$(rtc POST "/rtc/v1/$path/?$unsigned")" = 404 ] || fail "/rtc/v1/$path/ is open"; done
+for path in whep whip; do [ "$(rtc POST "/rtc/v1/$path/?$unsigned" "$(printf %070000d 0)")" = 413 ] || fail "a large body for $path"; done
+for path in clients%2f..%2f..%2f..%2flive%2f versions/%2e%2e/%2e%2e/%2e%2e/live/; do
+  [ "$(code "/api/v1/$path$ROOM.flv")" = 401 ] || fail "an encoded path opens the management API"
+done
+pass "only POST at WHEP is open, and nothing else of SRS"
+
 new_room
 [ "$(api GET /api/me | jq .cohost)" = false ] || fail "co-hosting is offered"
 refused() { [ "$(api "$1" "$2" '{"name":"check","mode":"cohost"}' | jq -r .error)" = mode_unavailable ]; }
@@ -96,7 +131,7 @@ rejected && pass "ending disconnects the publisher" || fail "publisher still con
 obs "$KEY"; rejected && pass "publisher cannot return" || fail "publisher returned"
 
 logs=$("${COMPOSE[@]}" logs --no-color 2>&1)
-for value in "$KEY" "$signature" "${flv##*sig=}" "${COOKIE#*=}" "${PASS#*=}" "$ROOM_PASSWORD" "$NEW_ROOM_PASSWORD" "${guest_flv##*sig=}" "$LIVEC_HOOK_SECRET" "$LIVEC_ADMIN_PASSWORD"; do
+for value in "$KEY" "$signature" "${whep##*sig=}" "${flv##*sig=}" "${COOKIE#*=}" "${PASS#*=}" "$ROOM_PASSWORD" "$NEW_ROOM_PASSWORD" "${guest_flv##*sig=}" "$LIVEC_HOOK_SECRET" "$LIVEC_ADMIN_PASSWORD"; do
   ! grep -qF "$value" <<<"$logs" || fail "a secret is in the logs: $(grep -m1 -F "$value" <<<"$logs" | sed "s/$value/<secret>/g" | cut -c1-300)"
 done
 pass "no secret is in the logs"

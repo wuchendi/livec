@@ -48,42 +48,44 @@ impl HookAuth {
 struct Hook {
     action: String,
     client_id: String,
+    vhost: String,
     app: String,
     stream: String,
     #[serde(default)]
     param: String,
 }
 
-#[derive(Default, Deserialize)]
-struct HookParams {
-    key: Option<String>,
-    token: Option<String>,
-    composite: Option<String>,
-    exp: Option<u64>,
-    sig: Option<String>,
-    #[serde(flatten)]
-    holder: Holder,
+impl Hook {
+    /// The room, when the names are exactly those that the service puts into addresses.
+    fn room(&self) -> Option<Uuid> {
+        let room = Uuid::parse_str(&self.stream).ok()?;
+        (self.vhost == "__defaultVhost__" && self.app == "live" && self.stream == room.to_string()).then_some(room)
+    }
+
+    /// The parameters after those that name the stream. For WebRTC the media server passes on the whole query.
+    fn params(&self) -> Option<&str> {
+        let webrtc = || self.param.strip_prefix(&format!("app=live&stream={}&", self.stream));
+        self.param.strip_prefix('?').or_else(webrtc)
+    }
 }
 
 async fn srs_hook(State(app): AppState, Query(auth): Query<HookAuth>, Json(hook): Json<Hook>) -> Result<Json<Value>, ApiError> {
     auth.check(&app)?;
-    let allowed = match Uuid::parse_str(&hook.stream) {
-        Ok(room) if hook.app == "live" => handle_hook(&app, room, &hook).await?,
-        _ => false,
+    let allowed = match hook.room() {
+        Some(room) => handle_hook(&app, room, &hook).await?,
+        None => false,
     };
     tracing::info!(action = hook.action, stream = hook.stream, client = hook.client_id, allowed, "media callback");
     Ok(Json(json!({ "code": i32::from(!allowed) })))
 }
 
 async fn handle_hook(app: &App, room: Uuid, hook: &Hook) -> Result<bool, ApiError> {
-    let query = format!("http://srs/?{}", hook.param.trim_start_matches('?'));
-    let params = query.parse().ok().and_then(|uri| Query::<HookParams>::try_from_uri(&uri).ok()).map(|q| q.0).unwrap_or_default();
     match hook.action.as_str() {
         "on_publish" => {
-            let credential = match (&params.key, &params.token, &params.composite) {
-                (Some(key), None, None) => PublishCredential::StreamKey(key),
-                (None, Some(token), None) => PublishCredential::Whip(token),
-                (None, None, Some(key)) => PublishCredential::Composite(key),
+            let credential = match hook.params().and_then(|params| params.split_once('=')) {
+                Some(("key", key)) => PublishCredential::StreamKey(key),
+                Some(("token", token)) => PublishCredential::Whip(token),
+                Some(("composite", key)) => PublishCredential::Composite(key),
                 _ => return Ok(false),
             };
             let accepted = app.store.accept_publisher(room, &hook.client_id, credential).await?;
@@ -97,10 +99,10 @@ async fn handle_hook(app: &App, room: Uuid, hook: &Hook) -> Result<bool, ApiErro
             Ok(true)
         }
         "on_play" => {
-            let (Some(expires), Some(signature), holder) = (params.exp, &params.sig, params.holder) else { return Ok(false) };
-            if !app.signer.verify(room, &holder.to_query(), expires, signature, unix_now())
-                || !app.store.admits(room, &holder).await?
-            {
+            let Some(query) = hook.params().filter(|query| app.signer.verify(room, query, unix_now())) else { return Ok(false) };
+            let address = format!("/?{query}").parse().ok();
+            let Some(Query(holder)) = address.and_then(|uri| Query::<Holder>::try_from_uri(&uri).ok()) else { return Ok(false) };
+            if !app.store.admits(room, &holder).await? {
                 return Ok(false);
             }
             app.store.players().add(&hook.client_id, room, holder);
