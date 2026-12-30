@@ -215,15 +215,8 @@ if (isPrivate) {
 await button(streamer, '结束直播').click();
 await confirm(streamer, '结束直播');
 await check('viewer sees the end', Promise.all([shows(viewer, '直播已结束'), shows(viewer, /^直播结束 /)]));
-await viewer.getByRole('link', { name: /\d:\d\d/ }).click({ timeout: 40000 });
-await check('viewer watches the replay', plays(viewer));
-await check('replay continues in the part after the interruption', viewer.evaluate(async () => {
-  const video = document.querySelector('video');
-  video.currentTime = video.duration - 3;
-  await new Promise((resolve, reject) => { video.onended = resolve; setTimeout(() => reject(new Error(`stuck at ${video.currentTime} of ${video.duration}`)), 15000); });
-}));
-await picture(viewer, 'web-replay');
-
+// Everything about the room itself is done while the replay is prepared
+const replay = check('the replay is offered', viewer.getByRole('link', { name: /\d:\d\d/ }).click({ timeout: 40000 }));
 await link(streamer, '主播台').click();
 await row(streamer, ORIGINAL).getByRole('button', { name: /编辑/ }).click();
 await streamer.getByLabel('房间名称').fill(NAME);
@@ -234,6 +227,68 @@ if (!cohost) await check('co-hosting cannot be chosen', streamer.getByRole('opti
 await streamer.getByRole('option', { name: mode }).click();
 await button(streamer, '保存').click();
 await check(cohost ? 'room renamed and switched to co-hosting' : 'room renamed', row(streamer, NAME).getByText(mode).waitFor());
+await replay;
+await check('viewer watches the replay', plays(viewer));
+await check('replay continues in the part after the interruption', viewer.evaluate(async () => {
+  const video = document.querySelector('video');
+  video.currentTime = video.duration - 3;
+  await new Promise((resolve, reject) => { video.onended = resolve; setTimeout(() => reject(new Error(`stuck at ${video.currentTime} of ${video.duration}`)), 15000); });
+}));
+await picture(viewer, 'web-replay');
+
+const CLIP = `clip ${ORIGINAL}`, seek = seconds => viewer.evaluate(seconds => { const v = document.querySelector('video'); v.pause(); v.currentTime = seconds; }, seconds);
+/** Both widths, high enough for the whole page. */
+const pictures = async name => {
+  for (const width of [360, 1280]) {
+    await viewer.setViewportSize({ width, height: 1200 });
+    await picture(viewer, `${name}-${width}`);
+    if (await viewer.evaluate(() => document.documentElement.scrollWidth > innerWidth)) throw new Error(`${name} is wider than ${width} px`);
+  }
+};
+await seek(2);
+await button(viewer, '用当前位置作为开始').click();
+await seek(8);
+await button(viewer, '用当前位置作为结束').click();
+await viewer.getByLabel('片段名称').fill(CLIP);
+await button(viewer, '剪辑').click();
+const clip = viewer.getByRole('link', { name: CLIP });
+await check('a clip is cut from the replay', clip.waitFor({ timeout: 30000 }));
+// The longest texts of the page
+const replayFile = '**/recordings/*/file', clipFile = '**/clips/*/file';
+await viewer.route(replayFile, route => route.fulfill({ json: { state: 'preparing' } }));
+await viewer.route(clipFile, route => route.fulfill({ json: { state: 'failed', code: 'disk_full' } }));
+await viewer.reload();
+await check('files are prepared or have failed', Promise.all([shows(viewer, '正在准备 MP4'), shows(viewer, '服务器的磁盘空间不够')]));
+await check('the page of a replay fits', pictures('web-clips'));
+await viewer.unroute(replayFile);
+await viewer.unroute(clipFile);
+await viewer.reload();
+await clip.click();
+await viewer.waitForURL(/\/clips\/[0-9a-f-]{36}$/);
+const clipId = viewer.url().split('/').pop();
+await check('the clip plays at its own address', plays(viewer));
+await button(viewer, `重命名 ${CLIP}`).click();
+await viewer.getByLabel('片段名称').fill(`${CLIP} new`);
+await button(viewer, '保存').click();
+await check('clip renamed', viewer.getByRole('heading', { name: `${CLIP} new` }).waitFor());
+const downloads = await viewer.context().browser().newBrowserCDPSession();
+await downloads.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: '/tmp', eventsEnabled: true });
+const named = new Promise(resolve => downloads.on('Browser.downloadWillBegin', resolve));
+const loaded = new Promise((resolve, reject) => {
+  downloads.on('Browser.downloadProgress', d => { if (d.state === 'completed') resolve(d.receivedBytes); if (d.state === 'canceled') reject(new Error('canceled')); });
+  setTimeout(() => reject(new Error('no complete download')), 30000);
+});
+await button(viewer, `下载 ${CLIP} new`).click();
+await check('the MP4 file is downloaded with its name and size', loaded.then(async size => {
+  const { suggestedFilename } = await named, { bytes } = await call(viewer, 'GET', `/rooms/${room}/clips/${clipId}/file`);
+  console.log(`${suggestedFilename}: ${size} bytes`);
+  if (size !== bytes || !/^clip check \d+ new \d{4}-\d\d-\d\d \d\d-\d\d\.mp4$/.test(suggestedFilename)) throw new Error(`the service tells ${bytes} bytes`);
+}));
+await check('the page of a clip fits', pictures('web-clip'));
+await button(viewer, `删除 ${CLIP} new`).click();
+await confirm(viewer, '删除');
+await check('a deleted clip is gone', shows(viewer, '片段不存在或已删除'));
+
 await row(streamer, NAME).getByRole('button', { name: /删除/ }).click();
 await confirm(streamer, '删除');
 await check('room deleted', streamer.getByText(NAME).first().waitFor({ state: 'detached' }));

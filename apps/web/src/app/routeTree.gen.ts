@@ -20,6 +20,7 @@ import { Route as UsersRouteImport } from './routes/users'
 import { Route as StudioIndexRouteImport } from './routes/studio.index'
 import { Route as StudioRoomIdRouteImport } from './routes/studio.$roomId'
 import { Route as RoomsRoomIdIndexRouteImport } from './routes/rooms.$roomId.index'
+import { Route as RoomsRoomIdClipsClipIdRouteImport } from './routes/rooms.$roomId.clips.$clipId'
 import { Route as RoomsRoomIdReplaysRecordingIdRouteImport } from './routes/rooms.$roomId.replays.$recordingId'
 
 const IndexRoute = IndexRouteImport.update({
@@ -77,6 +78,11 @@ const RoomsRoomIdIndexRoute = RoomsRoomIdIndexRouteImport.update({
   path: '/rooms/$roomId/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const RoomsRoomIdClipsClipIdRoute = RoomsRoomIdClipsClipIdRouteImport.update({
+  id: '/rooms/$roomId/clips/$clipId',
+  path: '/rooms/$roomId/clips/$clipId',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const RoomsRoomIdReplaysRecordingIdRoute =
   RoomsRoomIdReplaysRecordingIdRouteImport.update({
     id: '/rooms/$roomId/replays/$recordingId',
@@ -96,6 +102,7 @@ export interface FileRoutesByFullPath {
   '/studio/$roomId': typeof StudioRoomIdRoute
   '/studio/': typeof StudioIndexRoute
   '/rooms/$roomId/': typeof RoomsRoomIdIndexRoute
+  '/rooms/$roomId/clips/$clipId': typeof RoomsRoomIdClipsClipIdRoute
   '/rooms/$roomId/replays/$recordingId': typeof RoomsRoomIdReplaysRecordingIdRoute
 }
 export interface FileRoutesByTo {
@@ -109,6 +116,7 @@ export interface FileRoutesByTo {
   '/studio/$roomId': typeof StudioRoomIdRoute
   '/studio': typeof StudioIndexRoute
   '/rooms/$roomId': typeof RoomsRoomIdIndexRoute
+  '/rooms/$roomId/clips/$clipId': typeof RoomsRoomIdClipsClipIdRoute
   '/rooms/$roomId/replays/$recordingId': typeof RoomsRoomIdReplaysRecordingIdRoute
 }
 export interface FileRoutesById {
@@ -124,6 +132,7 @@ export interface FileRoutesById {
   '/studio/$roomId': typeof StudioRoomIdRoute
   '/studio/': typeof StudioIndexRoute
   '/rooms/$roomId/': typeof RoomsRoomIdIndexRoute
+  '/rooms/$roomId/clips/$clipId': typeof RoomsRoomIdClipsClipIdRoute
   '/rooms/$roomId/replays/$recordingId': typeof RoomsRoomIdReplaysRecordingIdRoute
 }
 export interface FileRouteTypes {
@@ -140,6 +149,7 @@ export interface FileRouteTypes {
     | '/studio/$roomId'
     | '/studio/'
     | '/rooms/$roomId/'
+    | '/rooms/$roomId/clips/$clipId'
     | '/rooms/$roomId/replays/$recordingId'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -153,6 +163,7 @@ export interface FileRouteTypes {
     | '/studio/$roomId'
     | '/studio'
     | '/rooms/$roomId'
+    | '/rooms/$roomId/clips/$clipId'
     | '/rooms/$roomId/replays/$recordingId'
   id:
     | '__root__'
@@ -167,6 +178,7 @@ export interface FileRouteTypes {
     | '/studio/$roomId'
     | '/studio/'
     | '/rooms/$roomId/'
+    | '/rooms/$roomId/clips/$clipId'
     | '/rooms/$roomId/replays/$recordingId'
   fileRoutesById: FileRoutesById
 }
@@ -180,6 +192,7 @@ export interface RootRouteChildren {
   StudioRoute: typeof StudioRouteWithChildren
   UsersRoute: typeof UsersRoute
   RoomsRoomIdIndexRoute: typeof RoomsRoomIdIndexRoute
+  RoomsRoomIdClipsClipIdRoute: typeof RoomsRoomIdClipsClipIdRoute
   RoomsRoomIdReplaysRecordingIdRoute: typeof RoomsRoomIdReplaysRecordingIdRoute
 }
 
@@ -262,6 +275,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof RoomsRoomIdIndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/rooms/$roomId/clips/$clipId': {
+      id: '/rooms/$roomId/clips/$clipId'
+      path: '/rooms/$roomId/clips/$clipId'
+      fullPath: '/rooms/$roomId/clips/$clipId'
+      preLoaderRoute: typeof RoomsRoomIdClipsClipIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/rooms/$roomId/replays/$recordingId': {
       id: '/rooms/$roomId/replays/$recordingId'
       path: '/rooms/$roomId/replays/$recordingId'
@@ -295,6 +315,7 @@ const rootRouteChildren: RootRouteChildren = {
   StudioRoute: StudioRouteWithChildren,
   UsersRoute: UsersRoute,
   RoomsRoomIdIndexRoute: RoomsRoomIdIndexRoute,
+  RoomsRoomIdClipsClipIdRoute: RoomsRoomIdClipsClipIdRoute,
   RoomsRoomIdReplaysRecordingIdRoute: RoomsRoomIdReplaysRecordingIdRoute,
 }
 export const routeTree = rootRouteImport
