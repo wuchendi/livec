@@ -1,5 +1,7 @@
 import type { ReactNode } from 'react'
 import { useEffect, useRef } from 'react'
+import { Consent } from '@/features/effects/consent'
+import { EffectsDialog } from '@/features/effects/effects-dialog'
 import { Button } from '@/shared/components/ui/button'
 import type { Ticket } from './api'
 import { useSeat } from './seat'
@@ -20,7 +22,7 @@ interface Props {
 /** Lets a viewer ask for a place on stage and take it. */
 export function GuestStage({ roomId, children }: Props) {
   const { seat, request, leave } = useSeat(roomId)
-  const { room, join, leave: disconnect } = useStage()
+  const { room, devices, join, leave: disconnect } = useStage()
   // Joins without another click only when the request was made on this page
   const isWaiting = useRef(false)
   const status = seat?.status
@@ -42,9 +44,9 @@ export function GuestStage({ roomId, children }: Props) {
     leave.mutate()
   }
 
-  if (room) {
+  if (room && devices) {
     return (
-      <StageView room={room}>
+      <StageView room={room} devices={devices}>
         <Button variant="outline" size="sm" onClick={quit}>
           下台
         </Button>
@@ -104,11 +106,22 @@ export function GuestStage({ roomId, children }: Props) {
     }
   }
 
+  const proceed = devices?.camera.proceed
   return (
     <>
       {children}
+      {proceed && (
+        <div className="mt-3">
+          <Consent onProceed={proceed} />
+        </div>
+      )}
       <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
         {controls()}
+        {/* The key closes it when the guest is accepted, because it may hold the camera and hide a question */}
+        <EffectsDialog
+          key={String(join.isPending)}
+          isDisabled={join.isPending}
+        />
       </div>
     </>
   )
