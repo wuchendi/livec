@@ -1,5 +1,8 @@
 #![allow(clippy::unwrap_used, reason = "tests stop at the first failure")]
 
+#[path = "broadcast/access.rs"]
+mod access;
+
 use std::{
     collections::HashMap,
     os::unix::fs::PermissionsExt,
@@ -25,13 +28,13 @@ use livec_api::{
         broadcast::{EndReason, PublishCredential, Status},
         notification::{self, Alertmanager},
         recording::ExpiredRecording,
-        room::{Changed, Mode, RoomEdit},
+        room::{Access, Changed, Mode, RoomEdit},
         stage::Accepted,
     },
     reconciler::Reconciler,
     servers::{
         livekit::{LiveKit, Person, Stage, StageError, StageState},
-        srs::{Delivery, LiveStream, MediaError},
+        srs::{Delivery, LiveStream, MediaError, Player},
     },
     store::Store,
 };
@@ -53,6 +56,7 @@ const KEY: PublishCredential = PublishCredential::StreamKey("key");
 #[derive(Clone, Default)]
 struct FakeMedia {
     streams: Arc<Mutex<Option<HashMap<String, LiveStream>>>>,
+    players: Arc<Mutex<Option<Vec<Player>>>>,
     disconnected: Arc<Mutex<Vec<String>>>,
 }
 
@@ -72,6 +76,10 @@ impl FakeMedia {
 impl Delivery for FakeMedia {
     async fn live_streams(&self) -> Result<HashMap<String, LiveStream>, MediaError> {
         self.streams.lock().unwrap().clone().ok_or_else(|| MediaError::Answer("down".into()))
+    }
+
+    async fn players(&self) -> Result<Vec<Player>, MediaError> {
+        self.players.lock().unwrap().clone().ok_or_else(|| MediaError::Answer("down".into()))
     }
 
     async fn disconnect(&self, client_id: &str) -> Result<(), MediaError> {
@@ -709,11 +717,17 @@ async fn cohosting_needs_the_offer(pool: PgPool) {
     assert_eq!(app.store.rooms(9, |_| true).len(), 2);
     assert_eq!(app.store.room(cohost).unwrap().status, None);
 
-    for change in [json!({ "name": "d" }), json!({ "name": "e", "mode": "cohost" }), json!({ "mode": "standard" })] {
+    for change in [
+        json!({ "name": "d" }),
+        json!({ "name": "e", "mode": "cohost" }),
+        json!({ "access": "password", "password": "secret" }),
+        json!({ "access": "private", "mode": "cohost" }),
+        json!({ "mode": "standard" }),
+    ] {
         assert_eq!(send(&app, "PATCH", &cohost_path, "ann", change.clone()).await.0, StatusCode::NO_CONTENT, "{change}");
     }
     let room = app.store.room(cohost).unwrap();
-    assert_eq!((room.name.as_str(), room.mode), ("e", Mode::Standard));
+    assert_eq!((room.name.as_str(), room.mode, room.access), ("e", Mode::Standard, Access::Private));
     assert_eq!(send(&app, "POST", &start, "ann", json!({})).await.0, StatusCode::CREATED);
     app.store.end_broadcast(cohost, &by(ann)).await.unwrap();
 
@@ -738,9 +752,9 @@ async fn callbacks_check_secret_and_playback_signature(pool: PgPool) {
     let room = app.store.create_room(owner, "room", Mode::Standard, "", None).await.unwrap();
     app.store.create_broadcast(room, None).await.unwrap();
     let expires = unix_now() + 60;
-    let query = app.signer.query(room, expires);
-    let old = app.signer.query(room, unix_now() - 1);
-    let [live, replay] = ["live", "replay"].map(|kind| app.signer.playlist(kind, room, expires));
+    let query = app.signer.query(room, "", expires);
+    let old = app.signer.query(room, "", unix_now() - 1);
+    let (live, replay) = (app.signer.live(room, expires), app.signer.replay(room, Uuid::new_v4(), expires));
     let store = app.store.clone();
     let router = internal_router(app);
     let call = async |secret: &str, action: &str, param: String| {
@@ -757,22 +771,22 @@ async fn callbacks_check_secret_and_playback_signature(pool: PgPool) {
     assert_eq!(call("hook", "on_play", format!("app=live&stream={room}&{query}")).await.1, Some(0));
     assert_eq!(call("hook", "on_play", format!("?{old}")).await.1, Some(1));
     assert_eq!(call("hook", "on_play", String::new()).await.1, Some(1));
-    let signature = |playlist: &str| playlist.split('/').nth(4).unwrap().to_owned();
+    let signature = |playlist: &str| playlist.rsplit('/').nth(1).unwrap().to_owned();
     for playlist in [&live, &replay] {
         let param = format!("?exp={expires}&sig={}", signature(playlist));
         assert_eq!(call("hook", "on_play", param).await.1, Some(1), "{playlist}");
     }
 
-    let file = async |kind: &str, signature: &str| {
-        let path = format!("/{kind}/{room}/{expires}/{signature}/index.m3u8");
+    let file = async |path: String| {
         let request = Request::get("/authorize/files").header("x-forwarded-uri", path).body(Body::empty()).unwrap();
         router.clone().oneshot(request).await.unwrap().status()
     };
-    let (flv, live, replay) = (query.split_once("sig=").unwrap().1, signature(&live), signature(&replay));
-    for (kind, right, wrong) in [("live", &live, &replay), ("replay", &replay, &live)] {
-        assert_eq!(file(kind, right).await, StatusCode::NO_CONTENT, "{kind}");
-        assert_eq!(file(kind, wrong).await, StatusCode::UNAUTHORIZED, "{kind} with the signature of the other");
-        assert_eq!(file(kind, flv).await, StatusCode::UNAUTHORIZED, "{kind} with the signature of FLV");
+    let flv = query.split_once("sig=").unwrap().1;
+    for (path, other) in [(&live, &replay), (&replay, &live)] {
+        let with = |wrong: &str| path.replace(&signature(path), wrong);
+        assert_eq!(file(path.clone()).await, StatusCode::NO_CONTENT, "{path}");
+        assert_eq!(file(with(&signature(other))).await, StatusCode::UNAUTHORIZED, "{path} with the signature of the other");
+        assert_eq!(file(with(flv)).await, StatusCode::UNAUTHORIZED, "{path} with the signature of FLV");
     }
 
     assert_eq!(call("hook", "on_publish", "?key=".into()).await.1, Some(1), "a room without a key");
@@ -1799,9 +1813,18 @@ async fn a_callback_finishes_without_the_media_server(pool: PgPool) {
 /// Everything that is stored, except for the audit log.
 async fn stored(pool: &PgPool) -> Vec<Value> {
     let mut tables = vec![];
-    for table in
-        ["users", "sessions", "rooms", "broadcasts", "whip_credentials", "stage_members", "recordings", "messages", "mutes"]
-    {
+    for table in [
+        "users",
+        "sessions",
+        "rooms",
+        "broadcasts",
+        "whip_credentials",
+        "stage_members",
+        "recordings",
+        "messages",
+        "mutes",
+        "room_invitations",
+    ] {
         let rows = format!("SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)), '[]') FROM {table} t");
         tables.push(sqlx::query_scalar(AssertSqlSafe(rows)).fetch_one(pool).await.unwrap());
     }
@@ -1854,6 +1877,7 @@ async fn a_change_without_its_entry_does_not_happen(pool: PgPool) {
     }
     store.accept_member(show, seats[1], None).await.unwrap();
     store.mute_user(stage, fay, None).await.unwrap();
+    store.invite(empty, "fay", None).await.unwrap();
     let (stage_path, empty_path) = (format!("/api/rooms/{stage}"), format!("/api/rooms/{empty}"));
     assert_eq!(
         send(&app, "POST", &format!("{stage_path}/messages"), "vic", json!({ "text": "hi" })).await.0,
@@ -1878,6 +1902,9 @@ async fn a_change_without_its_entry_does_not_happen(pool: PgPool) {
         ("POST", "/api/session".into(), "", json!({ "username": "vic", "password": "password" }), &["session.create"]),
         ("POST", "/api/rooms".into(), "ann", json!({ "name": "a", "mode": "standard" }), &["room.create"]),
         ("PATCH", empty_path.clone(), "ann", json!({ "name": "b" }), &["room.update"]),
+        ("PATCH", empty_path.clone(), "ann", json!({ "access": "password", "password": "secret" }), &["room.update"]),
+        ("POST", format!("{empty_path}/invitations"), "ann", json!({ "username": "vic" }), &["room.invite"]),
+        ("DELETE", format!("{empty_path}/invitations/{fay}"), "ann", none.clone(), &["room.uninvite"]),
         ("POST", format!("{empty_path}/stream-key"), "ann", none.clone(), &["room.reset_key"]),
         ("DELETE", empty_path, "ann", none.clone(), &["room.delete"]),
         ("POST", format!("/api/rooms/{idle}/broadcast"), "fay", none.clone(), &["broadcast.start"]),
