@@ -65,7 +65,8 @@ export const imageRead = Promise.resolve()
     if (picture.image) return
     if (image) changePicture({ image })
     else if (picture.background === 'image')
-      changePicture({ background: DEFAULTS.picture.background })
+      // Without a background, the room would show without a word
+      changePicture({ background: 'gradient' })
   })
 
 /** Where the browser refuses to store, the choices hold for the page. */
@@ -86,6 +87,11 @@ function changeSettings(settings: Settings) {
     // Refused or full
   }
 }
+
+/** For code outside of components. */
+export const readSettings = useStore.getState
+/** Returns how to stop. */
+export const watchSettings = useStore.subscribe
 
 /** The choices of this device and their setter, the same for all users of the hook. */
 export const useSettings = () => [useStore(), changeSettings] as const

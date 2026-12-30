@@ -12,14 +12,14 @@ export interface Stats {
 }
 
 export interface Publication {
-  /** Changes the picture without a new connection. */
-  replaceVideo: (track: MediaStreamTrack) => Promise<void>
+  /** Sends the current picture and sound of the stream without a new connection. */
+  update: () => Promise<void>
   stats: () => Promise<Stats | undefined>
 }
 
 interface Connection {
   peer: RTCPeerConnection
-  video?: RTCRtpSender
+  senders: Map<string, RTCRtpSender>
 }
 
 /** Opens one WHIP connection. Each one needs a new address, because its credential works once. */
@@ -29,14 +29,14 @@ async function connect(
   onState: (state: RTCPeerConnectionState) => void,
 ): Promise<Connection> {
   const connection = new RTCPeerConnection()
-  let video: RTCRtpSender | undefined
+  const senders = new Map<string, RTCRtpSender>()
   try {
     for (const track of stream.getTracks()) {
       const { sender } = connection.addTransceiver(track, {
         direction: 'sendonly',
       })
+      senders.set(track.kind, sender)
       if (track.kind !== 'video') continue
-      video = sender
       const parameters = sender.getParameters()
       for (const encoding of parameters.encodings)
         encoding.maxBitrate = VIDEO_BITRATE
@@ -57,7 +57,7 @@ async function connect(
       type: 'answer',
       sdp: await answer.text(),
     })
-    return { peer: connection, video }
+    return { peer: connection, senders }
   } catch (error) {
     connection.close()
     throw error
@@ -82,14 +82,22 @@ export async function publish(
       onConnected(state === 'connected')
       if (state === 'failed') {
         opened.peer.close()
+        connection = undefined
         setTimeout(reopen, RETRY_MS)
       }
     }))
     if (signal.aborted) return opened.peer.close()
-    // The camera may have changed while this connection opened
-    const video = stream.getTracks().find((track) => track.kind === 'video')
-    if (video && opened.video?.track !== video)
-      await opened.video?.replaceTrack(video)
+    // The tracks may have changed while this connection opened
+    await update()
+  }
+
+  async function update() {
+    const { senders } = connection ?? {}
+    await Promise.all(
+      stream
+        .getTracks()
+        .map((track) => senders?.get(track.kind)?.replaceTrack(track)),
+    )
   }
 
   function reopen() {
@@ -99,8 +107,7 @@ export async function publish(
   signal.addEventListener('abort', () => connection?.peer.close())
   await open()
   return {
-    // A later connection takes the track from the stream
-    replaceVideo: async (track) => connection?.video?.replaceTrack(track),
+    update,
     stats: async () => {
       const report = await connection?.peer.getStats()
       for (const entry of report?.values() ?? [])

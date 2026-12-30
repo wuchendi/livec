@@ -2,9 +2,16 @@ import { useMutation } from '@tanstack/react-query'
 import { MonitorIcon, SwitchCameraIcon, VideoIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
+import { Consent } from '@/features/effects/consent'
+import type { Facing } from '@/features/effects/devices'
+import { CAMERA_ENDED, isPhone } from '@/features/effects/devices'
+import { EffectsDialog } from '@/features/effects/effects-dialog'
+import { Preview } from '@/features/effects/preview'
+import type { Effects, Outputs } from '@/features/effects/start-effects'
 import { Button } from '@/shared/components/ui/button'
-import type { Capture, Facing, Source } from './capture'
-import { captureCamera, captureScreen, isPhone, switchCamera } from './capture'
+import { explain } from '@/shared/lib/explain'
+import type { Capture, Source } from './capture'
+import { captureCamera, captureScreen, produce, switchCamera } from './capture'
 import type { Publication } from './publish'
 import { publish } from './publish'
 
@@ -12,12 +19,16 @@ import { publish } from './publish'
 const GRACE_MS = 30_000
 const STATS_MS = 2000
 
-/** Publishes the camera or screen while mounted. */
+/** Publishes the camera or screen with effects while mounted. */
 export function BrowserPublisher({ roomId }: { roomId: string }) {
   const [capture, setCapture] = useState<Capture | null>(null)
+  const [outputs, setOutputs] = useState<Outputs>()
+  /** Set while the user has to agree to show the room. */
+  const [proceed, setProceed] = useState<(() => void) | null>(null)
   const [publication, setPublication] = useState<Publication | null>(null)
   const [isConnected, setIsConnected] = useState(false)
   const session = useRef<AbortController>(undefined)
+  const effects = useRef<Effects>(undefined)
   const facing = useRef<Facing>('user')
   const hiddenAt = useRef<number>(undefined)
 
@@ -34,6 +45,8 @@ export function BrowserPublisher({ roomId }: { roomId: string }) {
       const close = () => {
         opened.release()
         setCapture(null)
+        setOutputs(undefined)
+        setProceed(null)
         setPublication(null)
         setIsConnected(false)
       }
@@ -42,13 +55,32 @@ export function BrowserPublisher({ roomId }: { roomId: string }) {
       signal.addEventListener('abort', close)
       stopWhenEnded(opened, current)
       setCapture(opened)
+      let published: Publication | undefined
       try {
-        const published = await publish(
+        const produced = await produce(
+          opened,
+          signal,
+          (proceed) => setProceed(() => proceed),
+          (outputs) => {
+            setOutputs(outputs)
+            published?.update().catch((error) => {
+              if (signal.aborted) return
+              current.abort()
+              toast.error(explain(error))
+            })
+          },
+        )
+        effects.current = produced.effects
+        setProceed(null)
+        setOutputs(produced.effects.outputs)
+        published = await publish(
           roomId,
-          opened.stream,
+          produced.stream,
           signal,
           setIsConnected,
         )
+        // The outputs may have changed just before
+        await published.update()
         if (!signal.aborted) setPublication(published)
       } catch (error) {
         // Stopping while connecting is no failure
@@ -62,15 +94,13 @@ export function BrowserPublisher({ roomId }: { roomId: string }) {
   const change = useMutation({
     mutationFn: async () => {
       const current = session.current
-      if (!capture || !publication || !current) return
-      const { stream } = capture
+      if (!capture || !effects.current || !current) return
       const before = facing.current
       try {
-        facing.current = await switchCamera(stream, before)
+        facing.current = await switchCamera(capture, effects.current, before)
         // Stopped meanwhile: the new camera must not stay on
         if (current.signal.aborted) return capture.release()
         stopWhenEnded(capture, current)
-        await publication.replaceVideo(stream.getVideoTracks()[0]!)
       } catch (error) {
         if (current.signal.aborted) return
         current.abort()
@@ -102,34 +132,36 @@ export function BrowserPublisher({ roomId }: { roomId: string }) {
   }, [isOpen, mutate])
   useWakeLock(isOpen)
 
-  if (capture) {
-    return (
-      <div className="space-y-3">
-        <video
-          ref={(element) => {
-            // Setting it again would restart the preview
-            if (element && element.srcObject !== capture.stream)
-              element.srcObject = capture.stream
-          }}
-          className="aspect-video w-full rounded-xl bg-stage"
-          autoPlay
-          muted
-          playsInline
-          aria-label="推流预览"
+  return (
+    <div className="space-y-3">
+      {capture && outputs && (
+        <Preview
+          label="推流预览"
+          track={outputs.picture?.track ?? capture.picture}
+          notice={outputs.notice}
         />
-        {capture.notice && (
-          <p role="status" className="text-sm text-destructive">
-            {capture.notice}
-          </p>
-        )}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="text-sm text-muted-foreground tabular-nums">
-            <span role="status">{isConnected ? '正在推流' : '正在连接…'}</span>
-            {isConnected && publication && (
-              <Statistics publication={publication} />
-            )}
-          </p>
-          <div className="flex gap-2">
+      )}
+      {proceed && <Consent onProceed={proceed} />}
+      {capture?.notice && (
+        <p role="status" className="text-sm text-destructive">
+          {capture.notice}
+        </p>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        {capture ? (
+          <>
+            <p className="mr-auto text-sm text-muted-foreground tabular-nums">
+              <span role="status">
+                {!outputs
+                  ? !proceed && '正在准备特效…'
+                  : isConnected
+                    ? '正在推流'
+                    : '正在连接…'}
+              </span>
+              {isConnected && publication && (
+                <Statistics publication={publication} />
+              )}
+            </p>
             {capture.source === 'camera' && isPhone() && (
               <Button
                 variant="outline"
@@ -143,34 +175,36 @@ export function BrowserPublisher({ roomId }: { roomId: string }) {
             <Button variant="outline" onClick={() => session.current?.abort()}>
               停止推流
             </Button>
-          </div>
-        </div>
-      </div>
-    )
-  }
-  return (
-    <div className="space-y-2">
-      <div className="flex flex-wrap gap-2">
-        <Button
-          variant="outline"
-          disabled={start.isPending}
-          onClick={() => start.mutate('camera')}
-        >
-          <VideoIcon />
-          摄像头
-        </Button>
-        {!isPhone() && (
-          <Button
-            variant="outline"
-            disabled={start.isPending}
-            onClick={() => start.mutate('screen')}
-          >
-            <MonitorIcon />
-            屏幕
-          </Button>
+          </>
+        ) : (
+          <>
+            <Button
+              variant="outline"
+              disabled={start.isPending}
+              onClick={() => start.mutate('camera')}
+            >
+              <VideoIcon />
+              摄像头
+            </Button>
+            {!isPhone() && (
+              <Button
+                variant="outline"
+                disabled={start.isPending}
+                onClick={() => start.mutate('screen')}
+              >
+                <MonitorIcon />
+                屏幕
+              </Button>
+            )}
+          </>
         )}
+        {/* Always at this place, so it stays open while a phone returns to the page */}
+        <EffectsDialog
+          outputs={outputs}
+          isDisabled={!outputs && (start.isPending || capture !== null)}
+        />
       </div>
-      {isPhone() && (
+      {!capture && isPhone() && (
         <p className="text-sm text-muted-foreground">
           直播时请停在这个页面。离开或锁屏会中断推流，30 秒内回来会自动继续。
         </p>
@@ -180,12 +214,11 @@ export function BrowserPublisher({ roomId }: { roomId: string }) {
 }
 
 /** The browser's own "stop sharing" button ends the picture, and so does another app that takes the camera. */
-function stopWhenEnded({ stream, source }: Capture, session: AbortController) {
-  stream.getVideoTracks()[0]?.addEventListener('ended', () => {
+function stopWhenEnded({ picture, source }: Capture, session: AbortController) {
+  picture.addEventListener('ended', () => {
     if (session.signal.aborted) return
     session.abort()
-    if (source === 'camera')
-      toast.error('摄像头断开了，或者被其他程序占用，推流已停止')
+    if (source === 'camera') toast.error(`${CAMERA_ENDED}，推流已停止`)
   })
 }
 

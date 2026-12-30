@@ -17,6 +17,8 @@ export interface Drawn {
 /** Where pictures are drawn. It never reports before it was returned. */
 export interface Way {
   change: (change: Change) => void
+  /** The last picture stays until the next camera. */
+  releaseCamera: () => Promise<void>
   setCamera: (camera: MediaStreamTrack) => void
   /** Releases everything, also the output track. */
   stop: () => void
@@ -72,6 +74,7 @@ export type ToWorker =
       change: Change
     }
   | { type: 'camera'; feed: Feed }
+  | { type: 'release' }
   | { type: 'change'; change: Change }
   | { type: 'ping' }
   | { type: 'stop' }
@@ -81,4 +84,5 @@ export type FromWorker =
   | { type: 'track'; track: MediaStreamTrack }
   | { type: 'picture'; drawn: Drawn }
   | { type: 'failed'; message: string }
+  | { type: 'released' }
   | { type: 'pong' }

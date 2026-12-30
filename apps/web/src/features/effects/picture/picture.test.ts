@@ -21,7 +21,7 @@ class Camera extends FakeTrack {
   constructor() {
     super('video')
   }
-  clone() {
+  clone = () => {
     const copy = new Camera()
     this.copies.push(copy)
     return copy
@@ -188,6 +188,48 @@ it('keeps the output for another camera, and stops only its own copies', async (
   expect([camera.isStopped, next.isStopped]).toEqual([false, false])
   effects.change(settings({ smooth: 1 }))
   expect(FakeWorker.all).toHaveLength(1)
+})
+
+it('closes its copy before another camera opens, and keeps the output', async () => {
+  const effects = await start()
+  await effects.releaseCamera()
+  expect(camera.copies[0]!.isStopped).toBe(true)
+  expect(made[0]!.isStopped).toBe(false)
+  effects.setCamera(asTrack(new Camera()))
+  expect(worker().types().at(-1)).toBe('camera')
+})
+
+it('waits until a worker has closed the copy that moved there', async () => {
+  vi.stubGlobal('MediaStreamTrackGenerator', undefined)
+  const starting = startPicture(asTrack(camera), WARM, onChange)
+  worker().answer({ ...READY, hasTracks: true })
+  worker().answer({ type: 'track', track: asTrack(new FakeTrack('video')) })
+  worker().answer(drawn(1))
+  const effects = await starting
+  const isFree = vi.fn()
+  void effects.releaseCamera().then(isFree)
+  await vi.advanceTimersByTimeAsync(100)
+  expect(worker().types().at(-1)).toBe('release')
+  expect(isFree).not.toHaveBeenCalled()
+  worker().answer({ type: 'released' })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(isFree).toHaveBeenCalled()
+  // A worker that is gone holds no camera
+  const release = effects.releaseCamera()
+  effects.stop()
+  await release
+})
+
+it('stops with the signal, also before the first picture', async () => {
+  const session = new AbortController()
+  const starting = startPicture(asTrack(camera), WARM, onChange, session.signal)
+  worker().answer(READY)
+  session.abort()
+  await expect(starting).rejects.toBe(session.signal.reason)
+  expect(camera.copies[0]!.isStopped).toBe(true)
+  expect(made[0]!.isStopped).toBe(true)
+  await vi.advanceTimersByTimeAsync(2000)
+  expect(worker().isTerminated).toBe(true)
 })
 
 it('passes on another camera while nothing is chosen', async () => {

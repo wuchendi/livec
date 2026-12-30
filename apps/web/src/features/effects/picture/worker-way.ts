@@ -16,6 +16,7 @@ export function openWorkerWay(
   let way: 'streams' | 'tracks' | undefined
   let copy: MediaStreamTrack | undefined
   let output: MediaStreamTrack | undefined
+  let released: (() => void) | undefined
   let unanswered = 0
 
   const post = (message: ToWorker, transfer: unknown[] = []) =>
@@ -61,6 +62,7 @@ export function openWorkerWay(
     } else if (data.type === 'track') output = data.track
     else if (data.type === 'picture') report.picture(output!, data.drawn)
     else if (data.type === 'failed') report.fail(new Error(data.message))
+    else if (data.type === 'released') released?.()
     else unanswered = 0
   }
   worker.onerror = (event) => {
@@ -78,6 +80,13 @@ export function openWorkerWay(
       change = next
       if (way) post({ type: 'change', change })
     },
+    releaseCamera() {
+      copy?.stop()
+      if (way !== 'tracks') return Promise.resolve()
+      // A copy that moved to the worker has to be stopped there
+      post({ type: 'release' })
+      return new Promise((resolve) => (released = resolve))
+    },
     setCamera(next) {
       camera = next
       if (way) send((feed) => ({ type: 'camera', feed }))
@@ -87,7 +96,7 @@ export function openWorkerWay(
       worker.onmessage = worker.onerror = null
       copy?.stop()
       output?.stop()
-      // A copy that moved to the worker has to be stopped there
+      released?.()
       post({ type: 'stop' })
       setTimeout(() => worker.terminate(), 2000)
     },
