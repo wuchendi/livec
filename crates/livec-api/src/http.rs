@@ -27,7 +27,7 @@ use crate::{
     error::ApiError,
     kit::client::Client,
     modules::{
-        account, audit, broadcast, chat, hook, notification, playback, recording, report,
+        account, audit, broadcast, chat, figure, hook, notification, playback, recording, report,
         room::{self, Room},
         stage, word,
     },
@@ -50,6 +50,7 @@ pub fn public_router(app: Arc<App>) -> Router {
         .merge(audit::router())
         .merge(broadcast::router())
         .merge(chat::router())
+        .merge(figure::router())
         .merge(notification::router())
         .merge(playback::router())
         .merge(recording::router())

@@ -63,6 +63,8 @@ COMPOSITE=$(secret)
 obs "wrong&composite=$COMPOSITE"; rejected && pass "wrong key is rejected" || fail "wrong key"
 
 obs "$KEY"; expect "goes live" live 6
+# Somebody to count; long enough for two looks
+docker exec "$P-tools" curl -sN --max-time 12 "http://api:8080/api/rooms/$ROOM/messages?visitor=$(cat /proc/sys/kernel/random/uuid)" >/dev/null &
 playback=$(api GET "/api/rooms/$ROOM")
 flv=$(jq -r .playback.flv <<<"$playback") hls=$(jq -r .playback.hls <<<"$playback")
 sleep 3
@@ -132,6 +134,9 @@ docker start "$P-srs-1" >/dev/null; sleep 2; obs "$KEY"; expect "resumes after t
 rejected && pass "ending disconnects the publisher" || fail "publisher still connected"
 [ "$(status)" = ended ] && pass "broadcast stays ended" || fail "status after ending: $(status)"
 obs "$KEY"; rejected && pass "publisher cannot return" || fail "publisher returned"
+figures=$(api GET "/api/rooms/$ROOM/figures")
+jq -e 'length == 1 and (.[0] | .duration_ms > 0 and .peak >= 1 and .watched_ms > 0)' <<<"$figures" >/dev/null \
+  && pass "the broadcast has figures, also after a restart" || fail "figures: $figures"
 
 # What the service refuses must be in no log and not in the audit log either
 refused() { # refused <code> <method> <path> <body>; through the front

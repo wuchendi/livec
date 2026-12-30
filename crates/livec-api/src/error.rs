@@ -36,6 +36,7 @@ impl ApiError {
     pub const ROOM_PRIVATE: Self = Self::Refused(StatusCode::FORBIDDEN, "room_private");
     pub const NO_ROOM: Self = Self::Refused(StatusCode::NOT_FOUND, "room_not_found");
     pub const NO_USER: Self = Self::Refused(StatusCode::NOT_FOUND, "user_not_found");
+    pub const UNKNOWN_BROADCAST: Self = Self::Refused(StatusCode::NOT_FOUND, "broadcast_not_found");
     pub const NO_REPLAY: Self = Self::Refused(StatusCode::NOT_FOUND, "recording_not_found");
     pub const NO_CLIP: Self = Self::Refused(StatusCode::NOT_FOUND, "clip_not_found");
     pub const NO_BROADCAST: Self = Self::conflict("no_broadcast");

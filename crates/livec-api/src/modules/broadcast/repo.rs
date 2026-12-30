@@ -11,6 +11,7 @@ use crate::{
         account::User,
         audit::{Subject, record, record_by},
         notification::{Event, duration_text},
+        room::end_announcement,
     },
     store::{Result, Store},
 };
@@ -126,8 +127,11 @@ impl Store {
         Ok(ended.into_iter().next())
     }
 
-    /// Marks the end in the chats and notifies about it, except for broadcasts that nobody saw.
+    /// Marks the end in the chats, stores the figures and notifies, except for broadcasts that nobody saw.
     pub(crate) async fn mark_ends(&self, ended: &[Ended]) {
+        if ended.iter().any(|broadcast| broadcast.duration_ms.is_some()) {
+            self.store_figures().await;
+        }
         for broadcast in ended {
             let Some(duration) = broadcast.duration_ms else { continue };
             self.mark_chat(broadcast.room_id, "ended").await;
@@ -247,6 +251,9 @@ impl Store {
         .fetch_optional(&mut *tx)
         .await?;
         let Some((room, is_first)) = first else { return Ok(false) };
+        if is_first {
+            end_announcement(&mut tx, room).await?;
+        }
         record(&mut tx, None, if is_first { "broadcast.live" } else { "broadcast.resume" }, Subject::room(room)).await?;
         tx.commit().await?;
         self.after_change().await;

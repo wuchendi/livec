@@ -12,9 +12,11 @@ use livec_api::{
     http::{internal_router, public_router},
     modules::{
         account::{Role, check_password},
+        figure,
         notification::{self, Alertmanager},
         playback::Transcoding,
         recording::{Exporting, Recorder},
+        room,
     },
     reconciler::Reconciler,
     servers::{livekit::LiveKit, srs::Srs},
@@ -193,6 +195,8 @@ async fn main() -> anyhow::Result<()> {
                     recorder.run(stop.clone()),
                     app.exporter.run(&store, &stop),
                     notification::run(&app),
+                    room::remind(&app),
+                    figure::run(&app),
                     app.transcoder.run(&store, &media, &stop),
                 );
                 Ok(())
