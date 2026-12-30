@@ -15,6 +15,8 @@ export interface PictureEffects {
   readonly output: PictureOutput
   /** The former picture goes on until the first one with these settings. Tries again after a failure. */
   change: (settings: PictureSettings) => void
+  /** Stops the own copy of the camera, before another one opens: phones often allow only one. */
+  releaseCamera: () => void
   setCamera: (camera: MediaStreamTrack) => void
   stop: () => void
 }
@@ -29,12 +31,13 @@ const changesNothing = (settings: PictureSettings) =>
 
 /**
  * Puts effects on the picture of a camera. Resolves with the first output, so the room is never shown before its background is there.
- * The caller owns the camera and stops it after `stop`. To pause the picture, disable the output, because the camera may be read through a copy.
+ * The caller owns the camera and stops it after `stop`. The signal stops too, and rejects while there is no output. To pause the picture, disable the output, because the camera may be read through a copy.
  */
 export function startPicture(
   camera: MediaStreamTrack,
   settings: PictureSettings,
   onChange: (output: PictureOutput) => void,
+  signal?: AbortSignal,
 ): Promise<PictureEffects> {
   let output: PictureOutput | undefined
   let way: Way | undefined
@@ -118,6 +121,7 @@ export function startPicture(
     change(next) {
       if (!isStopped) apply(next)
     },
+    releaseCamera: () => way?.releaseCamera(),
     setCamera(next) {
       if (isStopped) return
       camera = next
@@ -131,8 +135,12 @@ export function startPicture(
     },
   }
 
-  return new Promise((done) => {
+  return new Promise((done, reject) => {
     resolve = done
+    signal?.addEventListener('abort', () => {
+      effects.stop()
+      reject(signal.reason)
+    })
     apply(settings)
   })
 }

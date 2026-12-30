@@ -1,16 +1,39 @@
-import { act, screen, waitFor } from '@testing-library/react'
+import {
+  act,
+  cleanup,
+  renderHook,
+  screen,
+  waitFor,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { startPicture } from '@/features/effects/picture'
+import { DEFAULTS } from '@/features/effects/settings'
+import { useSettings } from '@/features/effects/storage'
 import { open, ROOM, read, serve } from '@/test/app'
-import { FakeStream, FakeTrack } from '@/test/media'
+import { FakePicture, FakeStream, FakeTrack } from '@/test/media'
 import { publish } from './publish'
 
 vi.mock('./publish')
+vi.mock('@/features/effects/picture')
 
 const user = userEvent.setup()
-const replaceVideo = vi.fn(async () => {})
-const devices = vi.fn(async () => new FakeStream([new FakeTrack('video')]))
+const update = vi.fn(async () => {})
+let cameras: FakeTrack[]
+const devices = vi.fn(async () => {
+  const camera = new FakeTrack('video')
+  cameras.push(camera)
+  return new FakeStream([camera])
+})
 let sessions: AbortSignal[]
+let streams: MediaStream[]
+const sent = () => streams.at(-1)!.getVideoTracks()[0]
+
+function chooseFilter(filter: 'none' | 'warm') {
+  const { result } = renderHook(() => useSettings())
+  const picture = { ...DEFAULTS.picture, filter }
+  act(() => result.current[1]({ ...DEFAULTS, picture }))
+}
 
 function show(isHidden: boolean) {
   Object.defineProperty(document, 'hidden', {
@@ -22,6 +45,11 @@ function show(isHidden: boolean) {
 
 beforeEach(() => {
   sessions = []
+  streams = []
+  cameras = []
+  update.mockClear()
+  vi.mocked(startPicture).mockImplementation(FakePicture.start)
+  chooseFilter('none')
   vi.stubGlobal('MediaStream', FakeStream)
   Object.defineProperty(HTMLMediaElement.prototype, 'srcObject', {
     value: null,
@@ -33,14 +61,17 @@ beforeEach(() => {
     configurable: true,
   })
   vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Android')
-  vi.mocked(publish).mockImplementation(async (_, __, signal, onConnected) => {
-    sessions.push(signal)
-    onConnected(true)
-    return {
-      replaceVideo,
-      stats: async () => ({ width: 1280, height: 720, fps: 30, bytes: 0 }),
-    }
-  })
+  vi.mocked(publish).mockImplementation(
+    async (_, stream, signal, onConnected) => {
+      sessions.push(signal)
+      streams.push(stream)
+      onConnected(true)
+      return {
+        update,
+        stats: async () => ({ width: 1280, height: 720, fps: 30, bytes: 0 }),
+      }
+    },
+  )
   serve((request) => read(request, { ...ROOM, status: 'live' }))
 })
 afterEach(() => show(false))
@@ -64,7 +95,10 @@ it('offers only the camera on a phone, and says what is missing', async () => {
 it('switches the camera of the open connection', async () => {
   await start()
   await user.click(screen.getByRole('button', { name: '切换摄像头' }))
-  await waitFor(() => expect(replaceVideo).toHaveBeenCalledTimes(1))
+  await waitFor(() => expect(sent()).toBe(cameras[1]))
+  // Once after connecting
+  expect(update).toHaveBeenCalledTimes(2)
+  expect(cameras[0]!.isStopped).toBe(true)
   expect(sessions).toHaveLength(1)
 })
 
@@ -94,7 +128,7 @@ it('shows what is sent', async () => {
   vi.mocked(publish).mockImplementation(async (_, __, ___, onConnected) => {
     onConnected(true)
     return {
-      replaceVideo,
+      update,
       stats: async () => ({
         width: 1280,
         height: 720,
@@ -112,3 +146,99 @@ it('shows what is sent', async () => {
     ),
   ).toBeDefined()
 }, 10_000)
+
+const drawn = () => new FakeTrack('video') as unknown as MediaStreamTrack
+
+/** Clicks the camera with an effect chosen, whose first picture is not there yet. */
+async function prepare() {
+  chooseFilter('warm')
+  FakePicture.last = undefined
+  open('/studio/r1')
+  await user.click(await screen.findByRole('button', { name: '摄像头' }))
+  expect(await screen.findByText('正在准备特效…')).toBeDefined()
+  await waitFor(() => expect(FakePicture.last).toBeDefined())
+  return FakePicture.last!
+}
+
+it('publishes only the picture with effects, and follows its changes', async () => {
+  const picture = await prepare()
+  expect(publish).not.toHaveBeenCalled()
+  expect(screen.queryByLabelText('推流预览')).toBeNull()
+  const first = drawn()
+  act(() => picture.show(first, 'full'))
+  await screen.findByText(/正在推流/)
+  expect(sent()).toBe(first)
+  update.mockClear()
+  act(() => picture.show(cameras[0] as unknown as MediaStreamTrack, 'failed'))
+  expect(sent()).toBe(cameras[0])
+  expect(update).toHaveBeenCalledTimes(1)
+  // Once at the preview and once as a toast
+  await waitFor(() =>
+    expect(
+      screen.getAllByText('特效已停止，现在是摄像头的原始画面'),
+    ).toHaveLength(2),
+  )
+  expect(sessions).toHaveLength(1)
+})
+
+it('stops while effects are prepared', async () => {
+  const picture = await prepare()
+  await user.click(screen.getByRole('button', { name: '停止推流' }))
+  expect(picture.isStopped).toBe(true)
+  expect(cameras[0]!.isStopped).toBe(true)
+  const camera = await screen.findByRole<HTMLButtonElement>('button', {
+    name: '摄像头',
+  })
+  await waitFor(() => expect(camera.disabled).toBe(false))
+  expect(publish).not.toHaveBeenCalled()
+})
+
+it('stops when the camera itself ends, not its output', async () => {
+  const picture = await prepare()
+  act(() => picture.show(drawn(), 'full'))
+  await screen.findByText(/正在推流/)
+  act(() => void cameras[0]!.dispatchEvent(new Event('ended')))
+  expect(sessions[0]!.aborted).toBe(true)
+  expect(
+    await screen.findByText('摄像头断开了，或者被其他程序占用，推流已停止'),
+  ).toBeDefined()
+})
+
+it('switches the camera behind the effects', async () => {
+  const picture = await prepare()
+  const output = drawn()
+  act(() => picture.show(output, 'full'))
+  await screen.findByText(/正在推流/)
+  await user.click(screen.getByRole('button', { name: '切换摄像头' }))
+  await waitFor(() => expect(picture.camera).toBe(cameras[1]))
+  expect(picture.isReleased).toBe(true)
+  expect(sent()).toBe(output)
+})
+
+it('stops loudly when an output cannot be sent', async () => {
+  await start()
+  update.mockRejectedValueOnce(new Error())
+  act(() => FakePicture.last!.show(drawn(), 'full'))
+  await waitFor(() => expect(sessions[0]!.aborted).toBe(true))
+  expect(await screen.findByText('连接失败，请检查网络后再试')).toBeDefined()
+})
+
+it('changes effects during the broadcast with the same camera', async () => {
+  await start()
+  await user.click(screen.getByRole('button', { name: '美颜与声音' }))
+  expect(await screen.findByLabelText('特效预览')).toBeDefined()
+  expect(cameras).toHaveLength(1)
+  // The dialog stays while a phone leaves and returns, for example to choose a picture
+  show(true)
+  expect(screen.getByText('摄像头和麦克风现在没有打开。')).toBeDefined()
+  show(false)
+  expect(await screen.findByLabelText('特效预览')).toBeDefined()
+  expect(cameras).toHaveLength(2)
+})
+
+it('closes the camera when the page is left while effects are prepared', async () => {
+  const picture = await prepare()
+  cleanup()
+  expect(picture.isStopped).toBe(true)
+  expect(cameras[0]!.isStopped).toBe(true)
+})

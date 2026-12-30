@@ -190,6 +190,28 @@ it('keeps the output for another camera, and stops only its own copies', async (
   expect(FakeWorker.all).toHaveLength(1)
 })
 
+it('closes its copy before another camera opens, and keeps the output', async () => {
+  const effects = await start()
+  effects.releaseCamera()
+  expect(camera.copies[0]!.isStopped).toBe(true)
+  expect(worker().types().at(-1)).toBe('release')
+  expect(made[0]!.isStopped).toBe(false)
+  effects.setCamera(asTrack(new Camera()))
+  expect(worker().types().at(-1)).toBe('camera')
+})
+
+it('stops with the signal, also before the first picture', async () => {
+  const session = new AbortController()
+  const starting = startPicture(asTrack(camera), WARM, onChange, session.signal)
+  worker().answer(READY)
+  session.abort()
+  await expect(starting).rejects.toBe(session.signal.reason)
+  expect(camera.copies[0]!.isStopped).toBe(true)
+  expect(made[0]!.isStopped).toBe(true)
+  await vi.advanceTimersByTimeAsync(2000)
+  expect(worker().isTerminated).toBe(true)
+})
+
 it('passes on another camera while nothing is chosen', async () => {
   const effects = await startPicture(asTrack(camera), settings(), onChange)
   const next = new Camera()

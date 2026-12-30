@@ -78,6 +78,8 @@ export function openPageWay(
       change = next
       engine?.change(next).catch(report.fail)
     },
+    // It reads the camera itself
+    releaseCamera() {},
     setCamera(next) {
       engine?.resetMask()
       show(next)

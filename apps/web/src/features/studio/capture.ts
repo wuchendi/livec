@@ -1,58 +1,48 @@
-export type Source = 'camera' | 'screen'
-export type Facing = 'user' | 'environment'
+import type { Devices, Facing } from '@/features/effects/devices'
+import {
+  openCamera,
+  openDevices,
+  openMicrophone,
+} from '@/features/effects/devices'
+import type { Effects, Outputs } from '@/features/effects/start-effects'
+import { startEffects } from '@/features/effects/start-effects'
 
+export type Source = 'camera' | 'screen'
+
+/** Open devices. */
 export interface Capture {
-  /** What the audience gets: one picture and at most one sound. */
-  stream: MediaStream
   source: Source
+  /** The camera or the screen itself, so its end can be noticed. */
+  picture: MediaStreamTrack
+  /** What gets effects. */
+  devices: Devices
+  screenSound?: MediaStreamTrack
   /** What the audience misses. */
   notice?: string
   /** Closes all devices. */
   release: () => void
 }
 
-const CAMERA = {
-  width: { ideal: 1920 },
-  height: { ideal: 1080 },
-  frameRate: { ideal: 30 },
-}
 /** Larger screens are scaled down, because the bitrate is too low for them. */
 const SCREEN = {
   width: { max: 1920 },
   height: { max: 1080 },
   frameRate: { max: 30 },
 }
-const MICROPHONE = { audio: { echoCancellation: true } }
-
-/** Phones and tablets. They stop the camera in the background, and iPads call themselves Macs. */
-export const isPhone = () =>
-  /Android|iPhone|iPad|iPod/.test(navigator.userAgent) ||
-  (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
-
-const stop = (tracks: MediaStreamTrack[]) => {
-  for (const track of tracks) track.stop()
-}
-
-const isMissing = (error: unknown) =>
-  error instanceof DOMException && error.name === 'NotFoundError'
 
 export async function captureCamera(facing: Facing): Promise<Capture> {
-  const video = { ...CAMERA, facingMode: facing }
-  // One request for both devices, so the browser asks once
-  const stream = await navigator.mediaDevices
-    .getUserMedia({ video, ...MICROPHONE })
-    .catch((error) => {
-      if (!isMissing(error)) throw error
-      return navigator.mediaDevices.getUserMedia({ video })
-    })
-  return {
-    stream,
+  const devices = await openDevices(facing)
+  const capture: Capture = {
     source: 'camera',
-    notice: stream.getAudioTracks().length
-      ? undefined
-      : '没有找到麦克风，观众听不到声音。',
-    release: () => stop(stream.getTracks()),
+    picture: devices.camera,
+    devices,
+    notice: devices.microphone ? undefined : '没有找到麦克风，观众听不到声音。',
+    release() {
+      capture.picture.stop()
+      devices.microphone?.stop()
+    },
   }
+  return capture
 }
 
 export async function captureScreen(): Promise<Capture> {
@@ -61,22 +51,17 @@ export async function captureScreen(): Promise<Capture> {
     video: SCREEN,
     audio: true,
   })
-  const microphone = await navigator.mediaDevices
-    .getUserMedia(MICROPHONE)
-    .catch(() => null)
-  const sounds = [screen, microphone].flatMap((s) => s?.getAudioTracks() ?? [])
-  const hasScreenSound = screen.getAudioTracks().length > 0
-  const mix = sounds.length > 1 ? mixSounds(sounds) : undefined
+  const devices = await openMicrophone()
+  const screenSound = screen.getAudioTracks()[0]
   return {
-    stream: new MediaStream([
-      ...screen.getVideoTracks(),
-      ...(mix?.tracks ?? sounds),
-    ]),
     source: 'screen',
-    notice: missingSound(hasScreenSound, microphone !== null),
-    release: () => {
-      stop([...screen.getTracks(), ...(microphone?.getTracks() ?? [])])
-      mix?.close()
+    picture: screen.getVideoTracks()[0]!,
+    devices,
+    screenSound,
+    notice: missingSound(!!screenSound, !!devices.microphone),
+    release() {
+      for (const track of screen.getTracks()) track.stop()
+      devices.microphone?.stop()
     },
   }
 }
@@ -90,35 +75,80 @@ function missingSound(hasScreenSound: boolean, hasMicrophone: boolean) {
 }
 
 /** WHIP carries one sound. */
-function mixSounds(sounds: MediaStreamTrack[]) {
+function mixSounds(screen: MediaStreamTrack, microphone: MediaStreamTrack) {
   const context = new AudioContext()
   const output = context.createMediaStreamDestination()
-  for (const sound of sounds)
-    context.createMediaStreamSource(new MediaStream([sound])).connect(output)
+  const add = (sound: MediaStreamTrack) => {
+    const source = context.createMediaStreamSource(new MediaStream([sound]))
+    source.connect(output)
+    return source
+  }
+  add(screen)
+  let voice = { track: microphone, source: add(microphone) }
   return {
-    tracks: output.stream.getAudioTracks(),
+    track: output.stream.getAudioTracks()[0]!,
+    setMicrophone(track: MediaStreamTrack) {
+      if (track === voice.track) return
+      const former = voice.source
+      voice = { track, source: add(track) }
+      former.disconnect()
+    },
     close: () => void context.close(),
   }
 }
 
+/** Puts a track in the place of the one of its kind. */
+function put(stream: MediaStream, track: MediaStreamTrack | undefined) {
+  if (!track) return
+  stream.addTrack(track)
+  for (const other of stream.getTracks())
+    if (other.kind === track.kind && other !== track) stream.removeTrack(other)
+}
+
 /**
- * Changes the picture of the stream to the other camera and tells which one it shows now: still the
- * old one when the other does not open. Rejects when neither opens.
+ * Makes what the audience gets: one picture and at most one sound. The stream has them once the first ones with effects are there,
+ * and always the current ones when `onChange` is called. Ends with the signal.
+ */
+export async function produce(
+  { picture, devices, screenSound }: Capture,
+  signal: AbortSignal,
+  onChange: (outputs: Outputs) => void,
+): Promise<{ stream: MediaStream; effects: Effects }> {
+  const stream = new MediaStream()
+  let mix: ReturnType<typeof mixSounds> | undefined
+  function update(outputs: Outputs) {
+    put(stream, outputs.picture?.track ?? picture)
+    if (mix) mix.setMicrophone(outputs.sound!)
+    put(stream, mix?.track ?? outputs.sound ?? screenSound)
+  }
+  const effects = await startEffects(devices, signal, (outputs) => {
+    update(outputs)
+    onChange(outputs)
+  })
+  const { sound } = effects.outputs
+  if (screenSound && sound) {
+    mix = mixSounds(screenSound, sound)
+    signal.addEventListener('abort', mix.close)
+  }
+  update(effects.outputs)
+  return { stream, effects }
+}
+
+/**
+ * Changes to the other camera and tells which one is open now: still the old one when the other does
+ * not open. Rejects when neither opens.
  */
 export async function switchCamera(
-  stream: MediaStream,
+  capture: Capture,
+  effects: Effects,
   facing: Facing,
 ): Promise<Facing> {
   // Phones often allow only one open camera
-  for (const track of stream.getVideoTracks()) {
-    track.stop()
-    stream.removeTrack(track)
-  }
+  capture.picture.stop()
+  effects.releaseCamera()
   const open = async (facingMode: ConstrainDOMString) => {
-    const next = await navigator.mediaDevices.getUserMedia({
-      video: { ...CAMERA, facingMode },
-    })
-    for (const track of next.getVideoTracks()) stream.addTrack(track)
+    capture.picture = await openCamera(facingMode)
+    effects.setCamera(capture.picture)
   }
   const other = facing === 'user' ? 'environment' : 'user'
   try {

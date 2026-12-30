@@ -79,6 +79,7 @@ self.onmessage = ({ data }: MessageEvent<ToWorker>) => {
       open(data.feed)
     } else if (data.type === 'change') engine!.change(data.change).catch(fail)
     else if (data.type === 'camera') open(data.feed)
+    else if (data.type === 'release') closeFeed?.()
     else if (data.type === 'ping') post({ type: 'pong' })
     else {
       closeFeed?.()

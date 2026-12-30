@@ -87,6 +87,11 @@ function changeSettings(settings: Settings) {
   }
 }
 
+/** For code outside of components. */
+export const readSettings = useStore.getState
+/** Returns how to stop. */
+export const watchSettings = useStore.subscribe
+
 /** The choices of this device and their setter, the same for all users of the hook. */
 export const useSettings = () => [useStore(), changeSettings] as const
 

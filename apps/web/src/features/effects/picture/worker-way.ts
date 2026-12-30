@@ -78,6 +78,11 @@ export function openWorkerWay(
       change = next
       if (way) post({ type: 'change', change })
     },
+    releaseCamera() {
+      copy?.stop()
+      // A copy that moved to the worker has to be stopped there
+      post({ type: 'release' })
+    },
     setCamera(next) {
       camera = next
       if (way) send((feed) => ({ type: 'camera', feed }))
@@ -87,7 +92,6 @@ export function openWorkerWay(
       worker.onmessage = worker.onerror = null
       copy?.stop()
       output?.stop()
-      // A copy that moved to the worker has to be stopped there
       post({ type: 'stop' })
       setTimeout(() => worker.terminate(), 2000)
     },

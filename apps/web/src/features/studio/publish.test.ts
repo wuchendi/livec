@@ -54,14 +54,14 @@ class FakeConnection {
   }
 }
 
-const stream = {
-  getTracks: () => [{ kind: 'video' }, { kind: 'audio' }],
-} as unknown as MediaStream
+let tracks: { kind: string }[]
+const stream = { getTracks: () => tracks } as unknown as MediaStream
 const onConnected = vi.fn()
 
 beforeEach(() => {
   vi.useFakeTimers()
   connections = []
+  tracks = [{ kind: 'video' }, { kind: 'audio' }]
   onConnected.mockClear()
   vi.stubGlobal('RTCPeerConnection', FakeConnection)
 })
@@ -104,19 +104,36 @@ it('rejects and closes when publishing is refused', async () => {
   expect(connections[0]!.isClosed).toBe(true)
 })
 
-it('replaces the video of the open connection and reads its statistics', async () => {
+it('takes the current tracks when it reconnects', async () => {
   service()
   const session = new AbortController()
-  const { replaceVideo, stats } = await publish(
+  const { update } = await publish('r1', stream, session.signal, onConnected)
+  connections[0]!.become('failed')
+  tracks = [{ kind: 'video' }, { kind: 'audio' }]
+  // Nothing to replace while there is no connection
+  const former = [...connections[0]!.sent]
+  await update()
+  expect(connections[0]!.sent).toEqual(former)
+  await vi.advanceTimersByTimeAsync(2000)
+  expect(connections[1]!.sent[0]).toBe(tracks[0])
+  expect(connections[1]!.sent[1]).toBe(tracks[1])
+  session.abort()
+})
+
+it('replaces picture and sound of the open connection and reads its statistics', async () => {
+  service()
+  const session = new AbortController()
+  const { update, stats } = await publish(
     'r1',
     stream,
     session.signal,
     onConnected,
   )
-  const next = { kind: 'video' } as MediaStreamTrack
-  await replaceVideo(next)
+  tracks = [{ kind: 'audio' }, { kind: 'video' }]
+  await update()
   expect(connections).toHaveLength(1)
-  expect(connections[0]!.sent[0]).toBe(next)
+  expect(connections[0]!.sent[0]).toBe(tracks[1])
+  expect(connections[0]!.sent[1]).toBe(tracks[0])
   expect(await stats()).toEqual({
     width: 1280,
     height: 720,

@@ -1,3 +1,10 @@
+import type {
+  PictureEffects,
+  PictureOutput,
+  PictureState,
+} from '@/features/effects/picture'
+import type { PictureSettings } from '@/features/effects/settings'
+
 /** Stand-ins for the media classes that the test environment lacks. */
 export class FakeTrack extends EventTarget {
   isStopped = false
@@ -21,7 +28,9 @@ export class FakeStream {
   getTracks = () => [...this.tracks]
   getVideoTracks = () => this.tracks.filter((t) => t.kind === 'video')
   getAudioTracks = () => this.tracks.filter((t) => t.kind === 'audio')
-  addTrack = (track: FakeTrack) => void this.tracks.push(track)
+  addTrack = (track: FakeTrack) => {
+    if (!this.tracks.includes(track)) this.tracks.push(track)
+  }
   removeTrack = (track: FakeTrack) => {
     this.tracks = this.tracks.filter((t) => t !== track)
   }
@@ -71,4 +80,53 @@ export class FakeAudioContext {
     return Promise.resolve()
   }
   close = async () => this.become('closed')
+}
+
+/** Stands in for the effects of one camera; tests decide which outputs come and when. */
+export class FakePicture {
+  static last: FakePicture | undefined
+  settings: PictureSettings[]
+  output: PictureOutput | undefined
+  isStopped = false
+  isReleased = false
+  private resolve!: (effects: PictureEffects) => void
+  private reject!: (reason: unknown) => void
+  readonly started = new Promise<PictureEffects>((resolve, reject) => {
+    this.resolve = resolve
+    this.reject = reject
+  })
+  constructor(
+    public camera: MediaStreamTrack,
+    settings: PictureSettings,
+    private onChange: (output: PictureOutput) => void,
+    signal?: AbortSignal,
+  ) {
+    FakePicture.last = this
+    this.settings = [settings]
+    signal?.addEventListener('abort', () => {
+      this.isStopped = true
+      this.reject(signal.reason)
+    })
+    if (settings.filter === 'none') this.show(camera, 'plain')
+  }
+  /** Use it for `startPicture`. */
+  static start = (...args: ConstructorParameters<typeof FakePicture>) =>
+    new FakePicture(...args).started
+  show(track: MediaStreamTrack, state: PictureState) {
+    const isFirst = !this.output
+    this.output = { track, state }
+    if (isFirst) this.resolve(this as PictureEffects & this)
+    else this.onChange(this.output)
+  }
+  change = (settings: PictureSettings) => void this.settings.push(settings)
+  releaseCamera = () => {
+    this.isReleased = true
+  }
+  setCamera = (camera: MediaStreamTrack) => {
+    this.camera = camera
+    if (this.output?.state === 'plain') this.show(camera, 'plain')
+  }
+  stop = () => {
+    this.isStopped = true
+  }
 }

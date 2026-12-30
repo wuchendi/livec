@@ -1,6 +1,10 @@
 import { beforeEach, expect, it, vi } from 'vitest'
+import type { Outputs } from '@/features/effects/start-effects'
+import { startEffects } from '@/features/effects/start-effects'
 import { FakeStream, FakeTrack } from '@/test/media'
-import { captureCamera, captureScreen, isPhone, switchCamera } from './capture'
+import { captureCamera, captureScreen, produce, switchCamera } from './capture'
+
+vi.mock('@/features/effects/start-effects')
 
 const getUserMedia =
   vi.fn<(constraints: MediaStreamConstraints) => Promise<FakeStream>>()
@@ -8,22 +12,41 @@ const getDisplayMedia =
   vi.fn<(options: DisplayMediaStreamOptions) => Promise<FakeStream>>()
 const missing = () => new DOMException('', 'NotFoundError')
 const mixed = new FakeTrack('audio')
-let sources: FakeStream[]
+let sources: FakeTrack[]
+let isClosed: boolean
+let outputs: Outputs
+let onChange: (outputs: Outputs) => void
 
 beforeEach(() => {
   getUserMedia.mockReset()
   getDisplayMedia.mockReset()
   sources = []
+  isClosed = false
+  vi.mocked(startEffects).mockImplementation(async (devices, _, listener) => {
+    outputs = {
+      picture: devices.camera && { track: devices.camera, state: 'plain' },
+      sound: devices.microphone,
+    }
+    onChange = listener
+    return effects
+  })
   vi.stubGlobal('MediaStream', FakeStream)
   vi.stubGlobal(
     'AudioContext',
     class {
       createMediaStreamDestination = () => ({ stream: new FakeStream([mixed]) })
       createMediaStreamSource = (stream: FakeStream) => {
-        sources.push(stream)
-        return { connect: () => {} }
+        const [track] = stream.getTracks()
+        return {
+          connect: () => void sources.push(track!),
+          disconnect: () => {
+            sources = sources.filter((source) => source !== track)
+          },
+        }
       }
-      close = async () => {}
+      close = async () => {
+        isClosed = true
+      }
     },
   )
   vi.stubGlobal('navigator', {
@@ -33,40 +56,68 @@ beforeEach(() => {
 })
 
 const camera = () => new FakeStream([new FakeTrack('video')])
-const microphone = () => new FakeStream([new FakeTrack('audio')])
 
-it('opens the camera alone when there is no microphone', async () => {
+const asTrack = (track: FakeTrack) => track as unknown as MediaStreamTrack
+const releaseCamera = vi.fn()
+const setCamera = vi.fn()
+const effects = {
+  get outputs() {
+    return outputs
+  },
+  releaseCamera,
+  setCamera,
+}
+
+it('says that there is no microphone', async () => {
   getUserMedia.mockRejectedValueOnce(missing()).mockResolvedValueOnce(camera())
   const capture = await captureCamera('user')
-  expect(getUserMedia.mock.lastCall![0].audio).toBeUndefined()
   expect(capture.notice).toBe('没有找到麦克风，观众听不到声音。')
 })
 
-it('does not ask again after a refusal', async () => {
-  getUserMedia.mockRejectedValue(new DOMException('', 'NotAllowedError'))
-  await expect(captureCamera('user')).rejects.toThrow()
-  expect(getUserMedia).toHaveBeenCalledTimes(1)
+it('sends the outputs of the effects, and the next ones', async () => {
+  const opened = [new FakeTrack('video'), new FakeTrack('audio')]
+  getUserMedia.mockResolvedValue(new FakeStream(opened))
+  const capture = await captureCamera('user')
+  const listener = vi.fn()
+  const { signal } = new AbortController()
+  const { stream } = await produce(capture, signal, listener)
+  expect(stream.getTracks()).toEqual(opened)
+  const next: Outputs = {
+    picture: { track: asTrack(new FakeTrack('video')), state: 'full' },
+    sound: asTrack(new FakeTrack('audio')),
+  }
+  listener.mockImplementation(() =>
+    expect(stream.getTracks()).toEqual([next.picture!.track, next.sound]),
+  )
+  onChange(next)
+  expect(listener).toHaveBeenCalledWith(next)
+  capture.release()
+  expect(opened.every((track) => track.isStopped)).toBe(true)
 })
 
-it('mixes the microphone into the sound of the screen', async () => {
-  const shared = new FakeStream([
-    new FakeTrack('video'),
-    new FakeTrack('audio'),
-  ])
-  const voice = microphone()
-  getDisplayMedia.mockResolvedValue(shared)
-  getUserMedia.mockResolvedValue(voice)
+it('mixes the processed microphone into the sound of the screen', async () => {
+  const picture = new FakeTrack('video')
+  const sound = new FakeTrack('audio')
+  const voice = new FakeTrack('audio')
+  getDisplayMedia.mockResolvedValue(new FakeStream([picture, sound]))
+  getUserMedia.mockResolvedValue(new FakeStream([voice]))
   const capture = await captureScreen()
-  expect(sources.map((s) => s.getTracks()[0])).toEqual([
-    shared.getAudioTracks()[0],
-    voice.getTracks()[0],
-  ])
-  expect(capture.stream.getAudioTracks()).toEqual([mixed])
   expect(capture.notice).toBeUndefined()
+  const session = new AbortController()
+  const { stream } = await produce(capture, session.signal, vi.fn())
+  const [devices] = vi.mocked(startEffects).mock.lastCall!
+  expect(devices.camera).toBeUndefined()
+  expect(devices.microphone).toBe(voice)
+  expect(stream.getTracks()).toEqual([picture, mixed])
+  expect(sources).toEqual([sound, voice])
+  const louder = new FakeTrack('audio')
+  onChange({ sound: asTrack(louder) })
+  expect(sources).toEqual([sound, louder])
+  expect(stream.getTracks()).toEqual([picture, mixed])
+  session.abort()
+  expect(isClosed).toBe(true)
   capture.release()
-  expect(
-    [...shared.getTracks(), ...voice.getTracks()].every((t) => t.isStopped),
-  ).toBe(true)
+  expect([picture, sound, voice].every((t) => t.isStopped)).toBe(true)
 })
 
 it('shares the screen without a microphone and says so', async () => {
@@ -74,7 +125,9 @@ it('shares the screen without a microphone and says so', async () => {
   getDisplayMedia.mockResolvedValue(shared)
   getUserMedia.mockRejectedValue(missing())
   const capture = await captureScreen()
-  expect(capture.stream.getTracks()).toEqual(shared.getTracks())
+  const { signal } = new AbortController()
+  const { stream } = await produce(capture, signal, vi.fn())
+  expect(stream.getTracks()).toEqual(shared.getTracks())
   expect(capture.notice).toBe('没有麦克风和屏幕的声音，观众听不到声音。')
   expect(getDisplayMedia.mock.lastCall![0].video).toEqual({
     width: { max: 1920 },
@@ -83,35 +136,31 @@ it('shares the screen without a microphone and says so', async () => {
   })
 })
 
-it('switches the camera after closing the old one', async () => {
-  const stream = camera()
-  const old = stream.getTracks()[0]!
+async function openFront() {
+  const front = camera()
+  getUserMedia.mockResolvedValueOnce(front)
+  return { capture: await captureCamera('user'), old: front.getTracks()[0]! }
+}
+
+it('switches the camera after closing the old one and its copy', async () => {
+  const { capture, old } = await openFront()
   const next = camera()
   getUserMedia.mockImplementation(async () => {
     expect(old.isStopped).toBe(true)
+    expect(releaseCamera).toHaveBeenCalled()
     return next
   })
-  const facing = await switchCamera(stream as unknown as MediaStream, 'user')
-  expect(facing).toBe('environment')
-  expect(stream.getTracks()).toEqual(next.getTracks())
+  expect(await switchCamera(capture, effects, 'user')).toBe('environment')
+  expect(capture.picture).toBe(next.getTracks()[0])
+  expect(setCamera).toHaveBeenLastCalledWith(capture.picture)
+  capture.release()
+  expect(next.getTracks()[0]!.isStopped).toBe(true)
 })
 
 it('returns to the old camera when the other one does not open', async () => {
-  const stream = camera()
+  const { capture } = await openFront()
   const again = camera()
   getUserMedia.mockRejectedValueOnce(missing()).mockResolvedValueOnce(again)
-  const facing = await switchCamera(stream as unknown as MediaStream, 'user')
-  expect(facing).toBe('user')
-  expect(stream.getTracks()).toEqual(again.getTracks())
-})
-
-it.each([
-  ['Mozilla/5.0 (Linux; Android 15; Pixel 9)', '', 5, true],
-  ['Mozilla/5.0 (iPhone; CPU iPhone OS 19_0)', 'iPhone', 5, true],
-  ['Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', 'MacIntel', 5, true],
-  ['Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', 'MacIntel', 0, false],
-])('knows phones and tablets: %s, %s, %i', (...args) => {
-  const [userAgent, platform, maxTouchPoints, expected] = args
-  vi.stubGlobal('navigator', { userAgent, platform, maxTouchPoints })
-  expect(isPhone()).toBe(expected)
+  expect(await switchCamera(capture, effects, 'user')).toBe('user')
+  expect(setCamera).toHaveBeenLastCalledWith(again.getTracks()[0])
 })
