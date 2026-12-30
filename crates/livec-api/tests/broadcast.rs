@@ -1,5 +1,8 @@
 #![allow(clippy::unwrap_used, reason = "tests stop at the first failure")]
 
+#[path = "broadcast/access.rs"]
+mod access;
+
 use std::{
     collections::HashMap,
     os::unix::fs::PermissionsExt,
@@ -25,13 +28,13 @@ use livec_api::{
         broadcast::{EndReason, PublishCredential, Status},
         notification::{self, Alertmanager},
         recording::ExpiredRecording,
-        room::{Changed, Mode, RoomEdit},
+        room::{Access, Changed, Mode, RoomEdit},
         stage::Accepted,
     },
     reconciler::Reconciler,
     servers::{
         livekit::{LiveKit, Person, Stage, StageError, StageState},
-        srs::{Delivery, LiveStream, MediaError},
+        srs::{Delivery, LiveStream, MediaError, Player},
     },
     store::Store,
 };
@@ -49,10 +52,14 @@ use uuid::Uuid;
 
 const KEY: PublishCredential = PublishCredential::StreamKey("key");
 
+/// The media server gives this name for addresses without another one.
+const VHOST: &str = "__defaultVhost__";
+
 /// `None` stands for an unreachable media server.
 #[derive(Clone, Default)]
 struct FakeMedia {
     streams: Arc<Mutex<Option<HashMap<String, LiveStream>>>>,
+    players: Arc<Mutex<Option<Vec<Player>>>>,
     disconnected: Arc<Mutex<Vec<String>>>,
 }
 
@@ -72,6 +79,10 @@ impl FakeMedia {
 impl Delivery for FakeMedia {
     async fn live_streams(&self) -> Result<HashMap<String, LiveStream>, MediaError> {
         self.streams.lock().unwrap().clone().ok_or_else(|| MediaError::Answer("down".into()))
+    }
+
+    async fn players(&self) -> Result<Vec<Player>, MediaError> {
+        self.players.lock().unwrap().clone().ok_or_else(|| MediaError::Answer("down".into()))
     }
 
     async fn disconnect(&self, client_id: &str) -> Result<(), MediaError> {
@@ -430,7 +441,16 @@ async fn app(pool: PgPool) -> Arc<App> {
 }
 
 async fn app_with(pool: PgPool, directory: &std::path::Path, telegram_url: &str) -> Arc<App> {
-    let config = Config {
+    app_from(pool, config(directory, telegram_url)).await
+}
+
+async fn app_from(pool: PgPool, config: Config) -> Arc<App> {
+    let stage = LiveKit::new("http://127.0.0.1:9".into(), "k".into(), "s".into());
+    Arc::new(App::new(Store::open(pool).await.unwrap(), stage, config))
+}
+
+fn config(directory: &std::path::Path, telegram_url: &str) -> Config {
+    Config {
         playback_secret: "playback".into(),
         hook_secret: "hook".into(),
         stage_url: "wss://stage".into(),
@@ -442,9 +462,8 @@ async fn app_with(pool: PgPool, directory: &std::path::Path, telegram_url: &str)
             writing: tokio::sync::Mutex::default(),
         },
         telegram_url: telegram_url.into(),
-    };
-    let stage = LiveKit::new("http://127.0.0.1:9".into(), "k".into(), "s".into());
-    Arc::new(App::new(Store::open(pool).await.unwrap(), stage, config))
+        has_cohost: true,
+    }
 }
 
 /// A request from the web app, signed in unless `token` is empty.
@@ -682,54 +701,152 @@ async fn rooms_change_through_the_api(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn cohosting_needs_the_offer(pool: PgPool) {
+    let without = Config { has_cohost: false, ..config("/nonexistent".as_ref(), "http://127.0.0.1:9") };
+    let app = app_from(pool.clone(), without).await;
+    let ann = add_user(&app, "ann", Role::Streamer).await;
+    let standard = app.store.create_room(ann, "a", Mode::Standard, "", None).await.unwrap();
+    let cohost = app.store.create_room(ann, "b", Mode::Cohost, "", None).await.unwrap();
+    let [standard_path, cohost_path] = [standard, cohost].map(|id| format!("/api/rooms/{id}"));
+    let start = format!("{cohost_path}/broadcast");
+    let new = json!({ "name": "c", "mode": "cohost" });
+
+    assert_eq!(send(&app, "GET", "/api/me", "ann", json!({})).await.1["cohost"], false);
+    let refused = (StatusCode::CONFLICT, json!({ "error": "mode_unavailable" }));
+    assert_eq!(send(&app, "POST", "/api/rooms", "ann", new.clone()).await, refused);
+    assert_eq!(send(&app, "PATCH", &standard_path, "ann", json!({ "name": "x", "mode": "cohost" })).await, refused);
+    assert_eq!(send(&app, "POST", &start, "ann", json!({})).await, refused);
+    assert_eq!(app.store.room(standard).unwrap().name, "a");
+    assert_eq!(app.store.rooms(9, |_| true).len(), 2);
+    assert_eq!(app.store.room(cohost).unwrap().status, None);
+
+    for change in [
+        json!({ "name": "d" }),
+        json!({ "name": "e", "mode": "cohost" }),
+        json!({ "access": "password", "password": "secret" }),
+        json!({ "access": "private", "mode": "cohost" }),
+        json!({ "mode": "standard" }),
+    ] {
+        assert_eq!(send(&app, "PATCH", &cohost_path, "ann", change.clone()).await.0, StatusCode::NO_CONTENT, "{change}");
+    }
+    let room = app.store.room(cohost).unwrap();
+    assert_eq!((room.name.as_str(), room.mode, room.access), ("e", Mode::Standard, Access::Private));
+    assert_eq!(send(&app, "POST", &start, "ann", json!({})).await.0, StatusCode::CREATED);
+    app.store.end_broadcast(cohost, &by(ann)).await.unwrap();
+
+    // The web app keeps the answer to a sign-in as the current user
+    let login = json!({ "username": "ann", "password": "password" });
+    assert_eq!(send(&app, "POST", "/api/session", "", login.clone()).await.1["cohost"], false);
+
+    let app = self::app(pool).await;
+    assert_eq!(send(&app, "GET", "/api/me", "ann", json!({})).await.1["cohost"], true);
+    let user = send(&app, "POST", "/api/session", "", login).await.1;
+    assert_eq!((&user["username"], &user["cohost"]), (&json!("ann"), &json!(true)));
+    assert_eq!(send(&app, "POST", "/api/rooms", "ann", new).await.0, StatusCode::CREATED);
+    let change = json!({ "mode": "cohost" });
+    assert_eq!(send(&app, "PATCH", &cohost_path, "ann", change).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(send(&app, "POST", &start, "ann", json!({})).await.0, StatusCode::CREATED);
+}
+
+#[sqlx::test]
 async fn callbacks_check_secret_and_playback_signature(pool: PgPool) {
     let app = app(pool).await;
     let owner = add_user(&app, "owner", Role::Streamer).await;
     let room = app.store.create_room(owner, "room", Mode::Standard, "", None).await.unwrap();
     app.store.create_broadcast(room, None).await.unwrap();
     let expires = unix_now() + 60;
-    let query = app.signer.query(room, expires);
-    let old = app.signer.query(room, unix_now() - 1);
-    let [live, replay] = ["live", "replay"].map(|kind| app.signer.playlist(kind, room, expires));
+    let query = app.signer.query(room, "", expires);
+    let old = app.signer.query(room, "", unix_now() - 1);
+    let (live, replay) = (app.signer.live(room, expires), app.signer.replay(room, Uuid::new_v4(), expires));
     let store = app.store.clone();
     let router = internal_router(app);
-    let call = async |secret: &str, action: &str, param: String| {
-        let body = json!({ "action": action, "client_id": "c", "app": "live", "stream": room, "param": param });
+    let id = room.to_string();
+    let call_as = async |secret: &str, action: &str, [vhost, app, stream]: [&str; 3], param: String| {
+        let body = json!({ "action": action, "client_id": "c", "vhost": vhost, "app": app, "stream": stream, "param": param });
         let request = Request::post(format!("/hooks/srs?secret={secret}")).header("content-type", "application/json");
         let response = router.clone().oneshot(request.body(Body::from(body.to_string())).unwrap()).await.unwrap();
         let status = response.status();
         let body: Value = serde_json::from_slice(&to_bytes(response.into_body(), 1000).await.unwrap()).unwrap();
         (status, body["code"].as_i64())
     };
+    let names = [VHOST, "live", &*id];
+    let call = async |secret: &str, action: &str, param: String| call_as(secret, action, names, param).await;
 
     assert_eq!(call("wrong", "on_play", format!("?{query}")).await.0, StatusCode::FORBIDDEN);
     assert_eq!(call("hook", "on_play", format!("?{query}")).await.1, Some(0));
     assert_eq!(call("hook", "on_play", format!("app=live&stream={room}&{query}")).await.1, Some(0));
     assert_eq!(call("hook", "on_play", format!("?{old}")).await.1, Some(1));
     assert_eq!(call("hook", "on_play", String::new()).await.1, Some(1));
-    let signature = |playlist: &str| playlist.split('/').nth(4).unwrap().to_owned();
+    let (whep, other) = (format!("app=live&stream={room}&{query}"), Uuid::new_v4());
+    for changed in [
+        format!("{whep}&stream={room}"),
+        format!("{whep}&stream={other}"),
+        format!("stream={other}&{whep}"),
+        format!("app=live&stream={other}&{query}"),
+        format!("app=other&{whep}"),
+        format!("{whep}&vhost=other"),
+        format!("{whep}&exp={}", expires + 1),
+        format!("{whep}&%65xp={}", expires + 1),
+        format!("app=live&stream={room}&exp={}&{query}", expires + 1),
+        format!("{whep}&sig=00"),
+        format!("app=live&stream={room}&sig=00&{query}"),
+        format!("{whep}&action=publish"),
+        format!("{whep}&user={other}"),
+        format!("app=live&stream={room}&{old}"),
+        format!("app=live&stream={room}"),
+        format!("app=live&stream={room}&exp={expires}"),
+        format!("?{query}&vhost=other"),
+    ] {
+        assert_eq!(call("hook", "on_play", changed.clone()).await.1, Some(1), "{changed}");
+    }
+    let upper = id.to_uppercase();
+    let wrong_names = [["other", "live", &*id], [VHOST, "other", &*id], [VHOST, "live", &*upper]];
+    for names in wrong_names {
+        assert_eq!(call_as("hook", "on_play", names, format!("?{query}")).await.1, Some(1), "{names:?}");
+    }
+    let signature = |playlist: &str| playlist.rsplit('/').nth(1).unwrap().to_owned();
     for playlist in [&live, &replay] {
         let param = format!("?exp={expires}&sig={}", signature(playlist));
         assert_eq!(call("hook", "on_play", param).await.1, Some(1), "{playlist}");
     }
 
-    let file = async |kind: &str, signature: &str| {
-        let path = format!("/{kind}/{room}/{expires}/{signature}/index.m3u8");
+    let file = async |path: String| {
         let request = Request::get("/authorize/files").header("x-forwarded-uri", path).body(Body::empty()).unwrap();
         router.clone().oneshot(request).await.unwrap().status()
     };
-    let (flv, live, replay) = (query.split_once("sig=").unwrap().1, signature(&live), signature(&replay));
-    for (kind, right, wrong) in [("live", &live, &replay), ("replay", &replay, &live)] {
-        assert_eq!(file(kind, right).await, StatusCode::NO_CONTENT, "{kind}");
-        assert_eq!(file(kind, wrong).await, StatusCode::UNAUTHORIZED, "{kind} with the signature of the other");
-        assert_eq!(file(kind, flv).await, StatusCode::UNAUTHORIZED, "{kind} with the signature of FLV");
+    let connection = query.split_once("sig=").unwrap().1;
+    for (path, other) in [(&live, &replay), (&replay, &live)] {
+        let with = |wrong: &str| path.replace(&signature(path), wrong);
+        assert_eq!(file(path.clone()).await, StatusCode::NO_CONTENT, "{path}");
+        assert_eq!(file(with(&signature(other))).await, StatusCode::UNAUTHORIZED, "{path} with the signature of the other");
+        assert_eq!(file(with(connection)).await, StatusCode::UNAUTHORIZED, "{path} with the signature of a connection");
     }
 
     assert_eq!(call("hook", "on_publish", "?key=".into()).await.1, Some(1), "a room without a key");
     store.set_stream_key(room, "key", None).await.unwrap();
     assert_eq!(call("hook", "on_publish", "?key=wrong".into()).await.1, Some(1));
     assert_eq!(call("hook", "on_publish", "?key=key&token=x".into()).await.1, Some(1));
+    assert_eq!(call("hook", "on_publish", format!("?{query}")).await.1, Some(1), "an address for watching");
+    for names in wrong_names {
+        assert_eq!(call_as("hook", "on_publish", names, "?key=key".into()).await.1, Some(1), "{names:?}");
+    }
+    assert_eq!(call("hook", "on_publish", format!("app=live&stream={room}&key=key&vhost=other")).await.1, Some(1));
+    assert_eq!(call("hook", "on_publish", format!("app=live&stream={room}&key=key")).await.1, Some(0));
     assert_eq!(call("hook", "on_publish", "?key=key".into()).await.1, Some(0));
+}
+
+#[sqlx::test]
+async fn only_standard_rooms_play_over_whep(pool: PgPool) {
+    let app = app(pool).await;
+    let ann = add_user(&app, "ann", Role::Streamer).await;
+    for mode in [Mode::Standard, Mode::Cohost] {
+        let room = app.store.create_room(ann, "a", mode, "", None).await.unwrap();
+        let playback = send(&app, "GET", &format!("/api/rooms/{room}"), "ann", json!({})).await.1["playback"].take();
+        let query = playback["flv"].as_str().unwrap().split_once('?').unwrap().1;
+        assert!(query.contains(&format!("&user={ann}&sig=")));
+        let whep = format!("/rtc/v1/whep/?app=live&stream={room}&{query}");
+        assert_eq!(playback["whep"], if mode == Mode::Standard { json!(whep) } else { Value::Null });
+    }
 }
 
 impl Setup {
@@ -1734,7 +1851,8 @@ async fn a_callback_finishes_without_the_media_server(pool: PgPool) {
     let mut lock = app.store.pool.begin().await.unwrap();
     sqlx::query("LOCK TABLE audit_log IN EXCLUSIVE MODE").execute(&mut *lock).await.unwrap();
 
-    let hook = json!({ "action": "on_publish", "client_id": "c1", "app": "live", "stream": room, "param": "?key=key" });
+    let hook =
+        json!({ "action": "on_publish", "client_id": "c1", "vhost": VHOST, "app": "live", "stream": room, "param": "?key=key" });
     let stream = connect(internal_router(app.clone()), "POST", "/hooks/srs?secret=hook", "", &hook).await;
     until(&app.store.pool, AUDIT_IS_STUCK).await;
     hang_up(stream).await;
@@ -1749,9 +1867,18 @@ async fn a_callback_finishes_without_the_media_server(pool: PgPool) {
 /// Everything that is stored, except for the audit log.
 async fn stored(pool: &PgPool) -> Vec<Value> {
     let mut tables = vec![];
-    for table in
-        ["users", "sessions", "rooms", "broadcasts", "whip_credentials", "stage_members", "recordings", "messages", "mutes"]
-    {
+    for table in [
+        "users",
+        "sessions",
+        "rooms",
+        "broadcasts",
+        "whip_credentials",
+        "stage_members",
+        "recordings",
+        "messages",
+        "mutes",
+        "room_invitations",
+    ] {
         let rows = format!("SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)), '[]') FROM {table} t");
         tables.push(sqlx::query_scalar(AssertSqlSafe(rows)).fetch_one(pool).await.unwrap());
     }
@@ -1804,6 +1931,7 @@ async fn a_change_without_its_entry_does_not_happen(pool: PgPool) {
     }
     store.accept_member(show, seats[1], None).await.unwrap();
     store.mute_user(stage, fay, None).await.unwrap();
+    store.invite(empty, "fay", None).await.unwrap();
     let (stage_path, empty_path) = (format!("/api/rooms/{stage}"), format!("/api/rooms/{empty}"));
     assert_eq!(
         send(&app, "POST", &format!("{stage_path}/messages"), "vic", json!({ "text": "hi" })).await.0,
@@ -1828,6 +1956,9 @@ async fn a_change_without_its_entry_does_not_happen(pool: PgPool) {
         ("POST", "/api/session".into(), "", json!({ "username": "vic", "password": "password" }), &["session.create"]),
         ("POST", "/api/rooms".into(), "ann", json!({ "name": "a", "mode": "standard" }), &["room.create"]),
         ("PATCH", empty_path.clone(), "ann", json!({ "name": "b" }), &["room.update"]),
+        ("PATCH", empty_path.clone(), "ann", json!({ "access": "password", "password": "secret" }), &["room.update"]),
+        ("POST", format!("{empty_path}/invitations"), "ann", json!({ "username": "vic" }), &["room.invite"]),
+        ("DELETE", format!("{empty_path}/invitations/{fay}"), "ann", none.clone(), &["room.uninvite"]),
         ("POST", format!("{empty_path}/stream-key"), "ann", none.clone(), &["room.reset_key"]),
         ("DELETE", empty_path, "ann", none.clone(), &["room.delete"]),
         ("POST", format!("/api/rooms/{idle}/broadcast"), "fay", none.clone(), &["broadcast.start"]),

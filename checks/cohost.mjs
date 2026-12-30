@@ -1,5 +1,5 @@
 import { readFileSync, writeFileSync } from 'node:fs';
-import { button, call, check, confirm, createRoom, open, picture, say, shows, signIn, SITE } from './browser.mjs';
+import { button, call, check, confirm, createRoom, open, picture, plays, say, shows, signIn, SITE } from './browser.mjs';
 
 const host = await open('host'), viewer = await open('viewer'), guest = await open('guest', true);
 // Waits until exactly this many people on stage have a moving picture
@@ -29,6 +29,24 @@ await check('viewer watches the composite', viewer.waitForFunction(() => {
   const v = document.querySelector('video');
   return v?.currentTime > 2 && v.videoWidth === 1920 && v.webkitAudioDecodedByteCount > 0;
 }));
+
+// SRS and LiveKit both receive from browsers at the same time
+const streamer = await open('streamer', true), audience = await open('audience', true);
+await call(host, 'POST', '/users', { username: 'streamer', password: 'rain on a tin roof', role: 'streamer' });
+await signIn(streamer, '/studio', 'streamer', 'rain on a tin roof');
+const standard = await createRoom(streamer, 'solo');
+await button(streamer, '开始直播').click();
+await button(streamer, '摄像头').click();
+await check('another streamer goes live from the browser', shows(streamer, '观众正在看你的直播', 20));
+await audience.goto(`${SITE}/rooms/${standard}`);
+await check('its viewer watches', plays(audience));
+const before = await viewer.evaluate(() => document.querySelector('video').currentTime);
+await check('the co-host show goes on', viewer.waitForFunction(before => document.querySelector('video').currentTime > before + 2, before).then(() => pictures(host, 2)));
+await call(streamer, 'DELETE', `/rooms/${standard}/broadcast`);
+await check('only the other broadcast ends', shows(audience, '直播已结束').then(() => shows(host, '观众正在看你们的直播')));
+await streamer.close();
+await audience.close();
+
 await picture(viewer, 'show-viewer');
 await picture(host, 'show-host');
 await picture(guest, 'show-guest');

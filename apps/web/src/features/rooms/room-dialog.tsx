@@ -1,5 +1,6 @@
 import type { ReactElement } from 'react'
 import { useState } from 'react'
+import { useMe } from '@/features/auth/me'
 import { Field, SelectField } from '@/shared/components/field'
 import { FormDialog } from '@/shared/components/form-dialog'
 import { Label } from '@/shared/components/ui/label'
@@ -18,6 +19,8 @@ export function RoomDialog({ trigger, room, onSubmit }: Props) {
   const [isOpen, setIsOpen] = useState(false)
   const [mode, setMode] = useState<Mode>('standard')
   const isLocked = room !== undefined && isActive(room)
+  const { cohost } = useMe()
+  const isUnavailable = room?.mode === 'cohost' && !cohost
   return (
     <FormDialog
       trigger={trigger}
@@ -49,11 +52,21 @@ export function RoomDialog({ trigger, room, onSubmit }: Props) {
       <SelectField
         id="room-mode"
         label="直播模式"
-        options={MODE_LABELS}
+        options={
+          cohost || isUnavailable
+            ? MODE_LABELS
+            : { standard: MODE_LABELS.standard }
+        }
         value={mode}
         onChange={setMode}
         isDisabled={isLocked}
-        hint={isLocked ? '直播期间不能切换模式' : undefined}
+        hint={
+          isLocked
+            ? '直播期间不能切换模式'
+            : isUnavailable
+              ? '这个网站没有启用连麦直播，改为单人直播后才能开播'
+              : undefined
+        }
       />
       <div className="space-y-2">
         <Label htmlFor="room-description">简介（选填）</Label>

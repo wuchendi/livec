@@ -26,8 +26,13 @@ export const ROOM: Room = {
 
 type Answer = [status: number, body?: unknown]
 
-/** The user behind the session cookie; tests may change the role. */
-export const ME: Me = { id: 'u1', username: 'admin', role: 'admin' }
+/** The user behind the session cookie; tests may change the role and the offer. */
+export const ME: Me = {
+  id: 'u1',
+  username: 'admin',
+  role: 'admin',
+  cohost: true,
+}
 export const SESSION = { isOpen: true }
 
 /** Answers requests by `METHOD /path`; returns the list of requests that arrived. */
