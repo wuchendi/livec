@@ -54,6 +54,13 @@ test('lists what happened, page by page', async () => {
             detail: { reason: 'wrong_password', user: 'admin' },
           }),
           entry(23, 'new.action'),
+          entry(20, 'clip.create', {
+            detail: { name: '开场', start_ms: 0, end_ms: 65_000 },
+          }),
+          entry(19, 'clip.rename', {
+            detail: { changes: { name: ['开场', '片头'] } },
+          }),
+          entry(18, 'clip.delete', { detail: { name: '片头' } }),
           entry(21, 'notification.update', {
             detail: { channel: 'telegram', is_active: false },
           }),
@@ -72,6 +79,11 @@ test('lists what happened, page by page', async () => {
   await screen.findByText('拒绝上台')
   expect(screen.getByText('请嘉宾下台')).toBeTruthy()
   expect(screen.getByText('嘉宾：小红')).toBeTruthy()
+  expect(screen.getByText('剪辑片段')).toBeTruthy()
+  expect(screen.getByText('名称：开场，范围：0:00 到 1:05')).toBeTruthy()
+  expect(screen.getByText('重命名片段')).toBeTruthy()
+  expect(screen.getByText('名称：开场 → 片头')).toBeTruthy()
+  expect(screen.getByText('删除片段')).toBeTruthy()
   expect(
     screen.getByText('名称：viewer → 晚间节目，模式：单人直播 → 连麦直播'),
   ).toBeTruthy()

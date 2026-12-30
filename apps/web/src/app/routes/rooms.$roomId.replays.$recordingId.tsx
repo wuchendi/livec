@@ -8,6 +8,10 @@ export const Route = createFileRoute('/rooms/$roomId/replays/$recordingId')({
 function Replay() {
   const { roomId, recordingId } = Route.useParams()
   return (
-    <WatchReplay key={recordingId} roomId={roomId} recordingId={recordingId} />
+    <WatchReplay
+      key={recordingId}
+      roomId={roomId}
+      media={{ kind: 'recordings', id: recordingId }}
+    />
   )
 }
