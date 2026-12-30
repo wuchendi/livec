@@ -15,12 +15,20 @@ use std::{
 
 use prometheus_client::metrics::histogram::Histogram;
 use sqlx::{PgPool, Postgres, Transaction};
-use tokio::sync::{OnceCell, broadcast};
+use tokio::sync::{OnceCell, broadcast, watch};
 use uuid::Uuid;
 
 use crate::{
     metrics::Background,
-    modules::{account::User, broadcast::Ended, chat::Chat, notification::Notice, recording::Recording, room::Room},
+    modules::{
+        account::User,
+        broadcast::Ended,
+        chat::Chat,
+        notification::Notice,
+        playback::Players,
+        recording::Recording,
+        room::{Room, load_rooms},
+    },
 };
 
 pub(crate) type Result<T> = std::result::Result<T, sqlx::Error>;
@@ -49,6 +57,9 @@ struct Memory {
     replays: Mutex<HashMap<Uuid, Arc<OnceCell<Vec<Recording>>>>>,
     sessions: Mutex<Sessions>,
     chat: Chat,
+    players: Players,
+    /// Tells that somebody may have lost the access to a room.
+    access: watch::Sender<()>,
     notices: Notices,
 }
 
@@ -85,11 +96,19 @@ impl Store {
         }
         let number = self.memory.loads.fetch_add(1, Ordering::SeqCst) + 1;
         let start = Instant::now();
-        let rooms = self.load_rooms().await;
+        let rooms = load_rooms(&self.pool, None).await;
         self.refresh_seconds.observe(start.elapsed().as_secs_f64());
         let rooms = rooms?;
         let ids: HashSet<Uuid> = rooms.iter().map(|room| room.id).collect();
+        let old = self.memory();
+        let is_changed = {
+            let new: HashMap<Uuid, &Room> = rooms.iter().map(|room| (room.id, room)).collect();
+            old.iter().any(|room| !new.get(&room.id).is_some_and(|new| room.has_same_access(new)))
+        };
         *self.memory.rooms.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(rooms);
+        if is_changed {
+            self.access_changed();
+        }
         // A request may have asked for the replays of a room while it was deleted
         self.replays().retain(|room, _| ids.contains(room));
         *loaded = number;
@@ -106,6 +125,19 @@ impl Store {
 
     pub fn chat(&self) -> &Chat {
         &self.memory.chat
+    }
+
+    pub(crate) fn players(&self) -> &Players {
+        &self.memory.players
+    }
+
+    /// Makes open chats and the reconciler check again who may stay. Changes of rooms do this with their refresh.
+    pub fn access_changed(&self) {
+        self.memory.access.send_replace(());
+    }
+
+    pub(crate) fn access_changes(&self) -> watch::Receiver<()> {
+        self.memory.access.subscribe()
     }
 
     pub(crate) fn send_notice(&self, notice: Notice) {

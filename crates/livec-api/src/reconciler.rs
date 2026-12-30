@@ -48,8 +48,9 @@ impl<D: Delivery, S: Stage> Reconciler<D, S> {
         Self { store, media, stage, composite_target, media_recovering: true, stage_recovering: true }
     }
 
-    /// Runs until `stop`, but finishes its round. `wake` starts a round at once.
+    /// Runs until `stop`, but finishes its round. `wake` and changed access start a round at once.
     pub async fn run(mut self, wake: Arc<Notify>, stop: CancellationToken) {
+        let mut access = self.store.access_changes();
         while !stop.is_cancelled() {
             let pause = match self.round().await {
                 Ok(true) => INTERVAL_WHILE_CONNECTING,
@@ -59,7 +60,10 @@ impl<D: Delivery, S: Stage> Reconciler<D, S> {
                     INTERVAL
                 }
             };
-            let _ = timeout(pause, stop.run_until_cancelled(wake.notified())).await;
+            let woken = async {
+                tokio::select! { () = wake.notified() => {}, _ = access.changed() => {} }
+            };
+            let _ = timeout(pause, stop.run_until_cancelled(woken)).await;
         }
     }
 
@@ -69,6 +73,7 @@ impl<D: Delivery, S: Stage> Reconciler<D, S> {
         self.store.refresh().await?;
         // Read stored state first: a publisher stored here is missing below only if it has gone or just connected
         let active = self.store.active().await?;
+        self.check_players(&active).await?;
         let stages = self.check_stages(&active).await?;
         let result = self.check_streams(&active, stages.as_ref()).await;
         self.media_recovering = result.is_err();
@@ -76,6 +81,29 @@ impl<D: Delivery, S: Stage> Reconciler<D, S> {
             self.store.background.reconciled.set(unix_now());
         }
         result
+    }
+
+    /// Disconnects players whom the rule of their room refuses now. When a server does not answer, nobody is.
+    async fn check_players(&self, active: &[ActiveBroadcast]) -> Result<(), ReconcileError> {
+        if active.is_empty() && self.store.players().is_empty() {
+            return Ok(());
+        }
+        let listed = match self.media.players().await {
+            Ok(listed) => listed,
+            Err(error) => {
+                tracing::warn!(%error, "players not checked, will retry");
+                return Ok(());
+            }
+        };
+        let (clients, holders): (Vec<_>, Vec<_>) = self.store.players().identify(&listed).into_iter().unzip();
+        let admitted = self.store.admitted(&holders).await?;
+        for (client, _) in clients.iter().zip(admitted).filter(|(_, is_admitted)| !is_admitted) {
+            tracing::info!(client, "disconnecting a player without access");
+            if let Err(error) = self.media.disconnect(client).await {
+                tracing::warn!(%error, client, "disconnect failed, will retry");
+            }
+        }
+        Ok(())
     }
 
     /// Returns `None` when the stage server cannot be reached.
