@@ -499,6 +499,19 @@ async fn deletes_after_the_retention_period(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn deletes_reports_after_180_days(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    for days in [179, 181] {
+        let sql = "INSERT INTO reports (kind, room_id, room, reporter, reason, created_at)
+             VALUES ('room', $1, 'room', 'vic', $2::text, now() - make_interval(days => $2))";
+        sqlx::query(sql).bind(s.room).bind(days).execute(&s.recorder.store.pool).await.unwrap();
+    }
+    assert!(s.clean().await);
+    assert_eq!(s.count("SELECT count(*) FROM reports").await, 1);
+    assert_eq!(s.count("SELECT count(*) FROM reports WHERE reason = '179'").await, 1);
+}
+
+#[sqlx::test]
 async fn deleting_a_room_deletes_its_files(pool: PgPool) {
     let s = Setup::new(pool).await;
     s.record(90, 1, "", "show");

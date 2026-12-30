@@ -19,7 +19,8 @@ export function BrowserNotices() {
         notification.onclick = () => {
           window.focus()
           notification.close()
-          if (room)
+          if (event === 'report.create') void navigate({ to: '/moderation' })
+          else if (room)
             void navigate({ to: '/rooms/$roomId', params: { roomId: room.id } })
         }
       } catch {

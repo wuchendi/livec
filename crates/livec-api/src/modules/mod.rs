@@ -8,5 +8,7 @@ pub mod hook;
 pub mod notification;
 pub mod playback;
 pub mod recording;
+pub mod report;
 pub mod room;
 pub mod stage;
+pub mod word;

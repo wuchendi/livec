@@ -19,8 +19,9 @@ pub fn unix_now() -> u64 {
 }
 
 const FLV: &str = "flv";
+const PASS: &str = "pass";
 
-/// Signs addresses. A signature opens only the kind of address it was made for.
+/// Signs addresses and passes. A signature opens only what it was made for.
 #[derive(Clone)]
 pub struct PlaybackSigner(Hmac<Sha256>);
 
@@ -30,42 +31,70 @@ impl PlaybackSigner {
         Self(Hmac::new(&hash_key(secret).into()))
     }
 
-    fn mac(&self, kind: &str, id: Uuid, expires: u64) -> Hmac<Sha256> {
-        self.0.clone().chain_update(format!("{kind}|{id}|{expires}"))
+    fn mac(&self, kind: &str, subject: &str, detail: &str) -> Hmac<Sha256> {
+        self.0.clone().chain_update(format!("{kind}|{subject}|{detail}"))
     }
 
-    fn sign(&self, kind: &str, id: Uuid, expires: u64) -> String {
-        hex::encode(self.mac(kind, id, expires).finalize().into_bytes())
+    fn sign(&self, kind: &str, subject: &str, detail: &str) -> String {
+        hex::encode(self.mac(kind, subject, detail).finalize().into_bytes())
     }
 
-    fn verify_kind(&self, kind: &str, id: Uuid, expires: u64, signature: &str, now: u64) -> bool {
-        expires > now && hex::decode(signature).is_ok_and(|s| self.mac(kind, id, expires).verify_slice(&s).is_ok())
+    fn is_signed(&self, kind: &str, subject: &str, detail: &str, signature: &str) -> bool {
+        hex::decode(signature).is_ok_and(|s| self.mac(kind, subject, detail).verify_slice(&s).is_ok())
     }
 
-    /// Parameters of an FLV address.
-    pub fn query(&self, room: Uuid, expires: u64) -> String {
-        format!("exp={expires}&sig={}", self.sign(FLV, room, expires))
+    /// Proves that somebody knew the password with this hash.
+    pub fn pass(&self, room: Uuid, password_hash: &str) -> String {
+        self.sign(PASS, &room.to_string(), password_hash)
+    }
+
+    pub fn verify_pass(&self, room: Uuid, password_hash: &str, pass: &str) -> bool {
+        self.is_signed(PASS, &room.to_string(), password_hash, pass)
+    }
+
+    /// Parameters of an FLV address. `holder` has the parameters that tell for whom it is, or is empty.
+    pub fn query(&self, room: Uuid, holder: &str, expires: u64) -> String {
+        let signed = format!("exp={expires}{holder}");
+        let signature = self.sign(FLV, &room.to_string(), &signed);
+        format!("{signed}&sig={signature}")
     }
 
     /// Checks the parameters of an FLV address.
-    pub fn verify(&self, room: Uuid, expires: u64, signature: &str, now: u64) -> bool {
-        self.verify_kind(FLV, room, expires, signature, now)
+    pub fn verify(&self, room: Uuid, holder: &str, expires: u64, signature: &str, now: u64) -> bool {
+        expires > now && self.is_signed(FLV, &room.to_string(), &format!("exp={expires}{holder}"), signature)
     }
 
-    /// Path of a playlist. The signature is a directory, so it also covers the segments next to the playlist.
-    pub fn playlist(&self, kind: &str, id: Uuid, expires: u64) -> String {
-        format!("/{kind}/{id}/{expires}/{}/index.m3u8", self.sign(kind, id, expires))
+    /// Path of the playlist of a live room.
+    pub fn live(&self, room: Uuid, expires: u64) -> String {
+        self.playlist("live", &room.to_string(), expires)
     }
 
-    /// Checks the path of a playlist or segment.
-    pub fn verify_file(&self, path: &str, now: u64) -> bool {
+    /// Path of the playlist of a replay.
+    pub fn replay(&self, room: Uuid, broadcast: Uuid, expires: u64) -> String {
+        self.playlist("replay", &format!("{room}/{broadcast}"), expires)
+    }
+
+    /// The signature is a directory, so it also covers the segments next to the playlist.
+    fn playlist(&self, kind: &str, subject: &str, expires: u64) -> String {
+        format!("/{kind}/{subject}/{expires}/{}/index.m3u8", self.sign(kind, subject, &expires.to_string()))
+    }
+
+    /// Gives the room of a playlist or segment when its path is signed.
+    pub fn verify_file(&self, path: &str, now: u64) -> Option<Uuid> {
         let parts: Vec<&str> = path.split('/').collect();
-        let ["", kind @ ("live" | "replay"), id, expires, signature, file] = parts[..] else { return false };
+        let (kind, room, subject, [expires, signature, file]) = match parts[..] {
+            ["", "live", room, ref rest @ ..] => ("live", room, room.to_owned(), rest.try_into().ok()?),
+            ["", "replay", room, broadcast, ref rest @ ..] => {
+                ("replay", room, format!("{room}/{broadcast}"), rest.try_into().ok()?)
+            }
+            _ => return None,
+        };
         // Anything else, such as an encoded slash, could lead out of the directory
         let is_plain = file.starts_with(|c: char| c.is_ascii_alphanumeric())
             && file.chars().all(|c| c.is_ascii_alphanumeric() || "-.".contains(c));
-        let (Ok(id), Ok(expires)) = (id.parse(), expires.parse()) else { return false };
-        is_plain && self.verify_kind(kind, id, expires, signature, now)
+        let is_valid = expires.parse::<u64>().is_ok_and(|expires| expires > now);
+        let is_open = is_plain && is_valid && self.is_signed(kind, &subject, expires, signature);
+        is_open.then(|| room.parse().ok()).flatten()
     }
 }
 
@@ -80,53 +109,67 @@ mod tests {
     #[test]
     fn file_signature_covers_the_directory() {
         let signer = PlaybackSigner::new("secret");
-        let path = signer.playlist("live", Uuid::new_v4(), 100);
-        let other = path.replacen(path.split('/').nth(2).unwrap(), &Uuid::new_v4().to_string(), 1);
-
-        assert!(signer.verify_file(&path, 99));
-        assert!(signer.verify_file(&path.replace("index.m3u8", "0-00001.ts"), 99));
-        assert!(!signer.verify_file(&path, 100), "expired");
-        assert!(!signer.verify_file(&path.replace("/100/", "/200/"), 99), "changed expiry");
-        assert!(!signer.verify_file(&other, 99), "other room");
-        for file in ["..", "../index.m3u8", "..%2findex.m3u8", "", "a?b"] {
-            assert!(!signer.verify_file(&path.replace("index.m3u8", file), 99), "{file}");
+        let (room, broadcast) = (Uuid::new_v4(), Uuid::new_v4());
+        for path in [signer.live(room, 100), signer.replay(room, broadcast, 100)] {
+            assert_eq!(signer.verify_file(&path, 99), Some(room));
+            assert_eq!(signer.verify_file(&path.replace("index.m3u8", "0-00001.ts"), 99), Some(room));
+            assert_eq!(signer.verify_file(&path, 100), None, "expired");
+            assert_eq!(signer.verify_file(&path.replace("/100/", "/200/"), 99), None, "changed expiry");
+            for id in [room, broadcast].map(|id| id.to_string()).iter().filter(|id| path.contains(*id)) {
+                assert_eq!(signer.verify_file(&path.replace(id, &Uuid::new_v4().to_string()), 99), None, "other id");
+            }
+            for file in ["..", "../index.m3u8", "..%2findex.m3u8", "", "a?b"] {
+                assert_eq!(signer.verify_file(&path.replace("index.m3u8", file), 99), None, "{file}");
+            }
         }
-        assert!(!signer.verify_file("/live/x", 99) && !signer.verify_file("/", 99), "malformed");
+        assert!(["/live/x", "/replay/x/y", "/"].iter().all(|path| signer.verify_file(path, 99).is_none()), "malformed");
     }
 
     #[test]
     fn signature_opens_only_its_kind() {
         let signer = PlaybackSigner::new("secret");
-        let id = Uuid::new_v4();
-        let query = signer.query(id, 100);
+        let (room, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let query = signer.query(room, "", 100);
         let flv = query.split("sig=").nth(1).unwrap();
-        let [live, replay] = ["live", "replay"].map(|kind| signer.playlist(kind, id, 100));
+        let signature = |path: &str| path.rsplit('/').nth(1).unwrap().to_owned();
+        let (live, replay) = (signer.live(room, 100), signer.replay(room, other, 100));
 
-        assert!(signer.verify(id, 100, flv, 99));
-        for (path, kind, other) in [(&live, "/live/", "/replay/"), (&replay, "/replay/", "/live/")] {
-            let signature = path.split('/').nth(4).unwrap();
-            assert!(signer.verify_file(path, 99), "{path}");
-            assert!(!signer.verify(id, 100, signature, 99), "{path} as FLV");
-            assert!(!signer.verify_file(&path.replace(signature, flv), 99), "{path} with the signature of FLV");
-            assert!(!signer.verify_file(&path.replacen(kind, other, 1), 99), "{path} as {other}");
+        assert!(signer.verify(room, "", 100, flv, 99));
+        for (path, wrong) in [(&live, &replay), (&replay, &live)] {
+            assert!(!signer.verify(room, "", 100, &signature(path), 99), "{path} as FLV");
+            for wrong in [flv, &signature(wrong)] {
+                assert_eq!(signer.verify_file(&path.replace(&signature(path), wrong), 99), None, "{path} with {wrong}");
+            }
         }
-        for kind in ["flv", "other", ""] {
-            assert!(!signer.verify_file(&signer.playlist(kind, id, 100), 99), "unknown kind {kind}");
+        for kind in ["flv", "pass", "other", ""] {
+            assert_eq!(signer.verify_file(&signer.playlist(kind, &room.to_string(), 100), 99), None, "unknown kind {kind}");
         }
     }
 
     #[test]
-    fn playback_signature_is_bound_to_room_and_expiry() {
+    fn playback_signature_is_bound_to_room_holder_and_expiry() {
         let signer = PlaybackSigner::new("secret");
         let (room, other) = (Uuid::new_v4(), Uuid::new_v4());
-        let query = signer.query(room, 100);
-        let signature = query.split("sig=").nth(1).unwrap();
+        let query = signer.query(room, "&user=a", 100);
+        let signature = query.strip_prefix("exp=100&user=a&sig=").unwrap();
 
-        assert!(signer.verify(room, 100, signature, 99));
-        assert!(!signer.verify(room, 100, signature, 100), "expired");
-        assert!(!signer.verify(room, 200, signature, 99), "changed expiry");
-        assert!(!signer.verify(other, 100, signature, 99), "other room");
-        assert!(!signer.verify(room, 100, "zz", 99), "malformed");
-        assert!(!PlaybackSigner::new("other").verify(room, 100, signature, 99), "other key");
+        assert!(signer.verify(room, "&user=a", 100, signature, 99));
+        assert!(!signer.verify(room, "&user=a", 100, signature, 100), "expired");
+        assert!(!signer.verify(room, "&user=a", 200, signature, 99), "changed expiry");
+        assert!(!signer.verify(room, "&user=b", 100, signature, 99), "other holder");
+        assert!(!signer.verify(room, "", 100, signature, 99), "no holder");
+        assert!(!signer.verify(other, "&user=a", 100, signature, 99), "other room");
+        assert!(!signer.verify(room, "&user=a", 100, "zz", 99), "malformed");
+        assert!(!PlaybackSigner::new("other").verify(room, "&user=a", 100, signature, 99), "other key");
+    }
+
+    #[test]
+    fn a_pass_is_bound_to_room_and_password() {
+        let signer = PlaybackSigner::new("secret");
+        let (room, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let pass = signer.pass(room, "hash");
+        assert!(signer.verify_pass(room, "hash", &pass));
+        assert!(!signer.verify_pass(room, "new", &pass) && !signer.verify_pass(other, "hash", &pass));
+        assert!(!signer.verify_pass(room, "hash", "") && !signer.verify_pass(room, "hash", "zz"));
     }
 }
