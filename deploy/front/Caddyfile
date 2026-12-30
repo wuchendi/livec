@@ -37,7 +37,7 @@
 :8080 {$LIVEC_DOMAIN} {
 	header {
 		# Blobs: hls.js runs its worker from one, and players feed video through one. Styles: menus and messages set them inline
-		Content-Security-Policy "default-src 'self'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+		Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 		Permissions-Policy "camera=(self), microphone=(self), display-capture=(self), geolocation=(), payment=(), usb=()"
 		Referrer-Policy same-origin
 		Strict-Transport-Security "max-age=31536000"

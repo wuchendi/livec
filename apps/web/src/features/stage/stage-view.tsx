@@ -8,20 +8,25 @@ import {
 } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useEffect, useRef } from 'react'
+import { Consent } from '@/features/effects/consent'
+import { EffectsDialog } from '@/features/effects/effects-dialog'
 import { Button } from '@/shared/components/ui/button'
 import { cn } from '@/shared/lib/utils'
+import type { OwnDevices } from './use-stage'
 
 /** Identity that the service gives the streamer. */
 const HOST = 'host'
 
 interface Props {
   room: Room
+  devices: OwnDevices
   /** Controls after those for the own devices. */
   children?: ReactNode
 }
 
 /** Shows everyone on stage and controls the own microphone and camera. */
-export function StageView({ room, children }: Props) {
+export function StageView({ room, devices, children }: Props) {
+  const { camera, microphone } = devices
   const me = room.localParticipant
   const people = [me, ...room.remoteParticipants.values()]
   return (
@@ -34,23 +39,33 @@ export function StageView({ room, children }: Props) {
           <Tile key={person.identity} person={person} isMe={person === me} />
         ))}
       </ul>
+      {camera.outputs?.notice && (
+        <p role="status" className="text-sm text-destructive">
+          {camera.outputs.notice}
+        </p>
+      )}
+      {camera.proceed && <Consent onProceed={camera.proceed} />}
       <div className="flex flex-wrap items-center gap-2">
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => me.setMicrophoneEnabled(!me.isMicrophoneEnabled)}
-        >
-          {me.isMicrophoneEnabled ? <MicIcon /> : <MicOffIcon />}
-          {me.isMicrophoneEnabled ? '关闭麦克风' : '打开麦克风'}
+        <Button variant="outline" size="sm" onClick={microphone.toggle}>
+          {microphone.isOn ? <MicIcon /> : <MicOffIcon />}
+          {microphone.isOn ? '关闭麦克风' : '打开麦克风'}
         </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => me.setCameraEnabled(!me.isCameraEnabled)}
-        >
-          {me.isCameraEnabled ? <VideoIcon /> : <VideoOffIcon />}
-          {me.isCameraEnabled ? '关闭摄像头' : '打开摄像头'}
+        <Button variant="outline" size="sm" onClick={camera.toggle}>
+          {camera.isOn ? <VideoIcon /> : <VideoOffIcon />}
+          {camera.isOn ? '关闭摄像头' : '打开摄像头'}
         </Button>
+        {/* With the camera off, it opens the devices itself, so that effects can be chosen before anybody sees them */}
+        <EffectsDialog
+          outputs={
+            camera.outputs && { ...camera.outputs, ...microphone.outputs }
+          }
+          isDisabled={camera.isOn && !camera.outputs}
+        />
+        {camera.isOn && !camera.outputs && !camera.proceed && (
+          <span role="status" className="text-sm text-muted-foreground">
+            正在打开摄像头…
+          </span>
+        )}
         {!room.canPlaybackAudio && (
           <Button size="sm" onClick={() => room.startAudio()}>
             <Volume2Icon />

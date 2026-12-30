@@ -15,7 +15,7 @@ This repository follows the PMA workflow. The rules live in the skills below; do
 - Web app: Bun workspace, React and Vite. Biome formats and lints; do not add ESLint.
 - Only one instance of the service may run, because it answers from memory.
 - Checks and the development site are described in the [README](README.md).
-- The scripts in `checks/` measure times and share an image tag, so run `core.sh`, `cohost.sh`, `recording.sh` and `install.sh` one after the other.
+- The scripts in `checks/` measure times and share an image tag, so run `core.sh`, `cohost.sh`, `effects.sh`, `recording.sh` and `install.sh` one after the other.
 
 ### Documentation
 

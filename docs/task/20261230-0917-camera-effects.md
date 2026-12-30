@@ -1,6 +1,6 @@
 # 20261230-0917-camera-effects Add effects to camera and microphone
 
-- **status**: in_progress
+- **status**: completed
 - **priority**: P1
 - **owner**: l1-h8pqhr7q-20261230092030/effects
 - **createdAt**: 2026-12-30 09:17
@@ -30,3 +30,5 @@ Add effects to camera and microphone
 ## Notes
 
 A prototype is in `.tmp/fx/site` of the main worktree (not in Git): WebGL 2 shaders and a 250 KB segmentation model. It ran in Chrome without a graphics card, so its speed there says nothing. Real phones, Safari and the look of skin effects still have to be judged by the product owner.
+
+- complete: Verified in Chrome without a graphics card. Safari, Firefox, phones, the speed of NFR-12 and the look on real faces are part of the acceptance.
