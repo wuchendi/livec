@@ -15,6 +15,9 @@ curl_in -o /dev/null -H 'Origin: http://front:8080' -H 'Content-Type: applicatio
 entry=$(api GET '/api/audit?kind=session&search=admin' | jq -r '.items[] | select(.action == "session.refuse") | .ip')
 [ "$entry" = 203.0.113.7 ] && pass "the log has the real address of a client" || fail "address: $entry"
 new_room
+[ "$(api GET /api/me | jq .cohost)" = false ] || fail "co-hosting is offered"
+refused() { [ "$(api "$1" "$2" '{"name":"check","mode":"cohost"}' | jq -r .error)" = mode_unavailable ]; }
+refused POST /api/rooms && refused PATCH "/api/rooms/$ROOM" && pass "co-hosting is refused without its services" || fail "co-hosting without its services"
 [ "$(curl_in -o /dev/null -w '%{http_code}' -X POST -H "Cookie: $COOKIE" "http://api:8080/api/rooms/$ROOM/broadcast")" = 403 ] \
   && pass "a change without an origin is refused" || fail "request without an origin"
 obs "$KEY"; rejected && pass "publishing without a broadcast is rejected" || fail "publishing without a broadcast"
@@ -43,6 +46,31 @@ background='^livec_(reconcile_success_timestamp_seconds|recorder_success_timesta
 until_ok "background work is measured" 15 '[ "$(curl_in http://api:8081/metrics | grep -cE "$background")" = 5 ]'
 curl_in http://srs:9972/metrics | grep -q '^srs_streams.* 1$' && pass "SRS is measured" || fail "metrics of SRS"
 
+# Through the front as a guest, whose cookie is in PASS
+as_guest() { curl_in -o /dev/null -w '%{http_code}' --max-time 2 -H "Cookie: $PASS" "http://front:8080$1" || true; }
+enter() { # enter <password>; sets PASS
+  PASS=$(curl_in -i -H 'Origin: http://front:8080' -H 'Content-Type: application/json' -d "{\"password\":\"$1\"}" \
+    "http://front:8080/api/rooms/$ROOM/entry" | sed -n 's/^set-cookie: \([^;]*\).*/\1/Ip')
+}
+ROOM_PASSWORD=$(secret) NEW_ROOM_PASSWORD=$(secret) PASS=
+set_password() { api PATCH "/api/rooms/$ROOM" "{\"access\":\"password\",\"password\":\"$1\"}"; }
+set_password "$ROOM_PASSWORD"
+[ "$(as_guest "/api/rooms/$ROOM")$(as_guest "$hls")" = 403403 ] && pass "a room with a password refuses a guest" || fail "guest in a room with a password"
+enter "$ROOM_PASSWORD"; [ -n "$PASS" ] || fail "no pass for the right password"
+guest_flv=$(curl_in -H "Cookie: $PASS" "http://front:8080/api/rooms/$ROOM" | jq -r .playback.flv)
+[ "$(as_guest "$hls")" = 200 ] && pass "the password opens the room and its HLS files" || fail "HLS with a pass: $(as_guest "$hls")"
+docker exec "$P-tools" sh -c "curl -sN --max-time 40 -o /tmp/guest.flv 'http://front:8080$guest_flv'" &
+player=$!
+until_ok "FLV plays with the pass" 5 '[ "$(docker exec "$P-tools" sh -c "wc -c </tmp/guest.flv" 2>/dev/null || echo 0)" -gt 20000 ]'
+# Longer than a round, which must leave the player alone
+sleep 6; kill -0 "$player" 2>/dev/null && pass "a player with access goes on" || fail "a player with access was disconnected"
+set_password "$NEW_ROOM_PASSWORD"; changed=$SECONDS
+until_ok "a new password ends the running FLV" 5 '! kill -0 "$player" 2>/dev/null'
+echo "FLV ended after $((SECONDS - changed)) s"
+[ "$(as_guest "/api/rooms/$ROOM")$(as_guest "$hls")" = 403403 ] && pass "the old pass opens nothing" || fail "the old pass still works"
+[ "$(as_guest "$guest_flv")" != 200 ] && pass "the old FLV address is refused" || fail "the old FLV address still works"
+api PATCH "/api/rooms/$ROOM" '{"access":"open"}'
+
 docker rm -f "$P-obs" >/dev/null; expect "lost publisher interrupts" interrupted 5
 obs "$KEY"; expect "returning publisher resumes" live 6
 
@@ -68,7 +96,7 @@ rejected && pass "ending disconnects the publisher" || fail "publisher still con
 obs "$KEY"; rejected && pass "publisher cannot return" || fail "publisher returned"
 
 logs=$("${COMPOSE[@]}" logs --no-color 2>&1)
-for value in "$KEY" "$signature" "${flv##*sig=}" "${COOKIE#*=}" "$LIVEC_HOOK_SECRET" "$LIVEC_ADMIN_PASSWORD"; do
+for value in "$KEY" "$signature" "${flv##*sig=}" "${COOKIE#*=}" "${PASS#*=}" "$ROOM_PASSWORD" "$NEW_ROOM_PASSWORD" "${guest_flv##*sig=}" "$LIVEC_HOOK_SECRET" "$LIVEC_ADMIN_PASSWORD"; do
   ! grep -qF "$value" <<<"$logs" || fail "a secret is in the logs: $(grep -m1 -F "$value" <<<"$logs" | sed "s/$value/<secret>/g" | cut -c1-300)"
 done
 pass "no secret is in the logs"

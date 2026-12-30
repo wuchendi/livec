@@ -9,6 +9,7 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use uuid::Uuid;
 
 use crate::{
+    error::ApiError,
     kit::{
         credential::{PlaybackSigner, hash},
         limits::{ConnectionLimiter, Pace, RateLimiter},
@@ -19,12 +20,13 @@ use crate::{
         audit::Subject,
         chat::Presence,
         notification::{Alertmanager, Sender},
+        room::Mode,
     },
     servers::livekit::LiveKit,
     store::Store,
 };
 
-const SIGN_IN_WINDOW: Duration = Duration::from_secs(300);
+const PASSWORD_WINDOW: Duration = Duration::from_secs(300);
 
 pub struct Config {
     pub playback_secret: String,
@@ -35,6 +37,8 @@ pub struct Config {
     pub alertmanager: Alertmanager,
     /// Address of the interface for Telegram bots.
     pub telegram_url: String,
+    /// This installation offers co-hosting.
+    pub has_cohost: bool,
 }
 
 pub struct App {
@@ -52,6 +56,7 @@ pub struct App {
     pub(crate) stage: LiveKit,
     pub(crate) stage_url: String,
     pub(crate) stage_verifier: TokenVerifier,
+    pub(crate) has_cohost: bool,
     pub(crate) hook_secret_hash: Vec<u8>,
     /// Chat connections by user.
     pub(crate) chat_limit: ConnectionLimiter<Uuid>,
@@ -67,6 +72,9 @@ pub struct App {
     pub(crate) sign_in_limit: RateLimiter<Option<IpAddr>>,
     /// Audit entries about networks that reached the limit.
     pub(crate) sign_in_notice: RateLimiter<Option<IpAddr>>,
+    /// The same for the passwords of rooms.
+    pub(crate) entry_limit: RateLimiter<Option<IpAddr>>,
+    pub(crate) entry_notice: RateLimiter<Option<IpAddr>>,
 }
 
 impl App {
@@ -82,6 +90,7 @@ impl App {
             presence: Presence::default(),
             stage_url: config.stage_url,
             stage_verifier: config.stage_verifier,
+            has_cohost: config.has_cohost,
             alertmanager: config.alertmanager,
             sender: Sender::new(config.telegram_url),
             hook_secret_hash: hash(&config.hook_secret),
@@ -91,9 +100,16 @@ impl App {
             message_limit: RateLimiter::new(5, Duration::from_secs(10)),
             message_pace: Pace::default(),
             seat_limit: RateLimiter::new(5, Duration::from_secs(60)),
-            sign_in_limit: RateLimiter::new(20, SIGN_IN_WINDOW),
-            sign_in_notice: RateLimiter::new(1, SIGN_IN_WINDOW),
+            sign_in_limit: RateLimiter::new(20, PASSWORD_WINDOW),
+            sign_in_notice: RateLimiter::new(1, PASSWORD_WINDOW),
+            entry_limit: RateLimiter::new(20, PASSWORD_WINDOW),
+            entry_notice: RateLimiter::new(1, PASSWORD_WINDOW),
         }
+    }
+
+    /// Refuses a mode that this installation does not offer.
+    pub(crate) fn check_mode(&self, mode: Mode) -> Result<(), ApiError> {
+        if mode == Mode::Cohost && !self.has_cohost { Err(ApiError::conflict("mode_unavailable")) } else { Ok(()) }
     }
 
     /// Records what a user did.

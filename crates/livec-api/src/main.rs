@@ -53,6 +53,9 @@ struct Config {
     livekit_key: String,
     #[arg(long, env = "LIVEC_LIVEKIT_SECRET", hide_env_values = true, value_parser = secret)]
     livekit_secret: String,
+    /// Compose profiles of this installation; co-hosting needs `cohost`
+    #[arg(long, env = "LIVEC_PROFILES", default_value = "")]
+    profiles: String,
     #[arg(long, env = "LIVEC_DATABASE_URL", hide_env_values = true)]
     database_url: String,
     /// The first admin, created when there are no users yet
@@ -130,6 +133,7 @@ async fn main() -> anyhow::Result<()> {
         },
         telegram_url: "https://api.telegram.org".into(),
         hook_secret: config.hook_secret,
+        has_cohost: config.profiles.split(',').any(|profile| profile.trim() == "cohost"),
         stage_url: config.livekit_public_url,
         stage_verifier: TokenVerifier::with_api_key(&config.livekit_key, &config.livekit_secret),
     };

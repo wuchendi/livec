@@ -22,10 +22,11 @@ use crate::{
     error::ApiError,
     kit::credential::random_secret,
 };
-use dto::{Login, NewUser, PasswordChange, UserChange};
+use dto::{Login, Me, NewUser, PasswordChange, UserChange};
 pub use repo::{Role, SESSION_DAYS, SignIn, User, UserEntry};
 use service::MAX_USERNAME;
 pub use service::{AccountError, WeakPassword, check_password};
+pub(crate) use service::{hash_password, is_password};
 
 pub(crate) fn router() -> Router<Arc<App>> {
     Router::new()
@@ -41,7 +42,7 @@ async fn sign_in(State(app): AppState, Json(login): Json<Login>) -> Result<impl 
     let user = app.authenticate(&login.username, &login.password, None).await?.ok_or(ApiError::WRONG_LOGIN)?;
     let token = Token(random_secret());
     app.store.create_session(user.id, &token.0, Some(&user)).await?;
-    Ok((StatusCode::CREATED, token.header(), Json(user)))
+    Ok((StatusCode::CREATED, token.header(), Json(Me { user, cohost: app.has_cohost })))
 }
 
 async fn sign_out(token: Result<Token, ApiError>, State(app): AppState) -> Result<impl IntoResponse, ApiError> {
@@ -52,8 +53,8 @@ async fn sign_out(token: Result<Token, ApiError>, State(app): AppState) -> Resul
     Ok((StatusCode::NO_CONTENT, Token::expired_header()))
 }
 
-async fn me(user: User) -> Json<User> {
-    Json(user)
+async fn me(user: User, State(app): AppState) -> Json<Me> {
+    Json(Me { user, cohost: app.has_cohost })
 }
 
 /// Ends all other sessions of the user.

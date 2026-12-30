@@ -30,11 +30,11 @@ for part in 0 1 2; do
     -v error -i "http://front:8080${URL%index.m3u8}$file" -f null - || fail "part $part does not decode"
 done
 pass "every part decodes"
-IFS=/ read -r _ _ id expires signature _ <<<"$URL"
-for path in "/replay/$id/$((expires + 1))/$signature/index.m3u8" "/replay/$id/index.m3u8" "/replay/$id/$expires/$signature/..%2f$id%2findex.m3u8"; do
+IFS=/ read -r _ _ room id expires signature _ <<<"$URL"
+for path in "/replay/$room/$id/$((expires + 1))/$signature/index.m3u8" "/replay/$id/index.m3u8" "/replay/$room/$id/$expires/$signature/..%2f$id%2findex.m3u8"; do
   result=$(code "$path"); [[ $result = 40[14] ]] || fail "$path: $result"
 done
-[[ $(curl_in --path-as-is "http://front:8080/replay/$id/$expires/$signature/../../../../ready/$id/index.m3u8") != *EXTM3U* ]] || fail "path with dots"
+[[ $(curl_in --path-as-is "http://front:8080/replay/$room/$id/$expires/$signature/../../../../ready/$id/index.m3u8") != *EXTM3U* ]] || fail "path with dots"
 pass "a wrong or missing signature is refused"
 [ -z "$(files "raw/$ROOM")" ] && pass "recorded files are gone" || fail "left: $(files "raw/$ROOM")"
 
