@@ -246,8 +246,21 @@ services:
     <<: *restricted
     profiles: [cohost]
     image: livekit/egress:v1.16
-    # Starts Chrome once before, because its first start from a cold disk takes too long for a broadcast
-    entrypoint: ["/tini", "--", "bash", "-c", "timeout -k 5 60 google-chrome --headless --no-sandbox --user-data-dir=/tmp/warm-up --dump-dom about:blank >/dev/null 2>&1; rm -rf /tmp/warm-up; exec /entrypoint.sh"]
+    # Starts Chrome once before, because its first start from a cold disk takes too long for a broadcast. Only once per boot
+    # of the host, also when it fails or hangs, so that a restart after a crash does not wait
+    entrypoint:
+      - /tini
+      - --
+      - bash
+      - -c
+      - |
+        boot=/proc/sys/kernel/random/boot_id
+        if ! grep -qsFf $$boot /tmp/warm-up-boot; then
+          cat $$boot >/tmp/warm-up-boot
+          timeout -k 5 60 google-chrome --headless --no-sandbox --user-data-dir=/tmp/warm-up --dump-dom about:blank >/dev/null 2>&1
+          rm -rf /tmp/warm-up
+        fi
+        exec /entrypoint.sh
     environment:
       LIVEKIT_API_KEY: livec
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?}
