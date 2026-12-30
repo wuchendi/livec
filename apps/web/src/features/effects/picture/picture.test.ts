@@ -1,0 +1,328 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { FakeStream, FakeTrack } from '@/test/media'
+import type { PictureSettings } from '../settings'
+import { DEFAULTS } from '../settings'
+import type { PictureOutput } from './index'
+import { startPicture } from './index'
+import type { FromWorker, ToWorker } from './way'
+import { chooseWay } from './way'
+
+const engine = vi.hoisted(() => ({
+  change: vi.fn(),
+  resetMask: vi.fn(),
+  draw: vi.fn(),
+  close: vi.fn(),
+}))
+const createEngine = vi.hoisted(() => vi.fn())
+vi.mock('./engine', () => ({ createEngine }))
+
+class Camera extends FakeTrack {
+  copies: Camera[] = []
+  constructor() {
+    super('video')
+  }
+  clone() {
+    const copy = new Camera()
+    this.copies.push(copy)
+    return copy
+  }
+}
+const asTrack = (track: FakeTrack) => track as unknown as MediaStreamTrack
+
+class FakeWorker {
+  static all: FakeWorker[] = []
+  onmessage: ((event: { data: unknown }) => void) | null = null
+  onerror: ((event: unknown) => void) | null = null
+  sent: ToWorker[] = []
+  isTerminated = false
+  constructor(readonly url: URL) {
+    FakeWorker.all.push(this)
+  }
+  postMessage(message: ToWorker) {
+    this.sent.push(message)
+  }
+  terminate() {
+    this.isTerminated = true
+  }
+  answer(message: FromWorker) {
+    this.onmessage?.({ data: message })
+  }
+  types = () => this.sent.map(({ type }) => type)
+}
+
+class FakeGenerator extends FakeTrack {
+  writable = {}
+  constructor() {
+    super('video')
+    made.push(this)
+  }
+}
+let made: FakeTrack[] = []
+
+const settings = (some: Partial<PictureSettings> = {}) => ({
+  ...DEFAULTS.picture,
+  ...some,
+})
+const drawn = (id: number, isReduced = false): FromWorker => ({
+  type: 'picture',
+  drawn: { id, isReduced },
+})
+const READY = { type: 'ready', hasWebgl: true, hasTracks: false } as const
+const WARM = settings({ filter: 'warm' })
+
+let camera: Camera
+const onChange = vi.fn<(output: PictureOutput) => void>()
+const states = () => onChange.mock.calls.map(([{ state }]) => state)
+const worker = () => FakeWorker.all.at(-1)!
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.resetAllMocks()
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  camera = new Camera()
+  FakeWorker.all = []
+  made = []
+  createEngine.mockReturnValue(engine)
+  engine.change.mockResolvedValue(undefined)
+  vi.stubGlobal('Worker', FakeWorker)
+  vi.stubGlobal('OffscreenCanvas', class {})
+  vi.stubGlobal('MediaStream', FakeStream)
+  vi.stubGlobal('MediaStreamTrackGenerator', FakeGenerator)
+  vi.stubGlobal(
+    'MediaStreamTrackProcessor',
+    class {
+      readable = {}
+    },
+  )
+})
+afterEach(() => vi.restoreAllMocks())
+
+/** Starts with effects in the worker. */
+async function start(first = WARM) {
+  const starting = startPicture(asTrack(camera), first, onChange)
+  worker().answer(READY)
+  worker().answer(drawn(1))
+  return starting
+}
+
+it('chooses the way by what the page and the worker have', () => {
+  const page = {
+    MediaStreamTrackProcessor: class {} as never,
+    MediaStreamTrackGenerator: class {} as never,
+  }
+  const both = { hasWebgl: true, hasTracks: true }
+  expect(chooseWay(page, { hasWebgl: true, hasTracks: false })).toBe('streams')
+  expect(chooseWay({}, both)).toBe('tracks')
+  expect(chooseWay({}, { hasWebgl: true, hasTracks: false })).toBe('page')
+  expect(chooseWay(page, { hasWebgl: false, hasTracks: true })).toBe('page')
+})
+
+it('gives the camera itself while nothing is chosen, and loads nothing', async () => {
+  for (const nothing of [
+    settings(),
+    settings({ filter: 'warm', strength: 0 }),
+  ]) {
+    const { output } = await startPicture(asTrack(camera), nothing, onChange)
+    expect(output).toEqual({ track: camera, state: 'plain' })
+  }
+  expect(FakeWorker.all).toHaveLength(0)
+  expect(onChange).not.toHaveBeenCalled()
+})
+
+it('resolves only with the first finished picture', async () => {
+  let isKnown = false
+  const starting = startPicture(asTrack(camera), WARM, onChange)
+  void starting.then(() => (isKnown = true))
+  worker().answer(READY)
+  await vi.advanceTimersByTimeAsync(5000)
+  expect(isKnown).toBe(false)
+  worker().answer(drawn(1))
+  const { output } = await starting
+  expect(output).toEqual({ track: made[0], state: 'full' })
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(output.state).toBe('full')
+})
+
+it('keeps the plain camera until the first picture, and returns to it at once', async () => {
+  const effects = await startPicture(asTrack(camera), settings(), onChange)
+  effects.change(WARM)
+  worker().answer(READY)
+  expect(effects.output.track).toBe(camera)
+  worker().answer(drawn(2))
+  worker().answer(drawn(2, true))
+  expect(effects.output).toEqual({ track: made[0], state: 'reduced' })
+  // The camera is shown before the processed track ends
+  onChange.mockImplementationOnce(() => expect(made[0]!.isStopped).toBe(false))
+  effects.change(settings())
+  expect(states()).toEqual(['full', 'reduced', 'plain'])
+  expect(made[0]!.isStopped).toBe(true)
+  expect(camera.copies[0]!.isStopped).toBe(true)
+  expect(camera.isStopped).toBe(false)
+  worker().answer(drawn(2))
+  await vi.advanceTimersByTimeAsync(2000)
+  expect(worker().isTerminated).toBe(true)
+  expect(effects.output.state).toBe('plain')
+})
+
+it('tells the worker when the image is another one', async () => {
+  const image = new Blob(['a'])
+  const effects = await start(settings({ background: 'image', image }))
+  effects.change(settings({ background: 'image', image, smooth: 1 }))
+  effects.change(settings({ background: 'image', image: new Blob(['b']) }))
+  const ids = worker().sent.flatMap((m) =>
+    'change' in m ? [m.change.imageId] : [],
+  )
+  expect(ids[1]).toBe(ids[0])
+  expect(ids[2]).not.toBe(ids[1])
+})
+
+it('keeps the output for another camera, and stops only its own copies', async () => {
+  const effects = await start()
+  const next = new Camera()
+  effects.setCamera(asTrack(next))
+  expect(worker().types()).toEqual(['start', 'camera'])
+  expect(effects.output.track).toBe(made[0])
+  expect(camera.copies[0]!.isStopped).toBe(true)
+  effects.stop()
+  expect(next.copies[0]!.isStopped).toBe(true)
+  expect([camera.isStopped, next.isStopped]).toEqual([false, false])
+  effects.change(settings({ smooth: 1 }))
+  expect(FakeWorker.all).toHaveLength(1)
+})
+
+it('passes on another camera while nothing is chosen', async () => {
+  const effects = await startPicture(asTrack(camera), settings(), onChange)
+  const next = new Camera()
+  effects.setCamera(asTrack(next))
+  expect(onChange.mock.calls).toEqual([[{ track: next, state: 'plain' }]])
+})
+
+it('uses the track that a worker with its own classes sends', async () => {
+  vi.stubGlobal('MediaStreamTrackGenerator', undefined)
+  const starting = startPicture(asTrack(camera), WARM, onChange)
+  worker().answer({ ...READY, hasTracks: true })
+  expect(worker().sent[0]).toMatchObject({ feed: camera.copies[0] })
+  const track = new FakeTrack('video')
+  worker().answer({ type: 'track', track: asTrack(track) })
+  worker().answer(drawn(1))
+  expect((await starting).output.track).toBe(track)
+})
+
+const failures: [string, () => Promise<unknown> | void][] = [
+  ['an error', () => worker().answer({ type: 'failed', message: 'lost' })],
+  ['a dead worker', () => worker().onerror?.(new Event('error'))],
+  ['a silent worker', async () => vi.advanceTimersByTimeAsync(30_000)],
+]
+it.each(failures)(
+  'returns to the camera once after %s, and can try again',
+  async (_, breakIt) => {
+    const effects = await start()
+    const broken = worker()
+    const { onerror } = broken
+    await breakIt()
+    broken.answer({ type: 'failed', message: 'again' })
+    onerror?.(new Event('error'))
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(onChange.mock.calls).toEqual([[{ track: camera, state: 'failed' }]])
+    expect(made[0]!.isStopped).toBe(true)
+    expect(broken.isTerminated).toBe(true)
+
+    effects.change(WARM)
+    worker().answer(READY)
+    worker().answer(drawn(2))
+    expect(effects.output).toEqual({ track: made[1], state: 'full' })
+    effects.stop()
+  },
+)
+
+it('can try again right when it hears of a failure', async () => {
+  const effects = await start()
+  onChange.mockImplementationOnce(() => effects.change(WARM))
+  worker().answer({ type: 'failed', message: 'lost' })
+  expect(FakeWorker.all).toHaveLength(2)
+  worker().answer(READY)
+  worker().answer(drawn(2))
+  expect(effects.output).toEqual({ track: made[1], state: 'full' })
+  expect(made[1]!.isStopped).toBe(false)
+})
+
+it('keeps a worker that answers', async () => {
+  await start()
+  for (let i = 0; i < 10; i++) {
+    await vi.advanceTimersByTimeAsync(10_000)
+    worker().answer({ type: 'pong' })
+  }
+  expect(onChange).not.toHaveBeenCalled()
+})
+
+it('gives up after 20 s without a picture, at the start and after a change', async () => {
+  const starting = startPicture(asTrack(camera), WARM, onChange)
+  worker().answer(READY)
+  await vi.advanceTimersByTimeAsync(20_000)
+  const effects = await starting
+  expect(effects.output).toEqual({ track: camera, state: 'failed' })
+  expect(onChange).not.toHaveBeenCalled()
+
+  effects.change(WARM)
+  worker().answer(READY)
+  worker().answer(drawn(2))
+  effects.change(settings({ background: 'blur' }))
+  worker().answer(drawn(2, true))
+  await vi.advanceTimersByTimeAsync(20_000)
+  expect(states()).toEqual(['full', 'reduced', 'failed'])
+})
+
+/** The way in the page, up to its first tick. */
+async function startInPage() {
+  const output = new FakeTrack('video')
+  const video = document.createElement('video')
+  vi.spyOn(video, 'play').mockResolvedValue(undefined)
+  Object.defineProperties(video, {
+    readyState: { value: 4 },
+    srcObject: { value: null, writable: true },
+  })
+  const canvas = { captureStream: () => new FakeStream([output]) }
+  vi.spyOn(document, 'createElement').mockImplementation(
+    (name: string) => (name === 'video' ? video : canvas) as HTMLElement,
+  )
+  engine.draw.mockReturnValue({ id: 1, isReduced: false })
+  const starting = startPicture(asTrack(camera), WARM, onChange)
+  worker().answer({ ...READY, hasWebgl: false })
+  await vi.waitFor(() => expect(FakeWorker.all).toHaveLength(2))
+  const tick = () => worker().onmessage?.({ data: null })
+  return { starting, tick, output, video }
+}
+
+it('draws in the page where the worker cannot, by the clock of a worker', async () => {
+  const { starting, tick, output, video } = await startInPage()
+  tick()
+  const effects = await starting
+  expect(effects.output).toEqual({ track: output, state: 'full' })
+  tick()
+  expect(engine.draw).toHaveBeenCalledTimes(2)
+  effects.setCamera(asTrack(new Camera()))
+  expect(engine.resetMask).toHaveBeenCalled()
+  expect(effects.output.track).toBe(output)
+
+  const clock = worker()
+  effects.stop()
+  expect(clock.isTerminated).toBe(true)
+  expect(output.isStopped).toBe(true)
+  expect(video.srcObject).toBeNull()
+  expect(engine.close).toHaveBeenCalled()
+  expect(camera.isStopped).toBe(false)
+})
+
+it('returns to the camera when drawing in the page fails', async () => {
+  const { starting, tick, output } = await startInPage()
+  tick()
+  await starting
+  engine.draw.mockImplementation(() => {
+    throw new Error('lost')
+  })
+  tick()
+  tick()
+  expect(states()).toEqual(['failed'])
+  expect(output.isStopped).toBe(true)
+  expect(engine.close).toHaveBeenCalledOnce()
+})
