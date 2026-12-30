@@ -2,6 +2,8 @@
 
 #[path = "broadcast/access.rs"]
 mod access;
+#[path = "broadcast/clips.rs"]
+mod clips;
 #[path = "broadcast/moderation.rs"]
 mod moderation;
 #[path = "broadcast/transcodes.rs"]
@@ -35,7 +37,7 @@ use livec_api::{
         broadcast::{EndReason, PublishCredential, Status},
         notification::{self, Alertmanager},
         playback::Transcoding,
-        recording::ExpiredRecording,
+        recording::{ExpiredRecording, Exporting, NewClip, Range},
         room::{Access, Changed, Mode, RoomEdit},
         stage::Accepted,
     },
@@ -482,6 +484,12 @@ fn config(directory: &std::path::Path, telegram_url: &str) -> Config {
             limit: 2,
             keep: Duration::from_secs(60),
             start_within: Duration::from_secs(5),
+        },
+        exporting: Exporting {
+            directory: directory.into(),
+            ffmpeg: "/nonexistent".into(),
+            time_limit: Duration::from_secs(20),
+            reserve: 0,
         },
     }
 }
@@ -2248,8 +2256,8 @@ async fn replays_are_listed_without_reading_the_rooms_again(pool: PgPool) {
     let url = replays[1]["url"].take();
     assert!(url.as_str().unwrap().contains(&ids[2].to_string()), "{url}");
     let expected = json!([
-        { "id": ids[3], "started_ms": 4000, "duration_ms": null, "url": null },
-        { "id": ids[2], "started_ms": 3000, "duration_ms": 3000, "url": null },
+        { "id": ids[3], "started_ms": 4000, "duration_ms": null, "url": null, "clips": [] },
+        { "id": ids[2], "started_ms": 3000, "duration_ms": 3000, "url": null, "clips": [] },
     ]);
     assert_eq!(replays, expected);
 }
