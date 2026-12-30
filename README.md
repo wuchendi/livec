@@ -2,7 +2,7 @@
 
 A web live streaming platform. See [requirements](docs/requirements.md) and [architecture](docs/architecture.md).
 
-Streamers go live from OBS or the browser. Viewers watch, chat and open replays. Whoever has the link of an open room can watch it live and read its chat; a room can also have a password or be only for invited users. Everything else needs a sign-in as viewer, streamer or admin, and admins create the users.
+Streamers go live from OBS or the browser, can announce a broadcast and get a reminder before it, and see afterwards how many people watched. They cut clips from replays and download both as MP4. Viewers watch, chat and open replays and clips. Whoever has the link of an open room can watch it live and read its chat; a room can also have a password or be only for invited users. Everything else needs a sign-in as viewer, streamer or admin, and admins create the users.
 
 **Experimental**: co-hosting with up to three guests, with the profile `cohost`. It has public ports of its own, so it works next to other broadcasts, but it has been tried only inside one network, not over the internet yet.
 
@@ -32,7 +32,7 @@ scripts/backup.sh                             # saves the database and the recor
 scripts/restore.sh ~/livec-backups/<time>     # replaces ALL data and stops the site meanwhile
 ```
 
-Back up while nobody is live and no recording is being processed. Only a replay that is deleted during the backup comes back broken; delete it again. The database dump holds the secrets of the notification channels. Measurements, the settings of Grafana, and `.env` are not included. On a new server, put the old `.env` in place, set `SRS_CANDIDATE` to the new address, run `./install.sh` and start the site before restoring. Keep the copies on another machine, and try a restore from time to time.
+Back up while nobody is live and no recording is being processed. Only a replay that is deleted during the backup comes back broken; delete it again. The database dump holds the secrets of the notification channels. Measurements, the settings of Grafana, MP4 files for download, and `.env` are not included. On a new server, put the old `.env` in place, set `SRS_CANDIDATE` to the new address, run `./install.sh` and start the site before restoring. Keep the copies on another machine, and try a restore from time to time.
 
 ## Checks
 
@@ -43,7 +43,7 @@ bash checks/alerts.sh        # configuration of Prometheus and Alertmanager, and
 bash checks/core.sh          # core flow against a real SRS
 bash checks/cohost.sh        # co-host show in a browser
 bash checks/effects.sh       # effects of camera and microphone in a browser
-bash checks/recording.sh     # recording and replay
+bash checks/recording.sh     # recording, replay, clips and MP4 files
 bash checks/transcode.sh     # lower qualities: playback, limit, cost and delay
 bash checks/install.sh       # installation, upgrade, backup and restore
 bash checks/web.sh           # web app in a browser, the delay of each format, and the choice of the quality
@@ -65,7 +65,7 @@ PORT=19851 bun deploy/dev/server.js   # gives the front a local port; keep runni
 nsl route livec-test 19851
 PORT=19852 FRONT=livec-grafana-1 bun deploy/dev/server.js   # the same for Grafana
 nsl route livec-metrics 19852
-for p in api live low rtc livekit replay; do nsl route livec:/$p 19851; done
+for p in api live low rtc livekit replay clip download; do nsl route livec:/$p 19851; done
 bun run dev                           # web app; keep running, in tmux
 ```
 

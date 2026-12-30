@@ -31,7 +31,15 @@ const service = () =>
       if (request.endsWith('/recordings'))
         return [
           200,
-          [{ id: 'a', started_ms: 0, duration_ms: 1000, url: replayUrl }],
+          [
+            {
+              id: 'a',
+              started_ms: 0,
+              duration_ms: 1000,
+              url: replayUrl,
+              clips: [],
+            },
+          ],
         ]
       return read(request, room)
     }

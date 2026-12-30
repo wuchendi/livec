@@ -1,6 +1,7 @@
 //! Rooms, and the addresses for watching them.
 
 mod access;
+mod announcement;
 mod dto;
 mod repo;
 
@@ -24,15 +25,20 @@ use crate::{
     app::{App, AppState},
     auth::{Host, Streamer, Visitor, pass_header},
     error::ApiError,
-    kit::limits::MAX_PAUSE,
+    kit::{credential::unix_ms, limits::MAX_PAUSE},
 };
 pub use access::{Access, Holder};
-use dto::{Entry, Invitation, Listing, NewRoom, RoomChange, RoomSummary, Scope};
+pub(crate) use announcement::end_announcement;
+pub use announcement::{Announcement, remind};
+use dto::{Entry, Invitation, Listing, NewAnnouncement, NewRoom, RoomChange, RoomSummary, Scope};
 pub(crate) use repo::load_rooms;
 pub use repo::{Changed, Invited, Mode, Room, RoomEdit};
 
 /// Rooms on the start page.
 const LIST_LENGTH: usize = 100;
+
+/// How far ahead a broadcast can be announced.
+const ANNOUNCE_WITHIN_MS: i64 = 365 * 24 * 3_600_000;
 
 const INVALID_PASSWORD: ApiError = ApiError::invalid("invalid_room_password");
 
@@ -40,6 +46,7 @@ pub(crate) fn router() -> Router<Arc<App>> {
     Router::new()
         .route("/api/rooms", routing::get(list).post(create))
         .route("/api/rooms/{id}", routing::get(get).patch(update).delete(delete))
+        .route("/api/rooms/{id}/announcement", routing::put(announce).delete(unannounce))
         .route("/api/rooms/{id}/entry", routing::post(enter))
         .route("/api/rooms/{id}/invitations", routing::get(list_invited).post(invite))
         .route("/api/rooms/{id}/invitations/{user}", routing::delete(uninvite))
@@ -143,6 +150,33 @@ fn valid_name(name: &str) -> Result<&str, ApiError> {
 fn valid_description(text: &str) -> Result<&str, ApiError> {
     let text = text.trim();
     if text.chars().count() > 500 { Err(ApiError::invalid("invalid_description")) } else { Ok(text) }
+}
+
+/// Replaces the earlier announcement.
+async fn announce(
+    Host(user): Host,
+    State(app): AppState,
+    Path(id): Path<Uuid>,
+    Json(new): Json<NewAnnouncement>,
+) -> Result<StatusCode, ApiError> {
+    let (text, now) = (new.text.as_deref().unwrap_or_default().trim(), unix_ms());
+    if new.at_ms <= now || new.at_ms > now + ANNOUNCE_WITHIN_MS {
+        return Err(ApiError::invalid("invalid_time"));
+    }
+    if text.chars().count() > 100 {
+        return Err(ApiError::invalid("invalid_announcement"));
+    }
+    app.store.allowed(text).await?;
+    if app.store.set_announcement(id, new.at_ms, text, &user).await? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::NO_ROOM)
+    }
+}
+
+async fn unannounce(Host(user): Host, State(app): AppState, Path(id): Path<Uuid>) -> Result<StatusCode, ApiError> {
+    app.store.remove_announcement(id, &user).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Exchanges the password of the room for a pass in a cookie.

@@ -24,6 +24,7 @@ use crate::{
         account::User,
         broadcast::Ended,
         chat::Chat,
+        figure::Figures,
         notification::Notice,
         playback::Players,
         recording::Recording,
@@ -67,6 +68,8 @@ struct Memory {
     /// Tells that somebody may have lost the access to a room.
     access: watch::Sender<()>,
     notices: Notices,
+    /// What was counted since it was last stored.
+    figures: Mutex<Figures>,
 }
 
 /// Events for the notification channels.
@@ -157,6 +160,10 @@ impl Store {
 
     pub(crate) fn access_changes(&self) -> watch::Receiver<()> {
         self.memory.access.subscribe()
+    }
+
+    pub(crate) fn figures(&self) -> MutexGuard<'_, Figures> {
+        self.memory.figures.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn send_notice(&self, notice: Notice) {

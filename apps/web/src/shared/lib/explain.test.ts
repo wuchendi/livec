@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { explain } from './explain'
+import { explain, explainCode } from './explain'
 import { HttpError } from './http'
 
 it.each([
@@ -16,3 +16,17 @@ it.each([
   ],
   [new TypeError('Failed to fetch'), '连接失败，请检查网络后再试'],
 ])('explains %s', (error, text) => expect(explain(error)).toBe(text))
+
+it.each([
+  'recording_not_found',
+  'clip_not_found',
+  'invalid_range',
+  'clip_too_short',
+  'too_many_clips',
+  'clips_waiting',
+  'files_waiting',
+  'disk_full',
+  'conversion_failed',
+])('has a text for %s', (code) =>
+  expect(explainCode(code)).not.toBe(explainCode('unknown')),
+)
