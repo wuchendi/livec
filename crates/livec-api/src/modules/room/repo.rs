@@ -142,7 +142,8 @@ impl Store {
     ) -> Result<Uuid> {
         let id = Uuid::new_v4();
         let mut tx = self.pool.begin().await?;
-        let sql = "INSERT INTO rooms (id, name, mode, owner_id, description, access, password_hash)
+        let sql = "WITH chat AS (INSERT INTO chats (id) VALUES ($1))
+             INSERT INTO rooms (id, name, mode, owner_id, description, access, password_hash)
              VALUES ($1, $2, $3, $4, $5, $6, $7)";
         sqlx::query(sql)
             .bind(id)

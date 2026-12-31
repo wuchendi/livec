@@ -2,8 +2,8 @@ import { Link } from '@tanstack/react-router'
 import { useState } from 'react'
 import { useMeOrGuest } from '@/features/auth/me'
 import { SignInLink } from '@/features/auth/sign-in-link'
-import { Chat } from '@/features/chat/chat'
-import { ReportRoom } from '@/features/moderation/report-dialog'
+import { RoomChat } from '@/features/chat/room-chat'
+import { ReportPlace } from '@/features/moderation/report-dialog'
 import { LivePlayer } from '@/features/player/live-player'
 import type { Choice } from '@/features/player/quality-menu'
 import { ReplayList } from '@/features/replay/replay-list'
@@ -84,7 +84,7 @@ export function WatchRoom({ roomId }: { roomId: string }) {
         }
         actions={
           me && room && room.owner !== me.username ? (
-            <ReportRoom roomId={roomId} />
+            <ReportPlace path={`/rooms/${roomId}`} place="房间" />
           ) : (
             guestActions
           )
@@ -100,7 +100,9 @@ export function WatchRoom({ roomId }: { roomId: string }) {
         </div>
         {/* As high as the picture beside it */}
         <div className="relative h-80 lg:h-auto lg:min-h-80">
-          <div className="absolute inset-0">{room && <Chat room={room} />}</div>
+          <div className="absolute inset-0">
+            {room && <RoomChat room={room} />}
+          </div>
         </div>
       </div>
       {room?.description && (

@@ -67,6 +67,8 @@ struct Memory {
     live_streams: Mutex<HashMap<String, LiveStream>>,
     /// Tells that somebody may have lost the access to a room.
     access: watch::Sender<()>,
+    /// Tells that somebody may have left a meeting.
+    stays: watch::Sender<()>,
     notices: Notices,
     /// What was counted since it was last stored.
     figures: Mutex<Figures>,
@@ -153,13 +155,22 @@ impl Store {
         self.memory.live_streams.lock().unwrap_or_else(PoisonError::into_inner).get(&room.to_string()).cloned()
     }
 
-    /// Makes open chats and the reconciler check again who may stay. Changes of rooms do this with their refresh.
+    /// Makes the open chats of rooms and the reconciler check again who may stay. Changes of rooms do this with their refresh.
     pub fn access_changed(&self) {
         self.memory.access.send_replace(());
     }
 
     pub(crate) fn access_changes(&self) -> watch::Receiver<()> {
         self.memory.access.subscribe()
+    }
+
+    /// Makes the open chats of meetings check again who is there.
+    pub(crate) fn stays_changed(&self) {
+        self.memory.stays.send_replace(());
+    }
+
+    pub(crate) fn stay_changes(&self) -> watch::Receiver<()> {
+        self.memory.stays.subscribe()
     }
 
     pub(crate) fn figures(&self) -> MutexGuard<'_, Figures> {

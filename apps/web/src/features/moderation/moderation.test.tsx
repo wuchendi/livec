@@ -11,6 +11,7 @@ const MESSAGE: Report = {
   at_ms: 1766650000000,
   kind: 'message',
   room_id: 'r1',
+  meeting_id: null,
   room: '晚间节目',
   user_id: 'u2',
   username: 'ann',
@@ -111,6 +112,38 @@ test('open reports show what they are about and the measures that fit', async ()
   expect(buttons(await card('侵权'))).toEqual(['结束直播', ...settle])
   expect(requests).toContain('GET /api/reports?page=1&is_settled=false')
 })
+
+test('reports from meetings are told apart, lead nowhere and are settled the same way', async () => {
+  const meeting = { room_id: null, meeting_id: 'm1', room: '周会' }
+  reports = [
+    { ...MESSAGE, ...meeting },
+    { ...PERSON, ...meeting },
+    { ...PLACE, ...meeting, kind: 'meeting' },
+    { ...PERSON, id: 4, reason: '刷屏' },
+  ]
+  service()
+  open('/moderation')
+  const message = await card('广告')
+  for (const text of ['消息', '会议', '周会', 'buy this'])
+    expect(message.getByText(text)).toBeDefined()
+  expect((await card('刷屏')).getByText('房间')).toBeDefined()
+  expect((await card('侵权')).getAllByText('会议')).toHaveLength(1)
+  for (const reason of ['广告', '骂人', '侵权'])
+    expect((await card(reason)).queryByRole('link')).toBeNull()
+  // The service lets only people in the meeting change its chat
+  const settle = ['驳回', '已处理']
+  expect(buttons(message)).toEqual(['封禁', ...settle])
+  expect(buttons(await card('骂人'))).toEqual(['封禁', ...settle])
+  expect(buttons(await card('侵权'))).toEqual(settle)
+  await user.click(message.getByRole('button', { name: '已处理' }))
+  await waitFor(() => expect(screen.queryByText('广告')).toBeNull())
+  await user.click((await card('侵权')).getByRole('button', { name: '驳回' }))
+  await waitFor(() => expect(screen.queryByText('侵权')).toBeNull())
+  expect(changes).toEqual([
+    ['POST /api/reports/3/settle', { outcome: 'acted' }],
+    ['POST /api/reports/1/settle', { outcome: 'dismissed' }],
+  ])
+}, 20_000)
 
 test('no measures against deleted users or oneself', async () => {
   reports = [

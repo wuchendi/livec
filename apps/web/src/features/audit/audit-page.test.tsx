@@ -11,6 +11,7 @@ const entry = (id: number, action: string, more: Partial<Entry> = {}) => ({
   actor_role: 'admin',
   action,
   room_id: null,
+  meeting_id: null,
   room: null,
   room_owner: null,
   ip: '203.0.113.7',
@@ -162,6 +163,67 @@ test('explains reports and changes of the blocked words', async () => {
   ])
     expect(screen.getByText(text)).toBeTruthy()
   expect(screen.getAllByText('修改屏蔽词')).toHaveLength(2)
+})
+
+test('explains meetings, with their name and creator', async () => {
+  const meeting = { meeting_id: 'm1', room: '周会', room_owner: 'ann' }
+  const about = (id: number, action: string, detail: Entry['detail'] = null) =>
+    entry(id, action, { ...meeting, detail })
+  const requests = serve((request) =>
+    request.startsWith('GET /api/audit')
+      ? page([
+          about(14, 'meeting.create', { name: '周会', has_password: true }),
+          about(13, 'meeting.update', {
+            changes: { has_password: [true, false] },
+          }),
+          about(12, 'meeting.refuse_password', { reason: 'wrong_password' }),
+          about(11, 'meeting.join'),
+          about(10, 'meeting.leave', { user: 'bob' }),
+          about(9, 'meeting.remove', { user: 'eve' }),
+          about(8, 'meeting.mute', { user: 'eve' }),
+          about(7, 'meeting.lock'),
+          about(6, 'meeting.unlock'),
+          about(5, 'meeting.hand_over', { user: 'bob' }),
+          about(4, 'meeting.end'),
+          about(3, 'meeting.delete'),
+          about(2, 'chat.mute', { user: 'eve' }),
+          about(1, 'report.create', { kind: 'meeting', user: null }),
+        ])
+      : read(request, ROOM),
+  )
+  open('/audit')
+  for (const text of [
+    '新建会议',
+    '名称：周会，需要密码',
+    '修改会议',
+    '密码：有 → 无',
+    '会议密码被拒',
+    '加入会议',
+    '离开会议',
+    '移出会议',
+    '静音参会者',
+    '锁定会议',
+    '解除锁定',
+    '移交主持人',
+    '结束会议',
+    '删除会议',
+    '禁言',
+    '对象：会议',
+  ])
+    expect(await screen.findByText(text)).toBeTruthy()
+  expect(screen.getAllByText('周会')).toHaveLength(14)
+  await userEvent.click(screen.getByText('加入会议'))
+  const sheet = within(await screen.findByRole('dialog'))
+  for (const text of ['会议', '周会', '会议创建者', 'ann', '会议编号', 'm1'])
+    expect(sheet.getByText(text)).toBeTruthy()
+  expect(sheet.queryByText(/房间/)).toBeNull()
+  await userEvent.keyboard('{Escape}')
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  await userEvent.click(screen.getByLabelText('操作类型'))
+  await userEvent.click(await screen.findByRole('option', { name: '会议' }))
+  await waitFor(() =>
+    expect(requests).toContain('GET /api/audit?page=1&kind=meeting'),
+  )
 })
 
 test('filters start on the first page', async () => {

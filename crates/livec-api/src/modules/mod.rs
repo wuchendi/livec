@@ -7,6 +7,7 @@ pub mod chat;
 pub mod cover;
 pub mod figure;
 pub mod hook;
+pub mod meeting;
 pub mod notification;
 pub mod playback;
 pub mod recording;

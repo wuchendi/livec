@@ -7,8 +7,8 @@ import type { ChatEvent, Message } from './event'
 
 const MAX_MESSAGES = 200
 
-/** The last messages of the room, kept up to date. Guests are counted by their fingerprint. */
-export function useChat(roomId: string, isGuest: boolean) {
+/** The last messages below the address of a room or meeting, kept up to date. Rooms count guests by their fingerprint. */
+export function useChat(path: string, isGuest = false) {
   const [messages, setMessages] = useState<Message[]>([])
   const [isConnected, setIsConnected] = useState(false)
 
@@ -32,7 +32,7 @@ export function useChat(roomId: string, isGuest: boolean) {
     async function start() {
       const query = isGuest ? `?visitor=${await getFingerprint()}` : ''
       await follow(
-        `/rooms/${roomId}/messages${query}`,
+        `${path}/messages${query}`,
         onEvent,
         controller.signal,
         // The room can close and open again before the page notices
@@ -41,38 +41,38 @@ export function useChat(roomId: string, isGuest: boolean) {
     }
     void start()
     return () => controller.abort()
-  }, [roomId, isGuest])
+  }, [path, isGuest])
 
   return { messages, isConnected }
 }
 
-export const useSendMutation = (roomId: string) =>
+/** `texts` replace those for error codes. */
+export const useSendMutation = (path: string, texts?: Record<string, string>) =>
   useMutation({
-    mutationFn: (text: string) =>
-      http('POST', `/rooms/${roomId}/messages`, { text }),
+    meta: { texts },
+    mutationFn: (text: string) => http('POST', `${path}/messages`, { text }),
   })
 
-export const useDeleteMessageMutation = (roomId: string) =>
+export const useDeleteMessageMutation = (path: string) =>
   useMutation({
-    mutationFn: (id: number) =>
-      http('DELETE', `/rooms/${roomId}/messages/${id}`),
+    mutationFn: (id: number) => http('DELETE', `${path}/messages/${id}`),
   })
 
-const mutesKey = (roomId: string) => ['mutes', roomId]
+const mutesKey = (path: string) => ['mutes', path]
 
-/** Users who cannot write in the room; only for those who manage it. */
-export const useMutesQuery = (roomId: string) =>
+/** Users who cannot write; only for hosts. */
+export const useMutesQuery = (path: string) =>
   useQuery({
-    queryKey: mutesKey(roomId),
+    queryKey: mutesKey(path),
     queryFn: () =>
-      http<{ id: string; username: string }[]>('GET', `/rooms/${roomId}/mutes`),
+      http<{ id: string; username: string }[]>('GET', `${path}/mutes`),
   })
 
-export function useMuteMutation(roomId: string) {
+export function useMuteMutation(path: string) {
   const client = useQueryClient()
   return useMutation({
     mutationFn: ({ userId, isMuted }: { userId: string; isMuted: boolean }) =>
-      http(isMuted ? 'PUT' : 'DELETE', `/rooms/${roomId}/mutes/${userId}`),
-    onSettled: () => client.invalidateQueries({ queryKey: mutesKey(roomId) }),
+      http(isMuted ? 'PUT' : 'DELETE', `${path}/mutes/${userId}`),
+    onSettled: () => client.invalidateQueries({ queryKey: mutesKey(path) }),
   })
 }

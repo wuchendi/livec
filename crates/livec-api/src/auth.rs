@@ -12,13 +12,17 @@ use axum::{
     middleware::Next,
     response::{IntoResponse, Response},
 };
+use serde_json::json;
 use uuid::Uuid;
 
 use crate::{
     app::App,
     error::ApiError,
+    kit::client::Client,
     modules::{
-        account::{Role, SESSION_DAYS, User},
+        account::{Role, SESSION_DAYS, User, hash_password, is_password},
+        audit::Subject,
+        meeting::Session,
         room::{Holder, Room},
     },
 };
@@ -56,13 +60,68 @@ fn cookie(name: &str, value: &str, days: i32) -> [(HeaderName, String); 1] {
     [(SET_COOKIE, format!("{name}={value}; Max-Age={}; {attributes}", days * 86400))]
 }
 
-fn pass_cookie(room: Uuid) -> String {
-    format!("{SESSION_COOKIE}-{room}")
+fn pass_cookie(id: Uuid) -> String {
+    format!("{SESSION_COOKIE}-{id}")
 }
 
-/// Makes the browser keep the proof that somebody knew the password of the room.
-pub fn pass_header(room: Uuid, pass: &str) -> [(HeaderName, String); 1] {
-    cookie(&pass_cookie(room), pass, PASS_DAYS)
+/// What can have a password of its own.
+#[derive(Clone, Copy)]
+pub enum Place {
+    Room(Uuid),
+    Meeting(Uuid),
+}
+
+/// Hashes a new password of a room or meeting, or refuses it with the code.
+pub async fn hash_entry_password(password: Option<&str>, invalid: &'static str) -> Result<Option<String>, ApiError> {
+    match password {
+        Some(password) if !(4..=64).contains(&password.chars().count()) => Err(ApiError::invalid(invalid)),
+        Some(password) => Ok(Some(hash_password(password).await?)),
+        None => Ok(None),
+    }
+}
+
+impl App {
+    /// Gives a cookie with a pass for the right password, which proves later that somebody knew it. Too many wrong ones
+    /// pause the network of the client for a while.
+    pub async fn enter(
+        &self,
+        place: Place,
+        password_hash: Option<&str>,
+        password: &str,
+        user: Option<&User>,
+    ) -> Result<[(HeaderName, String); 1], ApiError> {
+        let (id, action, none, wrong) = match place {
+            Place::Room(id) => (id, "room.refuse_password", "no_room_password", "wrong_room_password"),
+            Place::Meeting(id) => (id, "meeting.refuse_password", "no_meeting_password", "wrong_meeting_password"),
+        };
+        let Some(password_hash) = password_hash else { return Err(ApiError::conflict(none)) };
+        let refuse = async |reason| {
+            let subject = match place {
+                Place::Room(id) => Subject::room(id),
+                Place::Meeting(id) => Subject::meeting(id),
+            };
+            self.store.audit(user, action, subject.with(json!({ "reason": reason }))).await;
+        };
+        let network = Client::current().network();
+        // Counting before the check also stops many attempts at once
+        if !self.entry_limit.allow(network) {
+            if self.entry_notice.allow(network) {
+                refuse("too_many_passwords").await;
+            }
+            return Err(ApiError::too_many("too_many_passwords"));
+        }
+        if !is_password(password, password_hash.to_owned()).await? {
+            refuse("wrong_password").await;
+            return Err(ApiError::invalid(wrong));
+        }
+        self.entry_limit.take_back(&network);
+        Ok(cookie(&pass_cookie(id), &self.signer.pass(id, password_hash), PASS_DAYS))
+    }
+
+    /// The cookies have a pass for this room or meeting and its current password.
+    pub fn has_pass(&self, headers: &HeaderMap, id: Uuid, password_hash: &str) -> bool {
+        cookie_value(headers, &pass_cookie(id)).is_some_and(|pass| self.signer.verify_pass(id, password_hash, pass))
+    }
 }
 
 impl<S: Sync> FromRequestParts<S> for Token {
@@ -120,17 +179,19 @@ impl FromRequestParts<Arc<App>> for Streamer {
     }
 }
 
+async fn id_in_path(parts: &mut Parts, app: &Arc<App>) -> Option<Uuid> {
+    let params = RawPathParams::from_request_parts(parts, app).await.ok()?;
+    params.iter().find(|(name, _)| *name == "id").and_then(|(_, id)| Uuid::parse_str(id).ok())
+}
+
 /// The room `id` in the path.
 async fn room_in_path(parts: &mut Parts, app: &Arc<App>) -> Result<Room, ApiError> {
-    let params = RawPathParams::from_request_parts(parts, app).await.map_err(|_| ApiError::NO_ROOM)?;
-    let id = params.iter().find(|(name, _)| *name == "id").and_then(|(_, id)| Uuid::parse_str(id).ok());
-    id.and_then(|id| app.store.room(id)).ok_or(ApiError::NO_ROOM)
+    id_in_path(parts, app).await.and_then(|id| app.store.room(id)).ok_or(ApiError::NO_ROOM)
 }
 
 /// What the user and the cookies of a request give to enter the room with.
 pub fn holder(app: &App, headers: &HeaderMap, room: &Room, user: Option<&User>) -> Holder {
-    let pass = cookie_value(headers, &pass_cookie(room.id));
-    let has_pass = pass.zip(room.password_hash.as_ref()).is_some_and(|(pass, hash)| app.signer.verify_pass(room.id, hash, pass));
+    let has_pass = room.password_hash.as_ref().is_some_and(|hash| app.has_pass(headers, room.id, hash));
     Holder { user: user.map(|user| user.id), entry: room.entry().filter(|_| has_pass) }
 }
 
@@ -160,6 +221,24 @@ impl FromRequestParts<Arc<App>> for Visitor {
     async fn from_request_parts(parts: &mut Parts, app: &Arc<App>) -> Result<Self, ApiError> {
         let room = room_in_path(parts, app).await?;
         Self::of(app, &parts.headers, room).await
+    }
+}
+
+/// A user who is in the session of the meeting `id` in the path.
+pub struct Attendee {
+    pub user: User,
+    pub meeting: Uuid,
+    pub session: Session,
+}
+
+impl FromRequestParts<Arc<App>> for Attendee {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, app: &Arc<App>) -> Result<Self, ApiError> {
+        let user = User::from_request_parts(parts, app).await?;
+        let meeting = id_in_path(parts, app).await.ok_or(ApiError::NO_MEETING)?;
+        let session = app.store.meeting_session(meeting, &user).await?;
+        Ok(Self { user, meeting, session })
     }
 }
 
