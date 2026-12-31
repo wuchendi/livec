@@ -79,7 +79,7 @@ const delay = async page => {
     return readings.sort((a, b) => a - b)[7];
   });
 };
-const delayBelow = (page, format, limit) => check(`delay over ${format} is below ${limit} ms`, page.waitForTimeout(4000).then(() => delay(page)).then(ms => {
+const delayBelow = (page, format, limit, seconds = 4) => check(`delay over ${format} is below ${limit} ms`, page.waitForTimeout(seconds * 1000).then(() => delay(page)).then(ms => {
   console.log(`delay ${format} ${ms} ms`);
   if (ms >= limit) throw new Error('too slow');
 }));
@@ -202,7 +202,8 @@ await delayBelow(viewer, 'WHEP', 500);
 await viewer.route(PATHS.WHEP, route => route.abort());
 await viewer.reload();
 await check('viewer falls back to FLV', playsOver(viewer, 'FLV'));
-await delayBelow(viewer, 'FLV', 1000);
+// A late viewer catches up in the first 6 s
+await delayBelow(viewer, 'FLV', 1000, 6);
 // After the delays, which a changed track could influence
 const stops = (name, seconds, limit, stop) => check(name, Promise.all([guest.evaluate(s => window.longestStop(s), seconds), stop()]).then(([ms]) => {
   console.log(`longest time without a new picture ${ms} ms`);
@@ -211,6 +212,7 @@ const stops = (name, seconds, limit, stop) => check(name, Promise.all([guest.eva
 await stops('the picture over FLV goes on when the streamer changes the track', 11, 3500, () => streamer.evaluate(() => window.changeTracks()));
 await stops('a picture over FLV that stands still moves again', 11, 10000, () => guest.evaluate(() => window.freeze()));
 await playsOver(guest, 'FLV');
+await delayBelow(guest, 'FLV', 1000, 6);
 await guest.unroute(PATHS.WHEP);
 await viewer.route(PATHS.FLV, route => route.abort());
 await viewer.reload();
