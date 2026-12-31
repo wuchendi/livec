@@ -5,8 +5,11 @@ import type {
 } from 'livekit-client'
 import { toast } from 'sonner'
 import type { Devices } from '@/features/effects/devices'
-import { CAMERA_ENDED, openCamera } from '@/features/effects/devices'
-import { microphoneConstraints } from '@/features/effects/sound'
+import {
+  CAMERA_ENDED,
+  openCamera,
+  soundConstraints,
+} from '@/features/effects/devices'
 import type { Outputs } from '@/features/effects/start-effects'
 import { startEffects } from '@/features/effects/start-effects'
 import { readSettings } from '@/features/effects/storage'
@@ -20,13 +23,22 @@ export interface OwnDevice {
   readonly isOn: boolean
   /** With effects; missing until the first ones are there. */
   readonly outputs?: Outputs
+  /** Of the open device, or the chosen one; missing before. */
+  readonly deviceId?: string
   /** Set while the person has to agree to show the room. */
   readonly proceed?: () => void
   /** Opens the device, or takes an open one. */
   start: (devices?: Devices) => Promise<void>
-  /** Sends the outputs from now on. What cannot be sent is turned off, and the person is told. */
-  publish: (me: LocalParticipant) => Promise<void>
+  /** Sends the outputs from now on, or to nobody. What cannot be sent is turned off, and the person is told. */
+  publish: (me: LocalParticipant | undefined) => Promise<void>
   toggle: () => void
+  /** Uses this device from now on, or another one while it is not there. */
+  choose: (deviceId: string) => void
+}
+
+export interface OwnDevices {
+  camera: OwnDevice
+  microphone: OwnDevice
 }
 
 /** Enough for a place beside others. */
@@ -36,11 +48,12 @@ const SIZE = {
   frameRate: { ideal: 30 },
 }
 
-async function open(kind: Kind): Promise<Devices> {
+async function open(kind: Kind, deviceId?: string): Promise<Devices> {
   const { sound } = readSettings()
-  if (kind === 'camera') return { camera: await openCamera('user'), sound }
+  if (kind === 'camera')
+    return { camera: await openCamera('user', deviceId), sound }
   const stream = await navigator.mediaDevices.getUserMedia({
-    audio: microphoneConstraints(sound),
+    audio: soundConstraints(sound, deviceId),
   })
   return { microphone: stream.getAudioTracks()[0], sound }
 }
@@ -51,6 +64,7 @@ export function createOwnDevice(
   kind: Kind,
   stage: AbortSignal,
   onChange: () => void,
+  chosenId?: string,
 ): OwnDevice {
   const { LocalAudioTrack, LocalVideoTrack, Track, TrackEvent } = livekit
   let session: AbortController | undefined
@@ -60,7 +74,9 @@ export function createOwnDevice(
   /** Belongs to this module, so LiveKit never opens a device itself, which would show the room. */
   let track: LocalAudioTrack | LocalVideoTrack | undefined
   let sent: MediaStreamTrack | undefined
-  let isSending = false
+  /** Who sends at the moment. */
+  let sender: LocalParticipant | undefined
+  let openedId: string | undefined
 
   const output = () =>
     kind === 'camera' ? outputs?.picture?.track : outputs?.sound
@@ -76,10 +92,11 @@ export function createOwnDevice(
     const { signal } = session
     onChange()
     try {
-      const opened = devices ?? (await open(kind))
+      const opened = devices ?? (await open(kind, chosenId))
       const device = opened[kind]!
       // Turned off while the browser opened it
       if (signal.aborted) return device.stop()
+      openedId = device.getSettings().deviceId
       signal.addEventListener('abort', () => device.stop())
       device.addEventListener('ended', () => {
         if (!signal.aborted) lose()
@@ -130,17 +147,20 @@ export function createOwnDevice(
 
   /** Brings what the others get in line with the output, one step at a time. */
   async function send() {
-    if (!me || isSending || stage.aborted) return
-    isSending = true
+    const to = me
+    if (!to || sender === to || stage.aborted) return
+    sender = to
     try {
       let next: MediaStreamTrack | undefined
       do {
         next = output()
-        await put(next, me)
-      } while (next !== output() && !stage.aborted)
-      isSending = false
+        await put(next, to)
+      } while (next !== output() && me === to && !stage.aborted)
+      if (sender === to) sender = undefined
     } catch (error) {
-      isSending = false
+      if (sender === to) sender = undefined
+      // A connection that is given up is no failure of the device
+      if (me !== to) return
       turnOff()
       tell(error)
     }
@@ -153,23 +173,24 @@ export function createOwnDevice(
       return
     }
     if (!track) {
-      track =
+      const created = (track =
         kind === 'camera'
           ? new LocalVideoTrack(next)
-          : new LocalAudioTrack(next)
-      // By the streamer
-      track.on(TrackEvent.Muted, () => {
-        if (sent) turnOff()
+          : new LocalAudioTrack(next))
+      // By the streamer or the host
+      created.on(TrackEvent.Muted, () => {
+        if (sent && created === track) turnOff()
       })
     }
+    const own = track
     // After a lost connection, this waits until LiveKit has published it again
-    if (!track.sender)
-      await me.publishTrack(track, {
+    if (!own.sender)
+      await me.publishTrack(own, {
         source:
           kind === 'camera' ? Track.Source.Camera : Track.Source.Microphone,
       })
-    await track.replaceTrack(next)
-    await track.unmute()
+    await own.replaceTrack(next)
+    await own.unmute()
   }
 
   stage.addEventListener('abort', turnOff)
@@ -183,11 +204,25 @@ export function createOwnDevice(
     get proceed() {
       return proceed
     },
+    get deviceId() {
+      return openedId ?? chosenId
+    },
     start,
     publish(participant) {
+      // A track belongs to one connection
+      if (participant !== me) track = sent = undefined
       me = participant
       return send()
     },
     toggle: () => (session ? turnOff() : turnOn()),
+    choose(id) {
+      chosenId = id
+      openedId = undefined
+      if (session) {
+        turnOff()
+        turnOn()
+      }
+      onChange()
+    },
   }
 }
