@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-31 03:52 [progress]
+
+Viewers over HTTP-FLV who start late or had a stall now catch up by playing slightly faster, and are below 1 s of delay after at most about 6 s: of 24 viewers, 8 stayed at 1 s or more before, and none does now. Chrome joins the sound with a step of 10 to 20 ms at each change of the speed; nobody has listened to it with speech or music yet. A picture that stands still, such as a shared screen, can still stop over FLV and has more delay; 20261231-0352-still-picture-over-flv follows that up. Not verified: Safari, Firefox and real networks.
+
 ## 2026-12-31 02:09 [progress]
 
 Rooms can have a cover as JPEG, PNG or WebP; without one, lists show a picture of the live broadcast that is at most 1 min old. The start page shows rooms as cards, and pictures follow the access rule of the room. Streamers announce a broadcast with a time and a text: viewers see a countdown, and 10 min before, the open pages of the streamer and the channels with the new event get a reminder. After a broadcast, the studio shows its length, the most people online, the total time that people had the page open, and the people over time. Streamers cut clips from replays; clips have a name and an address of their own and follow the access and the retention period of the room. Replays and clips can be downloaded as MP4 without re-encoding; the files are removed after 6 h, and a replay whose sound changed its format is refused with the reason. On phones the header of the studio stays on one line and long forms scroll. The service image is built from the current sources also with a shared build cache. Breaking: databases need a reset. Not verified: Safari and iPhone, covers in HEIC, QuickTime, and long shows. This completes 20261230-0917-announcements-and-figures and 20261230-0917-clips-and-downloads.
