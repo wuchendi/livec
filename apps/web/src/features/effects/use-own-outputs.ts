@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react'
 import { explain } from '@/shared/lib/explain'
+import type { Chosen } from './devices'
 import { CAMERA_ENDED, isPhone, openDevices } from './devices'
 import type { Outputs } from './start-effects'
 import { startEffects } from './start-effects'
 
 /** Opens camera and microphone with effects while needed. */
-export function useOwnOutputs(isNeeded: boolean) {
+export function useOwnOutputs(isNeeded: boolean, chosen: Chosen = {}) {
+  const { camera: cameraId, microphone: microphoneId } = chosen
   const [outputs, setOutputs] = useState<Outputs>()
   const [error, setError] = useState('')
   const [isAway, setIsAway] = useState(false)
@@ -22,7 +24,10 @@ export function useOwnOutputs(isNeeded: boolean) {
       setError(text)
     }
     const start = async () => {
-      const devices = await openDevices('user')
+      const devices = await openDevices('user', {
+        camera: cameraId,
+        microphone: microphoneId,
+      })
       const { camera, microphone } = devices
       const release = () => {
         camera.stop()
@@ -47,7 +52,7 @@ export function useOwnOutputs(isNeeded: boolean) {
       setOutputs(undefined)
       setError('')
     }
-  }, [isActive])
+  }, [isActive, cameraId, microphoneId])
 
   // Phones stop the camera in the background. Not while the browser still asks for permission
   const isOpen = outputs !== undefined

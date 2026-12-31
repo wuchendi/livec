@@ -66,7 +66,7 @@ async fn dismiss(Host(user): Host, State(app): AppState, Path((id, member)): Pat
 }
 
 async fn mute(Host(user): Host, State(app): AppState, Path((id, member)): Path<(Uuid, Uuid)>) -> Result<StatusCode, ApiError> {
-    if !app.stage.mute(app.active_stage(id)?, &member.to_string()).await? {
+    if !app.stage.mute(&app.active_stage(id)?.to_string(), &member.to_string()).await? {
         return Err(ApiError::conflict("no_microphone"));
     }
     app.audit(&user, "stage.mute", Subject::guest(member)).await;

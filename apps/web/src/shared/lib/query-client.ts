@@ -23,8 +23,10 @@ export const queryClient: QueryClient = new QueryClient({
   },
   queryCache: new QueryCache({ onError: forgetSession }),
   mutationCache: new MutationCache({
-    onError: (error) => {
-      toast.error(explain(error))
+    onError: (error, _input, _result, { meta }) => {
+      const texts = meta?.texts as Record<string, string> | undefined
+      const text = error instanceof HttpError ? texts?.[error.code] : undefined
+      toast.error(text ?? explain(error))
       forgetSession(error)
     },
   }),

@@ -27,6 +27,7 @@
   --color-destructive: var(--destructive);
   --color-live: var(--live);
   --color-live-foreground: var(--live-foreground);
+  --color-speaking: var(--speaking);
   --color-stage: var(--stage);
   --color-stage-foreground: var(--stage-foreground);
   --color-accent-foreground: var(--accent-foreground);
@@ -79,6 +80,7 @@
   --destructive: oklch(0.577 0.245 27.325);
   --live: oklch(0.55 0.22 22);
   --live-foreground: oklch(1 0 0);
+  --speaking: oklch(0.72 0.19 150);
   --stage: oklch(0.145 0 0);
   --stage-foreground: oklch(0.87 0 0);
   --border: oklch(0.922 0 0);
@@ -119,6 +121,7 @@
   --destructive: oklch(0.704 0.191 22.216);
   --live: oklch(0.55 0.22 22);
   --live-foreground: oklch(1 0 0);
+  --speaking: oklch(0.72 0.19 150);
   --stage: oklch(0 0 0);
   --stage-foreground: oklch(0.87 0 0);
   --border: oklch(1 0 0 / 10%);

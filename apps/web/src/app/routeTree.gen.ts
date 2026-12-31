@@ -17,6 +17,8 @@ import { Route as ModerationRouteImport } from './routes/moderation'
 import { Route as NotificationsRouteImport } from './routes/notifications'
 import { Route as StudioRouteImport } from './routes/studio'
 import { Route as UsersRouteImport } from './routes/users'
+import { Route as MeetingsIndexRouteImport } from './routes/meetings.index'
+import { Route as MeetingsMeetingIdRouteImport } from './routes/meetings.$meetingId'
 import { Route as StudioIndexRouteImport } from './routes/studio.index'
 import { Route as StudioRoomIdRouteImport } from './routes/studio.$roomId'
 import { Route as RoomsRoomIdIndexRouteImport } from './routes/rooms.$roomId.index'
@@ -63,6 +65,16 @@ const UsersRoute = UsersRouteImport.update({
   path: '/users',
   getParentRoute: () => rootRouteImport,
 } as any)
+const MeetingsIndexRoute = MeetingsIndexRouteImport.update({
+  id: '/meetings/',
+  path: '/meetings/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const MeetingsMeetingIdRoute = MeetingsMeetingIdRouteImport.update({
+  id: '/meetings/$meetingId',
+  path: '/meetings/$meetingId',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const StudioIndexRoute = StudioIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -99,7 +111,9 @@ export interface FileRoutesByFullPath {
   '/notifications': typeof NotificationsRoute
   '/studio': typeof StudioRouteWithChildren
   '/users': typeof UsersRoute
+  '/meetings/$meetingId': typeof MeetingsMeetingIdRoute
   '/studio/$roomId': typeof StudioRoomIdRoute
+  '/meetings/': typeof MeetingsIndexRoute
   '/studio/': typeof StudioIndexRoute
   '/rooms/$roomId/': typeof RoomsRoomIdIndexRoute
   '/rooms/$roomId/clips/$clipId': typeof RoomsRoomIdClipsClipIdRoute
@@ -113,7 +127,9 @@ export interface FileRoutesByTo {
   '/moderation': typeof ModerationRoute
   '/notifications': typeof NotificationsRoute
   '/users': typeof UsersRoute
+  '/meetings/$meetingId': typeof MeetingsMeetingIdRoute
   '/studio/$roomId': typeof StudioRoomIdRoute
+  '/meetings': typeof MeetingsIndexRoute
   '/studio': typeof StudioIndexRoute
   '/rooms/$roomId': typeof RoomsRoomIdIndexRoute
   '/rooms/$roomId/clips/$clipId': typeof RoomsRoomIdClipsClipIdRoute
@@ -129,7 +145,9 @@ export interface FileRoutesById {
   '/notifications': typeof NotificationsRoute
   '/studio': typeof StudioRouteWithChildren
   '/users': typeof UsersRoute
+  '/meetings/$meetingId': typeof MeetingsMeetingIdRoute
   '/studio/$roomId': typeof StudioRoomIdRoute
+  '/meetings/': typeof MeetingsIndexRoute
   '/studio/': typeof StudioIndexRoute
   '/rooms/$roomId/': typeof RoomsRoomIdIndexRoute
   '/rooms/$roomId/clips/$clipId': typeof RoomsRoomIdClipsClipIdRoute
@@ -146,7 +164,9 @@ export interface FileRouteTypes {
     | '/notifications'
     | '/studio'
     | '/users'
+    | '/meetings/$meetingId'
     | '/studio/$roomId'
+    | '/meetings/'
     | '/studio/'
     | '/rooms/$roomId/'
     | '/rooms/$roomId/clips/$clipId'
@@ -160,7 +180,9 @@ export interface FileRouteTypes {
     | '/moderation'
     | '/notifications'
     | '/users'
+    | '/meetings/$meetingId'
     | '/studio/$roomId'
+    | '/meetings'
     | '/studio'
     | '/rooms/$roomId'
     | '/rooms/$roomId/clips/$clipId'
@@ -175,7 +197,9 @@ export interface FileRouteTypes {
     | '/notifications'
     | '/studio'
     | '/users'
+    | '/meetings/$meetingId'
     | '/studio/$roomId'
+    | '/meetings/'
     | '/studio/'
     | '/rooms/$roomId/'
     | '/rooms/$roomId/clips/$clipId'
@@ -191,6 +215,8 @@ export interface RootRouteChildren {
   NotificationsRoute: typeof NotificationsRoute
   StudioRoute: typeof StudioRouteWithChildren
   UsersRoute: typeof UsersRoute
+  MeetingsMeetingIdRoute: typeof MeetingsMeetingIdRoute
+  MeetingsIndexRoute: typeof MeetingsIndexRoute
   RoomsRoomIdIndexRoute: typeof RoomsRoomIdIndexRoute
   RoomsRoomIdClipsClipIdRoute: typeof RoomsRoomIdClipsClipIdRoute
   RoomsRoomIdReplaysRecordingIdRoute: typeof RoomsRoomIdReplaysRecordingIdRoute
@@ -254,6 +280,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof UsersRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/meetings/': {
+      id: '/meetings/'
+      path: '/meetings'
+      fullPath: '/meetings/'
+      preLoaderRoute: typeof MeetingsIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/meetings/$meetingId': {
+      id: '/meetings/$meetingId'
+      path: '/meetings/$meetingId'
+      fullPath: '/meetings/$meetingId'
+      preLoaderRoute: typeof MeetingsMeetingIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/studio/': {
       id: '/studio/'
       path: '/'
@@ -314,6 +354,8 @@ const rootRouteChildren: RootRouteChildren = {
   NotificationsRoute: NotificationsRoute,
   StudioRoute: StudioRouteWithChildren,
   UsersRoute: UsersRoute,
+  MeetingsMeetingIdRoute: MeetingsMeetingIdRoute,
+  MeetingsIndexRoute: MeetingsIndexRoute,
   RoomsRoomIdIndexRoute: RoomsRoomIdIndexRoute,
   RoomsRoomIdClipsClipIdRoute: RoomsRoomIdClipsClipIdRoute,
   RoomsRoomIdReplaysRecordingIdRoute: RoomsRoomIdReplaysRecordingIdRoute,

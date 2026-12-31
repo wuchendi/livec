@@ -9,6 +9,8 @@ import type { Access, Mode } from '@/features/rooms/api'
 import { ACCESS_LABELS, MODE_LABELS } from '@/features/rooms/api'
 import { formatDate, formatDuration } from '@/shared/lib/format'
 
+type Value = string | number | boolean
+
 export interface Entry {
   id: number
   at_ms: number
@@ -17,7 +19,10 @@ export interface Entry {
   actor_role: Role | null
   action: string
   room_id: string | null
+  meeting_id: string | null
+  /** Name of the room or meeting. */
   room: string | null
+  /** Creator of the room or meeting. */
   room_owner: string | null
   ip: string | null
   user_agent: string | null
@@ -26,10 +31,9 @@ export interface Entry {
     name?: string
     mode?: Mode
     access?: Access
+    has_password?: boolean
     /** Old and new value by field. */
-    changes?: Partial<
-      Record<keyof typeof FIELDS, [string | number, string | number]>
-    > | null
+    changes?: Partial<Record<keyof typeof FIELDS, [Value, Value]>> | null
     guest?: string
     status?: string
     user?: string | null
@@ -66,6 +70,7 @@ export const KINDS = {
   broadcast: '直播',
   stage: '连麦',
   room: '房间',
+  meeting: '会议',
   chat: '聊天',
   replay: '回放',
   clip: '片段',
@@ -103,6 +108,18 @@ const ACTIONS: Record<string, string> = {
   'stage.dismiss': '请嘉宾下台',
   'stage.mute': '静音嘉宾',
   'stage.leave': '嘉宾离开',
+  'meeting.create': '新建会议',
+  'meeting.update': '修改会议',
+  'meeting.delete': '删除会议',
+  'meeting.refuse_password': '会议密码被拒',
+  'meeting.join': '加入会议',
+  'meeting.leave': '离开会议',
+  'meeting.remove': '移出会议',
+  'meeting.mute': '静音参会者',
+  'meeting.lock': '锁定会议',
+  'meeting.unlock': '解除锁定',
+  'meeting.hand_over': '移交主持人',
+  'meeting.end': '结束会议',
   'chat.delete_message': '删除消息',
   'chat.mute': '禁言',
   'chat.unmute': '解除禁言',
@@ -147,6 +164,7 @@ const FIELDS = {
   role: '身份',
   description: '简介',
   chat_pause_seconds: '慢速模式',
+  has_password: '密码',
 }
 const SOURCES: Record<string, string> = {
   browser: '浏览器',
@@ -171,7 +189,8 @@ export function detailText({ action, detail }: Entry): string {
   if (!detail) return '—'
   const changes = Object.entries(detail.changes ?? {}).map(
     ([field, [old, now]]) => {
-      const text = (value: string | number) => {
+      const text = (value: Value) => {
+        if (typeof value === 'boolean') return value ? '有' : '无'
         if (typeof value === 'number') return pauseText(value)
         // Other texts may look like one of these
         const isKnown = ['mode', 'access', 'role'].includes(field)
@@ -192,6 +211,7 @@ export function detailText({ action, detail }: Entry): string {
     detail.name && `名称：${detail.name}`,
     detail.mode && `模式：${MODE_LABELS[detail.mode]}`,
     detail.access && `访问权限：${ACCESS_LABELS[detail.access]}`,
+    detail.has_password && '需要密码',
     detail.source && `来源：${SOURCES[detail.source] ?? detail.source}`,
     detail.duration_ms && `时长：${formatDuration(detail.duration_ms)}`,
     detail.end_ms !== undefined &&

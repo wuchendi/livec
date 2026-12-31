@@ -5,8 +5,14 @@ import { Button } from '@/shared/components/ui/button'
 
 const LENGTH_MS = 5000
 
+interface Props {
+  track: MediaStreamTrack
+  /** Id of the loudspeaker; the usual one when missing. */
+  speaker?: string | undefined
+}
+
 /** Records what others would hear and plays it. */
-export function SoundTest({ track }: { track: MediaStreamTrack }) {
+export function SoundTest({ track, speaker }: Props) {
   const [isRecording, setIsRecording] = useState(false)
   const [url, setUrl] = useState('')
 
@@ -53,6 +59,9 @@ export function SoundTest({ track }: { track: MediaStreamTrack }) {
       </Button>
       {url && (
         <audio
+          ref={(element) => {
+            if (speaker) void element?.setSinkId(speaker).catch(() => {})
+          }}
           className="w-full"
           src={url}
           autoPlay

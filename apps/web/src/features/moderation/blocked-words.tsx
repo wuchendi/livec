@@ -49,7 +49,7 @@ export function BlockedWords() {
         spellCheck={false}
       />
       <p className="text-sm text-muted-foreground">
-        每行一个词。包含屏蔽词的消息、房间名称和简介会被拒绝，不区分大小写、全角半角和空格。短词出现在较长的词里也会被拒绝。
+        每行一个词。包含屏蔽词的消息、房间名称和简介、会议名称都会被拒绝，不区分大小写、全角半角和空格。短词出现在较长的词里也会被拒绝。
       </p>
       <div className="flex items-center justify-between">
         <span className="text-sm text-muted-foreground">

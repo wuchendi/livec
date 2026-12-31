@@ -45,7 +45,7 @@ const COLUMNS: ShellColumn<Entry>[] = [
   },
   {
     key: 'room',
-    header: '房间',
+    header: '房间或会议',
     width: 'minmax(6rem,1fr)',
     cell: (e) => e.room ?? '—',
   },
@@ -86,7 +86,7 @@ export function AuditPage() {
           <Input
             type="search"
             aria-label="搜索"
-            placeholder="搜索用户、房间或 IP"
+            placeholder="搜索用户、房间、会议或 IP"
             className="max-w-64"
             value={search}
             onChange={(event) => {
@@ -131,7 +131,7 @@ export function AuditPage() {
               empty={
                 <Notice
                   title="没有操作记录"
-                  description="登录、管理房间和直播时的操作会显示在这里，保留 180 天。"
+                  description="登录、管理房间、直播和开会时的操作会显示在这里，保留 180 天。"
                 />
               }
             />
