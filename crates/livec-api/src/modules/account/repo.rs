@@ -239,6 +239,7 @@ impl Store {
         self.forget_users();
         self.after_change().await;
         self.access_changed();
+        self.stays_changed();
         self.mark_ends(&ended).await;
         Ok(username.is_some())
     }
@@ -258,6 +259,7 @@ impl Store {
         self.forget_users();
         self.after_change().await;
         self.access_changed();
+        self.stays_changed();
         self.mark_ends(&ended).await;
         Ok(username.is_some())
     }

@@ -22,6 +22,7 @@ use crate::{
     modules::{
         account::{Role, SESSION_DAYS, User, hash_password, is_password},
         audit::Subject,
+        meeting::Session,
         room::{Holder, Room},
     },
 };
@@ -178,11 +179,14 @@ impl FromRequestParts<Arc<App>> for Streamer {
     }
 }
 
+async fn id_in_path(parts: &mut Parts, app: &Arc<App>) -> Option<Uuid> {
+    let params = RawPathParams::from_request_parts(parts, app).await.ok()?;
+    params.iter().find(|(name, _)| *name == "id").and_then(|(_, id)| Uuid::parse_str(id).ok())
+}
+
 /// The room `id` in the path.
 async fn room_in_path(parts: &mut Parts, app: &Arc<App>) -> Result<Room, ApiError> {
-    let params = RawPathParams::from_request_parts(parts, app).await.map_err(|_| ApiError::NO_ROOM)?;
-    let id = params.iter().find(|(name, _)| *name == "id").and_then(|(_, id)| Uuid::parse_str(id).ok());
-    id.and_then(|id| app.store.room(id)).ok_or(ApiError::NO_ROOM)
+    id_in_path(parts, app).await.and_then(|id| app.store.room(id)).ok_or(ApiError::NO_ROOM)
 }
 
 /// What the user and the cookies of a request give to enter the room with.
@@ -217,6 +221,24 @@ impl FromRequestParts<Arc<App>> for Visitor {
     async fn from_request_parts(parts: &mut Parts, app: &Arc<App>) -> Result<Self, ApiError> {
         let room = room_in_path(parts, app).await?;
         Self::of(app, &parts.headers, room).await
+    }
+}
+
+/// A user who is in the session of the meeting `id` in the path.
+pub struct Attendee {
+    pub user: User,
+    pub meeting: Uuid,
+    pub session: Session,
+}
+
+impl FromRequestParts<Arc<App>> for Attendee {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, app: &Arc<App>) -> Result<Self, ApiError> {
+        let user = User::from_request_parts(parts, app).await?;
+        let meeting = id_in_path(parts, app).await.ok_or(ApiError::NO_MEETING)?;
+        let session = app.store.meeting_session(meeting, &user).await?;
+        Ok(Self { user, meeting, session })
     }
 }
 

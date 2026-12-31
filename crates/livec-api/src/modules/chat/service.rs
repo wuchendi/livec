@@ -29,7 +29,7 @@ impl ChatEvent {
     }
 }
 
-/// Passes events of all rooms to the connections of this process.
+/// Passes events of all chats to the connections of this process.
 pub struct Chat(Sender<(Uuid, Arc<str>)>);
 
 impl Default for Chat {
@@ -39,9 +39,9 @@ impl Default for Chat {
 }
 
 impl Chat {
-    pub fn send(&self, room: Uuid, event: &ChatEvent) {
+    pub fn send(&self, chat: Uuid, event: &ChatEvent) {
         // Fails only when nobody is connected
-        let _ = self.0.send((room, event.to_json()));
+        let _ = self.0.send((chat, event.to_json()));
     }
 
     pub fn subscribe(&self) -> Receiver<(Uuid, Arc<str>)> {

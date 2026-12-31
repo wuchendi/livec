@@ -560,7 +560,7 @@ async fn deletes_after_the_retention_period(pool: PgPool) {
 async fn deletes_reports_after_180_days(pool: PgPool) {
     let s = Setup::new(pool).await;
     for days in [179, 181] {
-        let sql = "INSERT INTO reports (kind, room_id, room, reporter, reason, created_at)
+        let sql = "INSERT INTO reports (kind, chat_id, room, reporter, reason, created_at)
              VALUES ('room', $1, 'room', 'vic', $2::text, now() - make_interval(days => $2))";
         sqlx::query(sql).bind(s.room).bind(days).execute(&s.recorder.store.pool).await.unwrap();
     }
@@ -657,7 +657,7 @@ async fn cleans_up_beside_a_recording_that_cannot_be_deleted(pool: PgPool) {
     let other = s.add_expired().await;
     fs::create_dir(&other).unwrap();
     let raw = s.record(200, 31 * 86400, "", "never used");
-    sqlx::query("INSERT INTO messages (room_id, text, created_at) VALUES ($1, 'old', now() - interval '31 days')")
+    sqlx::query("INSERT INTO messages (chat_id, text, created_at) VALUES ($1, 'old', now() - interval '31 days')")
         .bind(s.room)
         .execute(&s.recorder.store.pool)
         .await

@@ -1,4 +1,5 @@
-//! The chat of a room.
+//! The chats of rooms and of the sessions of meetings. They differ only in who may enter, who is the host, and in the pause
+//! between messages, which only rooms have.
 
 mod presence;
 mod repo;
@@ -15,15 +16,19 @@ use axum::{
 };
 use futures_util::{Stream, StreamExt, stream};
 use serde::Deserialize;
-use tokio::time::{Instant, sleep, timeout_at};
+use tokio::{
+    sync::watch,
+    time::{Instant, sleep, timeout_at},
+};
 use uuid::Uuid;
 
-use super::account::User;
+use super::{account::User, room::Holder};
 use crate::{
     app::{App, AppState},
-    auth::{Host, Visitor},
+    auth::{Attendee, Host, Visitor},
     error::ApiError,
     kit::client::Client,
+    store::{self, Store},
 };
 pub use presence::Presence;
 pub use repo::{Message, MutedUser, Posted};
@@ -37,49 +42,70 @@ const KEEP_ALIVE: Duration = Duration::from_secs(15);
 
 pub(crate) fn router() -> Router<Arc<App>> {
     Router::new()
-        .route("/api/rooms/{id}/messages", get(follow).post(post_message))
-        .route("/api/rooms/{id}/messages/{message}", delete(delete_message))
-        .route("/api/rooms/{id}/mutes", get(list_muted))
-        .route("/api/rooms/{id}/mutes/{user}", put(mute).delete(unmute))
+        .route("/api/rooms/{id}/messages", get(follow_room).post(post_in_room))
+        .route("/api/rooms/{id}/messages/{message}", delete(delete_in_room))
+        .route("/api/rooms/{id}/mutes", get(muted_in_room))
+        .route("/api/rooms/{id}/mutes/{user}", put(mute_in_room).delete(unmute_in_room))
 }
 
-#[derive(Deserialize)]
-struct Guest {
-    /// Fingerprint of the browser. Only for counting, because clients can send any.
-    visitor: Option<Uuid>,
+/// These belong behind the check that the installation offers meetings.
+pub(crate) fn meeting_router() -> Router<Arc<App>> {
+    Router::new()
+        .route("/api/meetings/{id}/messages", get(follow_meeting).post(post_in_meeting))
+        .route("/api/meetings/{id}/messages/{message}", delete(delete_in_meeting))
+        .route("/api/meetings/{id}/mutes", get(muted_in_meeting))
+        .route("/api/meetings/{id}/mutes/{user}", put(mute_in_meeting).delete(unmute_in_meeting))
 }
 
-/// Sends the last messages, then every change, until the rule of the room refuses the client.
+/// Somebody with an open connection, who has to leave when the rule changes.
+enum Reader {
+    /// Of a room.
+    Visitor(Holder),
+    /// A user in the session of a meeting.
+    Attendee(Uuid),
+}
+
+impl Reader {
+    /// Tells when to check again.
+    fn changes(&self, store: &Store) -> watch::Receiver<()> {
+        match self {
+            Self::Visitor(_) => store.access_changes(),
+            Self::Attendee(_) => store.stay_changes(),
+        }
+    }
+
+    async fn may_stay(&self, store: &Store, chat: Uuid) -> store::Result<bool> {
+        match self {
+            Self::Visitor(holder) => store.admits(chat, holder).await,
+            Self::Attendee(user) => store.is_in_session(chat, *user).await,
+        }
+    }
+}
+
+type Events<S> = Result<Sse<S>, ApiError>;
+
+/// Sends the last messages, then every change, until the reader may not stay. Keeps `held` until the end.
 async fn follow(
-    Visitor { room, user, holder }: Visitor,
-    State(app): AppState,
-    Query(guest): Query<Guest>,
-) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
-    let (owner, room) = (room.owner_id, room.id);
-    let (person, place) = match (user, guest.visitor) {
-        (Some(user), _) => (user.id, app.chat_limit.take(user.id)),
-        (None, Some(visitor)) => (visitor, app.guest_limit.take(Client::current().network())),
-        (None, None) => return Err(ApiError::SIGNED_OUT),
-    };
-    let place = place.ok_or(ApiError::too_many("too_many_connections"))?;
-    let stay = (owner != Some(person)).then(|| app.presence.enter(room, person));
+    app: Arc<App>,
+    chat: Uuid,
+    reader: Reader,
+    held: impl Send + 'static,
+) -> Events<impl Stream<Item = Result<Event, Infallible>>> {
     // Listening before reading leaves no gap; clients ignore what they get twice
     let events = app.store.chat().subscribe();
-    let mut access = app.store.access_changes();
-    // The rule may have changed since the check above
+    let mut access = reader.changes(&app.store);
+    // The rule may have changed since the reader was let in
     access.mark_changed();
-    let history = ChatEvent::History { messages: app.store.messages(room).await? }.to_json();
+    let history = ChatEvent::History { messages: app.store.messages(chat).await? }.to_json();
     let end = Instant::now() + CONNECTION;
     // Ends as well for a client that is too slow, which then starts over
-    let (store, stop, held) = (app.store.clone(), app.stop.clone(), (place, stay));
-    let changes = stream::unfold((events, access, store, stop, held), move |(mut events, mut access, store, stop, held)| {
-        let holder = holder.clone();
-        async move {
+    let changes =
+        stream::unfold((events, access, app, reader, held), move |(mut events, mut access, app, reader, held)| async move {
             let next = async {
                 loop {
                     tokio::select! {
                         biased;
-                        _ = access.changed() => match store.admits(room, &holder).await {
+                        _ = access.changed() => match reader.may_stay(&app.store, chat).await {
                             Ok(true) => {}
                             Ok(false) => return None,
                             Err(error) => {
@@ -90,19 +116,49 @@ async fn follow(
                         },
                         event = events.recv() => {
                             let (of, event) = event.ok()?;
-                            if of == room {
+                            if of == chat {
                                 return Some(event);
                             }
                         }
                     }
                 }
             };
-            let event = stop.run_until_cancelled(timeout_at(end, next)).await?.ok()??;
-            Some((event, (events, access, store, stop, held)))
-        }
-    });
+            let event = app.stop.run_until_cancelled(timeout_at(end, next)).await?.ok()??;
+            Some((event, (events, access, app, reader, held)))
+        });
     let stream = stream::iter([history]).chain(changes).map(|json| Ok(Event::default().data(&*json)));
     Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(KEEP_ALIVE)))
+}
+
+const TOO_MANY_CONNECTIONS: ApiError = ApiError::too_many("too_many_connections");
+
+#[derive(Deserialize)]
+struct Guest {
+    /// Fingerprint of the browser. Only for counting, because clients can send any.
+    visitor: Option<Uuid>,
+}
+
+async fn follow_room(
+    Visitor { room, user, holder }: Visitor,
+    State(app): AppState,
+    Query(guest): Query<Guest>,
+) -> Events<impl Stream<Item = Result<Event, Infallible>>> {
+    let (person, place) = match (user, guest.visitor) {
+        (Some(user), _) => (user.id, app.chat_limit.take(user.id)),
+        (None, Some(visitor)) => (visitor, app.guest_limit.take(Client::current().network())),
+        (None, None) => return Err(ApiError::SIGNED_OUT),
+    };
+    let place = place.ok_or(TOO_MANY_CONNECTIONS)?;
+    let stay = (room.owner_id != Some(person)).then(|| app.presence.enter(room.id, person));
+    follow(app, room.id, Reader::Visitor(holder), (place, stay)).await
+}
+
+async fn follow_meeting(
+    Attendee { user, session, .. }: Attendee,
+    State(app): AppState,
+) -> Events<impl Stream<Item = Result<Event, Infallible>>> {
+    let place = app.chat_limit.take(user.id).ok_or(TOO_MANY_CONNECTIONS)?;
+    follow(app, session.id, Reader::Attendee(user.id), place).await
 }
 
 #[derive(Deserialize)]
@@ -110,57 +166,130 @@ struct NewMessage {
     text: String,
 }
 
-async fn post_message(
-    user: User,
-    Visitor { room: found, .. }: Visitor,
-    State(app): AppState,
-    Json(message): Json<NewMessage>,
-) -> Result<StatusCode, ApiError> {
+/// Returns false when the chat has closed for the user in the meantime.
+async fn post(app: &App, chat: Uuid, user: &User, message: &NewMessage, pause: Duration) -> Result<bool, ApiError> {
     let text = message.text.trim();
     if text.is_empty() || text.chars().count() > 200 {
         return Err(ApiError::invalid("invalid_message"));
     }
-    let (room, text) = (found.id, app.store.allowed(text).await);
-    let pause = Duration::from_secs(found.chat_pause_seconds.unsigned_abs().into());
+    let text = app.store.allowed(text).await;
     // A refused text counts for the limit, but the next one need not wait
-    if text.is_ok() && !pause.is_zero() && !user.can_manage(found.owner_id) && !app.message_pace.allow((room, user.id), pause) {
+    if text.is_ok() && !pause.is_zero() && !app.message_pace.allow((chat, user.id), pause) {
         return Err(ApiError::too_many("chat_pause"));
     }
     if !app.message_limit.allow(user.id) {
         return Err(ApiError::too_many("too_many_messages"));
     }
-    match app.store.post_message(room, &user, text?).await? {
-        Posted::Yes(message) => app.store.chat().send(room, &ChatEvent::Message { message }),
+    match app.store.post_message(chat, user, text?).await? {
+        Posted::Yes(message) => app.store.chat().send(chat, &ChatEvent::Message { message }),
         Posted::Muted => return Err(ApiError::conflict("muted")),
-        Posted::NoRoom => return Err(ApiError::NO_ROOM),
+        Posted::Closed => return Ok(false),
     }
-    Ok(StatusCode::NO_CONTENT)
+    Ok(true)
+}
+
+async fn post_in_room(
+    user: User,
+    Visitor { room, .. }: Visitor,
+    State(app): AppState,
+    Json(message): Json<NewMessage>,
+) -> Result<StatusCode, ApiError> {
+    let is_host = user.can_manage(room.owner_id);
+    let pause = if is_host { 0 } else { room.chat_pause_seconds.unsigned_abs() };
+    let is_posted = post(&app, room.id, &user, &message, Duration::from_secs(pause.into())).await?;
+    if is_posted { Ok(StatusCode::NO_CONTENT) } else { Err(ApiError::NO_ROOM) }
+}
+
+async fn post_in_meeting(
+    Attendee { user, meeting, session }: Attendee,
+    State(app): AppState,
+    Json(message): Json<NewMessage>,
+) -> Result<StatusCode, ApiError> {
+    if post(&app, session.id, &user, &message, Duration::ZERO).await? {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    // Tells why, unless the user is in the next session already
+    app.store.meeting_session(meeting, &user).await?;
+    Err(ApiError::conflict("meeting_ended"))
 }
 
 /// Hosts delete any message, everybody else takes back own ones.
-async fn delete_message(
+async fn delete_message(app: &App, chat: Uuid, id: i64, user: &User, is_host: bool) -> Result<StatusCode, ApiError> {
+    let author = (!is_host).then_some(user.id);
+    if !app.store.delete_message(chat, id, author, Some(user)).await? {
+        return Err(ApiError::conflict("message_gone"));
+    }
+    app.store.chat().send(chat, &ChatEvent::Delete { id });
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn delete_in_room(
     user: User,
     Visitor { room, .. }: Visitor,
     State(app): AppState,
     Path((_, id)): Path<(Uuid, i64)>,
 ) -> Result<StatusCode, ApiError> {
-    let (is_host, room) = (user.can_manage(room.owner_id), room.id);
-    let author = (!is_host).then_some(user.id);
-    if !app.store.delete_message(room, id, author, Some(&user)).await? {
-        return Err(ApiError::conflict("message_gone"));
-    }
-    app.store.chat().send(room, &ChatEvent::Delete { id });
-    Ok(StatusCode::NO_CONTENT)
+    delete_message(&app, room.id, id, &user, user.can_manage(room.owner_id)).await
 }
 
-async fn list_muted(_: Host, State(app): AppState, Path(room): Path<Uuid>) -> Result<Json<Vec<MutedUser>>, ApiError> {
+async fn delete_in_meeting(
+    Attendee { user, session, .. }: Attendee,
+    State(app): AppState,
+    Path((_, id)): Path<(Uuid, i64)>,
+) -> Result<StatusCode, ApiError> {
+    delete_message(&app, session.id, id, &user, session.check_host(&user).is_ok()).await
+}
+
+async fn mute(app: &App, chat: Uuid, user: Uuid, host: &User) -> Result<StatusCode, ApiError> {
+    if app.store.mute_user(chat, user, Some(host)).await? { Ok(StatusCode::NO_CONTENT) } else { Err(ApiError::NO_USER) }
+}
+
+async fn unmute(app: &App, chat: Uuid, user: Uuid, host: &User) -> Result<StatusCode, ApiError> {
+    if app.store.unmute_user(chat, user, Some(host)).await? { Ok(StatusCode::NO_CONTENT) } else { Err(ApiError::NO_USER) }
+}
+
+async fn muted_in_room(_: Host, State(app): AppState, Path(room): Path<Uuid>) -> Result<Json<Vec<MutedUser>>, ApiError> {
     Ok(Json(app.store.muted_users(room).await?))
 }
 
-async fn mute(Host(host): Host, State(app): AppState, Path((room, user)): Path<(Uuid, Uuid)>) -> Result<StatusCode, ApiError> {
-    if app.store.mute_user(room, user, Some(&host)).await? { Ok(StatusCode::NO_CONTENT) } else { Err(ApiError::NO_USER) }
+async fn mute_in_room(
+    Host(host): Host,
+    State(app): AppState,
+    Path((room, user)): Path<(Uuid, Uuid)>,
+) -> Result<StatusCode, ApiError> {
+    mute(&app, room, user, &host).await
 }
 
-async fn unmute(Host(host): Host, State(app): AppState, Path((room, user)): Path<(Uuid, Uuid)>) -> Result<StatusCode, ApiError> {
-    if app.store.unmute_user(room, user, Some(&host)).await? { Ok(StatusCode::NO_CONTENT) } else { Err(ApiError::NO_USER) }
+async fn unmute_in_room(
+    Host(host): Host,
+    State(app): AppState,
+    Path((room, user)): Path<(Uuid, Uuid)>,
+) -> Result<StatusCode, ApiError> {
+    unmute(&app, room, user, &host).await
+}
+
+async fn muted_in_meeting(
+    Attendee { user, session, .. }: Attendee,
+    State(app): AppState,
+) -> Result<Json<Vec<MutedUser>>, ApiError> {
+    session.check_host(&user)?;
+    Ok(Json(app.store.muted_users(session.id).await?))
+}
+
+async fn mute_in_meeting(
+    Attendee { user: host, session, .. }: Attendee,
+    State(app): AppState,
+    Path((_, user)): Path<(Uuid, Uuid)>,
+) -> Result<StatusCode, ApiError> {
+    session.check_host(&host)?;
+    mute(&app, session.id, user, &host).await
+}
+
+async fn unmute_in_meeting(
+    Attendee { user: host, session, .. }: Attendee,
+    State(app): AppState,
+    Path((_, user)): Path<(Uuid, Uuid)>,
+) -> Result<StatusCode, ApiError> {
+    session.check_host(&host)?;
+    unmute(&app, session.id, user, &host).await
 }

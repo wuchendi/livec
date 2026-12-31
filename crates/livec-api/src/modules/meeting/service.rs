@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::Deserialize;
 use serde_json::json;
-use sqlx::{PgConnection, types::Json};
+use sqlx::{PgConnection, Postgres, Transaction, types::Json};
 use uuid::Uuid;
 
 use super::repo::lock_meeting;
@@ -220,6 +220,24 @@ pub(crate) async fn take_stays(tx: &mut PgConnection, user: Uuid, by: Option<&Us
 }
 
 impl Store {
+    /// Commits what may end stays, and tells the open chats. An error may come after the change was stored, so they check
+    /// then too.
+    pub(super) async fn commit_stays(&self, tx: Transaction<'_, Postgres>) -> Result<()> {
+        let result = tx.commit().await;
+        self.stays_changed();
+        result
+    }
+
+    pub(crate) async fn is_in_session(&self, session: Uuid, user: Uuid) -> Result<bool> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM meeting_stays WHERE session_id = $1 AND user_id = $2 AND status = 'present')",
+        )
+        .bind(session)
+        .bind(user)
+        .fetch_one(&self.pool)
+        .await
+    }
+
     /// Starts a stay, and a session when there is none. Who is there already keeps the stay, whatever the rules say now.
     /// `has_pass` tells whether the user knew the password with a hash.
     pub(super) async fn join_meeting(&self, id: Uuid, user: &User, has_pass: impl Fn(&str) -> bool) -> Checked<Session> {
@@ -258,7 +276,8 @@ impl Store {
                 session.id
             }
             None => {
-                let sql = "INSERT INTO meeting_sessions (id, meeting_id) VALUES ($1, $2) RETURNING id";
+                let sql = "WITH chat AS (INSERT INTO chats (id) VALUES ($1))
+                     INSERT INTO meeting_sessions (id, meeting_id) VALUES ($1, $2) RETURNING id";
                 sqlx::query_scalar(sql).bind(Uuid::new_v4()).bind(id).fetch_one(&mut *tx).await?
             }
         };
@@ -289,11 +308,11 @@ impl Store {
             end_stays(&mut tx, &session, Who::One(user.id), false, Some(user)).await?;
             settle(&mut tx, id, None).await?;
         }
-        tx.commit().await?;
+        self.commit_stays(tx).await?;
         Ok(())
     }
 
-    pub(super) async fn meeting_session(&self, id: Uuid, user: &User) -> Checked<Session> {
+    pub(crate) async fn meeting_session(&self, id: Uuid, user: &User) -> Checked<Session> {
         own_session(&mut *self.pool.acquire().await?, id, user.id).await
     }
 
@@ -329,7 +348,7 @@ impl Store {
         lock_meeting(&mut tx, id).await?;
         own_session(&mut tx, id, by.id).await?.check_host(by)?;
         end_open_session(&mut tx, id, Some(by)).await?;
-        tx.commit().await?;
+        self.commit_stays(tx).await?;
         Ok(())
     }
 
@@ -344,7 +363,7 @@ impl Store {
         }
         end_stays(&mut tx, &session, Who::One(person), true, Some(by)).await?;
         settle(&mut tx, id, None).await?;
-        tx.commit().await?;
+        self.commit_stays(tx).await?;
         Ok(())
     }
 
@@ -424,7 +443,7 @@ impl Store {
             end_open_session(&mut tx, meeting, None).await?;
             session = None;
         }
-        tx.commit().await?;
+        self.commit_stays(tx).await?;
         Ok(session)
     }
 }

@@ -10,6 +10,8 @@ mod clips;
 mod covers;
 #[path = "broadcast/figures.rs"]
 mod figures;
+#[path = "broadcast/meeting_chats.rs"]
+mod meeting_chats;
 #[path = "broadcast/meetings.rs"]
 mod meetings;
 #[path = "broadcast/moderation.rs"]
