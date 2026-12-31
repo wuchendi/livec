@@ -1,8 +1,8 @@
 # 20261230-0917-meeting-service Add meetings to the service
 
-- **status**: pending
+- **status**: in_progress
 - **priority**: P2
-- **owner**: (unassigned)
+- **owner**: l1-h8pqhr7q-20261230092030/meetings
 - **createdAt**: 2026-12-30 09:17
 
 ## Description
