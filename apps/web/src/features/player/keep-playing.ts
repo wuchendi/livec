@@ -1,3 +1,5 @@
+import { watchPictures } from './pictures'
+
 export type Kind = 'whep' | 'flv' | 'hls'
 
 /** The picture of the streamer, or the lines of a lower quality. */
@@ -12,7 +14,7 @@ export interface Packets {
 export interface Connection {
   /** Puts the picture into the video, which no other connection may use any more. */
   show: (video: HTMLVideoElement) => void
-  /** Changes while the picture moves, where the time of the video does not tell. */
+  /** Changes while the picture moves, where the video element does not tell. */
   position?: () => number
   /** Only where lost packets are not sent again. */
   packets?: () => Packets
@@ -54,12 +56,18 @@ export interface Player {
   stop: () => void
 }
 
-/** How long a format may go without a new picture, and how often it may fail before the next one gets its turn. */
-const LIMITS: Record<Kind, { stallMs: number; failures: number }> = {
-  whep: { stallMs: 5000, failures: 1 },
-  flv: { stallMs: 10_000, failures: 2 },
-  hls: { stallMs: 10_000, failures: 2 },
+/** How long a format may go without a new picture, how long when the time of the video goes on because no data is missing, and how often it may fail before the next one gets its turn. */
+const LIMITS: Record<
+  Kind,
+  { stallMs: number; frozenMs: number; failures: number }
+> = {
+  whep: { stallMs: 5000, frozenMs: 5000, failures: 1 },
+  flv: { stallMs: 10_000, frozenMs: 4000, failures: 2 },
+  hls: { stallMs: 10_000, frozenMs: 4000, failures: 2 },
 }
+/** So much longer than the picture, the time of a frozen video went on. */
+const FROZEN_SECONDS = 1
+const SEEK_PAUSE_MS = 1000
 /** A connection that broke earlier counts as a failure. */
 const STEADY_MS = 30_000
 const MAX_DELAY_MS = 8000
@@ -94,13 +102,17 @@ export function keepPlaying(
   let hasPlayed = false
   let shownAt = Number.POSITIVE_INFINITY
   let progressAt = 0
+  /** Of the video at that moment. */
+  let progressTime = 0
+  let soughtAt = 0
   let lastPosition = 0
+  let readVideo = () => 0
   /** Position before this connection, and what the connection told at its start. */
   let base = 0
   let origin = 0
 
   const isPaused = () => connection !== undefined && video.paused
-  const read = () => connection?.position?.() ?? video.currentTime
+  const read = () => connection?.position?.() ?? readVideo()
   const position = () => (connection ? base + read() - origin : base)
 
   function prepare(format: Kind, urls: Urls, attempt: AbortController) {
@@ -120,14 +132,34 @@ export function keepPlaying(
   function show(opened: Connection) {
     opened.show(video)
     connection = opened
+    readVideo = watchPictures(video)
     origin = read()
-    shownAt = progressAt = Date.now()
+    shownAt = Date.now()
+    noteProgress()
     video.play().catch((error) => {
       // Sound is allowed only after a click on the page; the viewer can turn it on or press play
       if (error.name !== 'NotAllowedError' || video.muted) return
       video.muted = true
       video.play().catch(() => {})
     })
+  }
+
+  function noteProgress() {
+    progressAt = Date.now()
+    progressTime = video.currentTime
+  }
+
+  /** A browser that hangs at a broken place in the buffer shows pictures again after it. Nothing to do while they are missing. */
+  function seekToNow() {
+    if (Date.now() - soughtAt < SEEK_PAUSE_MS) return
+    const { buffered, currentTime } = video
+    let isBuffered = false
+    for (let i = 0; i < buffered.length; i++)
+      isBuffered ||=
+        buffered.start(i) <= currentTime && currentTime < buffered.end(i)
+    if (!isBuffered) return
+    soughtAt = Date.now()
+    video.currentTime += 0.01
   }
 
   function close() {
@@ -167,7 +199,9 @@ export function keepPlaying(
     reopening = setTimeout(open, Math.min(1000 * 2 ** retries, MAX_DELAY_MS))
   }
 
-  function reconnect() {
+  function reconnect(isFrozen = false) {
+    // The server sends data, so the pause need not grow
+    if (isFrozen) retries = -1
     const wasSteady = progressAt - shownAt >= STEADY_MS
     close()
     hasPlayed = false
@@ -284,19 +318,21 @@ export function keepPlaying(
     // Waiting for the next attempt
     if (foreground.signal.aborted) return
     const now = Date.now()
+    const isFrozen = video.currentTime - progressTime > FROZEN_SECONDS
+    const limit = LIMITS[kind][isFrozen ? 'frozenMs' : 'stallMs']
     if (isPaused()) {
-      progressAt = now
+      noteProgress()
     } else if (position() !== lastPosition) {
-      progressAt = now
+      noteProgress()
       if (!hasPlayed) {
         hasPlayed = true
         onPlaying(true)
         if (hasLost) onFailed()
         hasLost = false
       }
-    } else if (now - progressAt > LIMITS[kind].stallMs) {
-      reconnect()
-    }
+    } else if (now - progressAt > limit) {
+      reconnect(isFrozen)
+    } else if (isFrozen) seekToNow()
     lastPosition = position()
     if (wanted !== quality && preparing !== wanted && connection && !isPaused())
       void prepareNext(wanted)

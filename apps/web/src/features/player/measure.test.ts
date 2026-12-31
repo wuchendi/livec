@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { Report } from './measure'
 import { measurePlayback } from './measure'
+import { watchPictures } from './pictures'
 
 let player: { position: () => number; isPaused: () => boolean }
 let position: number
@@ -75,4 +76,31 @@ it('sends nothing when no picture came', () => {
   pass(60_000, false)
   stop()
   expect(reports).toEqual([])
+})
+
+it('counts a picture that stands still as stalled although the time goes on', () => {
+  stop()
+  let totalVideoFrames = 0
+  const video = {
+    currentTime: 0,
+    paused: false,
+    videoWidth: 640,
+    getVideoPlaybackQuality: () => ({ totalVideoFrames }),
+  }
+  player.position = watchPictures(video as unknown as HTMLVideoElement)
+  stop = measurePlayback(player, (r) => reports.push(r))
+  const watch = (ms: number, pictures: number) => {
+    for (let i = 0; i < ms; i += 250) {
+      video.currentTime += 0.25
+      totalVideoFrames += pictures
+      vi.advanceTimersByTime(250)
+    }
+  }
+  watch(5000, 8)
+  watch(4000, 0)
+  watch(1000, 8)
+  stop()
+  expect(reports).toEqual([
+    { first_picture_ms: 250, playing_ms: 6000, stalled_ms: 4000 },
+  ])
 })

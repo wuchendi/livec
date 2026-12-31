@@ -1,4 +1,5 @@
 import type { Connect, Kind } from './keep-playing'
+import { countPictures } from './pictures'
 
 const POLL_MS = 250
 
@@ -29,9 +30,7 @@ const whep: Connect = async (url, signal, fail) => {
   await peer.setRemoteDescription({ type: 'answer', sdp: await answer.text() })
 
   // The time of the video element goes on without pictures, so they are counted
-  let frames = 0
-  let frameAt = 0
-  let frameMs = 0
+  const pictures = countPictures()
   let packets = { received: 0, lost: 0 }
   await new Promise<void>((resolve, reject) => {
     const timer = setInterval(async () => {
@@ -41,13 +40,7 @@ const whep: Connect = async (url, signal, fail) => {
           received: entry.packetsReceived ?? 0,
           lost: entry.packetsLost ?? 0,
         }
-        const decoded = entry.framesDecoded ?? 0
-        if (decoded <= frames) continue
-        const now = performance.now()
-        frameMs = Math.min((now - frameAt) / (decoded - frames), 1000)
-        frames = decoded
-        frameAt = now
-        resolve()
+        if (pictures.update(entry.framesDecoded ?? 0)) resolve()
       }
     }, POLL_MS)
     const stop = () => {
@@ -64,8 +57,7 @@ const whep: Connect = async (url, signal, fail) => {
         video.srcObject = null
       })
     },
-    // Goes on for three pictures, because a shared screen that stands still sends only one per second
-    position: () => Math.min(performance.now(), frameAt + 3 * frameMs),
+    position: () => Math.min(performance.now(), pictures.movesUntil()),
     packets: () => packets,
   }
 }
