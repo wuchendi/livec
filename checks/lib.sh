@@ -83,11 +83,11 @@ obs() { # obs <key> [size]; publishes like OBS
 
 # Without these, Chrome slows down pages that are not in front
 FULL_SPEED="--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows"
-start_chrome() { # start_chrome <name> [docker argument]...; CHROME_FLAGS replaces FULL_SPEED
+start_chrome() { # start_chrome <name> [docker argument]...; CHROME_FLAGS replaces FULL_SPEED, and an empty FAKE_UI offers the real tabs for sharing
   local name=$1; shift
   "${RUN[@]}" -d --name "$name" "$@" --shm-size 1g --entrypoint google-chrome "$CHROME_IMAGE" \
     --headless=new --no-sandbox --remote-debugging-port=9222 --user-data-dir=/dev/shm/profile --lang=zh-CN --window-size=1280,800 \
-    --use-fake-device-for-media-stream --use-fake-ui-for-media-stream --autoplay-policy=no-user-gesture-required ${OWN_CERTIFICATE:+--ignore-certificate-errors} \
+    --use-fake-device-for-media-stream ${FAKE_UI---use-fake-ui-for-media-stream} --autoplay-policy=no-user-gesture-required ${OWN_CERTIFICATE:+--ignore-certificate-errors} \
     ${CHROME_FLAGS-$FULL_SPEED} about:blank >/dev/null
   for _ in $(seq 40); do docker logs "$name" 2>&1 | grep -q 'DevTools listening' && return; sleep 0.5; done
   echo "Chrome did not start"; exit 1

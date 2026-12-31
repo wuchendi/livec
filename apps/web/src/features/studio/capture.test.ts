@@ -97,6 +97,19 @@ it('sends the outputs of the effects, and the next ones', async () => {
   expect(opened.every((track) => track.isStopped)).toBe(true)
 })
 
+it('asks for enough pictures of a screen that stands still, where the browser can', async () => {
+  const picture = new FakeTrack('video')
+  const apply = vi.spyOn(picture, 'applyConstraints')
+  apply.mockRejectedValue(new DOMException('', 'OverconstrainedError'))
+  getDisplayMedia.mockResolvedValue(new FakeStream([picture]))
+  getUserMedia.mockRejectedValue(missing())
+  expect((await captureScreen()).picture).toBe(picture)
+  expect(apply.mock.lastCall![0]).toMatchObject({
+    width: { max: 1920 },
+    frameRate: { min: 5, max: 30 },
+  })
+})
+
 it('mixes the processed microphone into the sound of the screen', async () => {
   const picture = new FakeTrack('video')
   const sound = new FakeTrack('audio')

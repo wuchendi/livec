@@ -3,6 +3,8 @@
 # Usage: web.sh [web|users|publish] [site]. On a running site it creates and deletes its own room and users, and reads the admin's password from .env.
 source "$(dirname "$0")/lib.sh"
 CHECK=${1:-web} P=livec-${1:-web}-check
+# This one shares a real tab
+[ "$CHECK" != publish ] || export FAKE_UI= CHROME_FLAGS="$FULL_SPEED --auto-select-tab-capture-source-by-title=still"
 if [ $# -lt 2 ]; then
   start "$P" database srs front
   start_chrome_inside
@@ -17,7 +19,7 @@ fi
 # The driver asks for a crash of the lower quality by creating a file
 rm -f "$OUT/web-crash"
 # The web check watches how the player returns to WHEP, which takes over a minute, and how it changes the quality
-drive "$P-chrome" "$CHECK" "$([ "$CHECK" = web ] && echo 240 || echo 125)" &
+drive "$P-chrome" "$CHECK" "$([ "$CHECK" = web ] && echo 240 || echo 180)" &
 driver=$!
 while kill -0 "$driver" 2>/dev/null; do
   if [ -e "$OUT/web-crash" ]; then

@@ -51,11 +51,16 @@ export async function captureScreen(): Promise<Capture> {
     video: SCREEN,
     audio: true,
   })
+  const picture = screen.getVideoTracks()[0]!
+  // Players over FLV stop again and again when a screen stands still and sends one picture per second. Not every browser can do more
+  await picture
+    .applyConstraints({ ...SCREEN, frameRate: { ...SCREEN.frameRate, min: 5 } })
+    .catch(() => {})
   const devices = await openMicrophone()
   const screenSound = screen.getAudioTracks()[0]
   return {
     source: 'screen',
-    picture: screen.getVideoTracks()[0]!,
+    picture,
     devices,
     screenSound,
     notice: missingSound(!!screenSound, !!devices.microphone),

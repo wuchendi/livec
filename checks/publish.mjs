@@ -7,7 +7,7 @@ const phone = await open('phone', true, {
 const computer = await open('computer'), viewer = await open('viewer');
 
 // Chrome's test camera has one side only. Here the front camera is red and the back camera blue; tones tell the sounds apart
-const devices = () => {
+const devices = isScreenReal => {
   const media = (color, tone) => {
     const tracks = [];
     if (color) {
@@ -25,7 +25,7 @@ const devices = () => {
   };
   navigator.mediaDevices.getUserMedia = async ({ video, audio }) =>
     media(video && ((video.facingMode?.exact ?? video.facingMode) === 'environment' ? '#00f' : '#f00'), audio && 1500);
-  navigator.mediaDevices.getDisplayMedia = async () => media('#0f0', 440);
+  if (!isScreenReal) navigator.mediaDevices.getDisplayMedia = async () => media('#0f0', 440);
 };
 await phone.addInitScript(devices);
 await computer.addInitScript(devices);
@@ -52,6 +52,64 @@ const hears = () => viewer.evaluate(async () => {
   analyser.getFloatFrequencyData(bins);
   return [440, 1500, 5000].map(tone => Math.round(bins[Math.round(tone / (audio.sampleRate / 2048))]));
 });
+
+/** Watches for 30 s: when the colour changed, how long the video stood still, and how often it did for over 0.5 s. */
+const observe = () => new Promise(resolve => {
+  const g = Object.assign(document.createElement('canvas'), { width: 4, height: 4 }).getContext('2d', { willReadFrequently: true });
+  const begin = Date.now(), seen = { changes: [], stops: 0, stopped: 0 };
+  let time = -1, movedAt = begin, isRed;
+  const timer = setInterval(() => {
+    const video = document.querySelector('video'), now = Date.now();
+    if (video && video.currentTime !== time) {
+      if (now - movedAt > 500) { seen.stops++; seen.stopped += now - movedAt; }
+      time = video.currentTime; movedAt = now;
+      g.drawImage(video, 0, 0, 4, 4);
+      const [red, , blue] = g.getImageData(1, 1, 1, 1).data;
+      if (isRed !== undefined && red > blue !== isRed) seen.changes.push(now);
+      isRed = red > blue;
+    }
+    if (now - begin < 30_000) return;
+    clearInterval(timer);
+    if (now - movedAt > 500) { seen.stops++; seen.stopped += now - movedAt; }
+    resolve(seen);
+  }, 25);
+});
+/** 10 viewers over FLV watch a tab that changes only three times. */
+async function shareStillTab() {
+  const still = await open('still'), sharer = await open('sharer');
+  const color = value => still.evaluate(value => { document.body.style.background = value; return Date.now(); }, value);
+  await still.setContent('<title>still</title>');
+  await color('#f00');
+  await sharer.addInitScript(devices, true);
+  const { id } = await call(viewer, 'POST', '/rooms', { name: 'still', mode: 'standard' });
+  try {
+    await sharer.goto(`${SITE}/studio/${id}`);
+    await button(sharer, '开始直播').click();
+    await button(sharer, '屏幕').click();
+    await check('a tab is shared', shows(sharer, '观众正在看你的直播', 20));
+    const guests = await Promise.all(Array.from({ length: 10 }, async (_, i) => {
+      const page = await open(`guest ${i}`, true);
+      await page.route(/\/rtc\/v1\/whep\//, route => route.abort());
+      await page.goto(`${SITE}/rooms/${id}`);
+      return page;
+    }));
+    await check('10 viewers see it over FLV', Promise.all(guests.map(plays)));
+    // Until they are near the live edge
+    await sharer.waitForTimeout(8000);
+    const watching = Promise.all(guests.map(page => page.evaluate(observe))), changed = [];
+    for (const value of ['#00f', '#f00', '#00f']) {
+      await sharer.waitForTimeout(changed.length ? 9100 : 5000);
+      changed.push(await color(value));
+    }
+    const seen = await watching, delays = seen.flatMap(({ changes }) => changes.map((at, i) => at - changed[i]));
+    console.log(`stops ${seen.map(({ stops, stopped }) => `${stops}/${stopped} ms`).join(', ')}; delays ${delays.sort((a, b) => a - b).join(' ')} ms`);
+    await check('a picture that stands still does not stop over FLV', (async () => { if (seen.some(({ stopped }) => stopped > 1000)) throw new Error('it stops'); })());
+    await check('its delay is below 1000 ms', (async () => { if (delays.length !== 30 || delays.at(-1) >= 1000) throw new Error(`${delays.length} changes seen`); })());
+  } finally {
+    await call(viewer, 'DELETE', `/rooms/${id}/broadcast`).catch(() => {});
+    await call(viewer, 'DELETE', `/rooms/${id}`);
+  }
+}
 
 await signIn(phone, '/studio');
 const room = await createRoom(phone, `check ${Date.now()}`);
@@ -92,6 +150,7 @@ try {
   await button(computer, '结束直播').click();
   await confirm(computer, '结束直播');
   await check('broadcast ends', shows(viewer, '直播已结束'));
+  await shareStillTab();
 }
 catch (e) { console.log('stopped:', e.message.split('\n')[0]); process.exitCode = 1; }
 await call(phone, 'DELETE', `/rooms/${room}/broadcast`).catch(() => {});
