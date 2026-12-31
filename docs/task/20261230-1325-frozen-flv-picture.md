@@ -1,6 +1,6 @@
 # 20261230-1325-frozen-flv-picture Notice an FLV picture that stands still
 
-- **status**: in_progress
+- **status**: completed
 - **priority**: P1
 - **owner**: l1-h8pqhr7q-20261230092030/media
 - **createdAt**: 2026-12-30 13:25
@@ -27,3 +27,5 @@ Noticing an FLV picture that stands still
 ## Notes
 
 Seen in 2 of 3 runs on 2026-12-30 at a load below 5: the streamer went on from 767 to 3458 encoded pictures at 640x360, while the viewer kept 381 decoded pictures and `currentTime` went on from 34 to 148 s. In the third run it stood for about 27 s. It did not occur in 3 runs over WHEP.
+
+- complete: The time stamps of SRS can go back when the pictures pause, and the browser then holds a picture for good. The player finds it by the decoded pictures. Limit: a second stop within 30 s over HLS, with WHEP and FLV blocked, can take more than 10 s.

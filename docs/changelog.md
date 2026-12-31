@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-31 02:09 [progress]
+
+Rooms can have a cover as JPEG, PNG or WebP; without one, lists show a picture of the live broadcast that is at most 1 min old. The start page shows rooms as cards, and pictures follow the access rule of the room. Streamers announce a broadcast with a time and a text: viewers see a countdown, and 10 min before, the open pages of the streamer and the channels with the new event get a reminder. After a broadcast, the studio shows its length, the most people online, the total time that people had the page open, and the people over time. Streamers cut clips from replays; clips have a name and an address of their own and follow the access and the retention period of the room. Replays and clips can be downloaded as MP4 without re-encoding; the files are removed after 6 h, and a replay whose sound changed its format is refused with the reason. On phones the header of the studio stays on one line and long forms scroll. The service image is built from the current sources also with a shared build cache. Breaking: databases need a reset. Not verified: Safari and iPhone, covers in HEIC, QuickTime, and long shows. This completes 20261230-0917-announcements-and-figures and 20261230-0917-clips-and-downloads.
+
+The player notices over HTTP-FLV and HLS when the picture stands still while the sound goes on, and shows moving pictures again within seconds. Such stops count as stalled time in the playback statistics. This completes 20261230-1325-frozen-flv-picture.
+
+HTTP-FLV does not keep its limit of 1 s for every viewer: 24 viewers had between 0.3 and 1.5 s, about half of them 1 s or more. The player is being repaired.
+
 ## 2026-12-30 13:47 [progress]
 
 Streamers can smooth and brighten the skin, choose a colour filter, and blur or replace the background, and get noise suppression, voice enhancement and a volume control for the microphone. A preview shows the result before going live, and choices stay in the browser. The same effects work in the studio and on the stage. Everything is computed on the device; the files come from the own site and load only when they are used, and the policy of the front additionally allows `wasm-unsafe-eval`. Effects go on in a background tab on computers. Slow devices get cheaper effects step by step. If a chosen background does not load, nothing is published until the streamer agrees to show the room; after a failure during a broadcast the plain camera goes on and the streamer is told. `checks/effects.sh` checks this in Chrome and is part of CI. Not verified: Safari, Firefox and phones, the speed on real devices, and the look on real faces. This completes 20261230-0917-camera-effects.
