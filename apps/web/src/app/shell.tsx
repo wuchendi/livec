@@ -1,6 +1,7 @@
 import { Outlet } from '@tanstack/react-router'
 import {
   BellIcon,
+  HandshakeIcon,
   LayoutListIcon,
   PlayIcon,
   RadioIcon,
@@ -33,12 +34,20 @@ const WATCH = {
   match: ['/rooms'],
 }
 
+const MEETINGS = {
+  key: 'meetings',
+  href: '/meetings',
+  label: '会议',
+  icon: HandshakeIcon,
+}
+
 const SPACES: Record<Role, ShellSpace[]> = {
   viewer: [WATCH],
-  streamer: [WATCH, STUDIO],
+  streamer: [WATCH, STUDIO, MEETINGS],
   admin: [
     WATCH,
     STUDIO,
+    MEETINGS,
     { key: 'manage', href: '/manage', label: '房间管理', icon: LayoutListIcon },
     { key: 'users', href: '/users', label: '用户', icon: UsersIcon },
     {
@@ -63,10 +72,10 @@ const PANELS = {
 }
 
 export function Shell() {
-  const { role } = useMe()
+  const { role, cohost } = useMe()
   return (
     <AppShell
-      spaces={SPACES[role]}
+      spaces={SPACES[role].filter((space) => cohost || space !== MEETINGS)}
       panels={PANELS}
       homeHref="/"
       logo={<PlayIcon className="size-4 fill-current" />}

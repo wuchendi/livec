@@ -1,4 +1,4 @@
-import type { Participant, Room, Track } from 'livekit-client'
+import type { Participant, Room } from 'livekit-client'
 import {
   MicIcon,
   MicOffIcon,
@@ -7,12 +7,12 @@ import {
   Volume2Icon,
 } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { useEffect, useRef } from 'react'
 import { Consent } from '@/features/effects/consent'
 import { EffectsDialog } from '@/features/effects/effects-dialog'
+import { Media } from '@/features/realtime/media'
+import type { OwnDevices } from '@/features/realtime/own-device'
 import { Button } from '@/shared/components/ui/button'
 import { cn } from '@/shared/lib/utils'
-import type { OwnDevices } from './use-stage'
 
 /** Identity that the service gives the streamer. */
 const HOST = 'host'
@@ -90,7 +90,10 @@ function Tile({ person, isMe }: { person: Participant; isMe: boolean }) {
   return (
     <li className="relative aspect-video overflow-hidden rounded-lg bg-stage text-stage-foreground">
       {video?.track && !video.isMuted ? (
-        <Media track={video.track} isMirrored={isMe} />
+        <Media
+          track={video.track}
+          className={cn('object-cover', isMe && '-scale-x-100')}
+        />
       ) : (
         <p className="grid size-full place-items-center text-sm">
           摄像头已关闭
@@ -107,26 +110,5 @@ function Tile({ person, isMe }: { person: Participant; isMe: boolean }) {
         </span>
       </p>
     </li>
-  )
-}
-
-function Media({ track, isMirrored }: { track: Track; isMirrored?: boolean }) {
-  const element = useRef<HTMLVideoElement & HTMLAudioElement>(null)
-  useEffect(() => {
-    const target = element.current!
-    track.attach(target)
-    return () => {
-      track.detach(target)
-    }
-  }, [track])
-  return track.kind === 'audio' ? (
-    <audio ref={element} />
-  ) : (
-    <video
-      ref={element}
-      className={cn('size-full object-cover', isMirrored && '-scale-x-100')}
-      muted
-      playsInline
-    />
   )
 }
