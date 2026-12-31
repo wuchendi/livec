@@ -1,6 +1,6 @@
 # 20261230-0917-announcements-and-figures Announce broadcasts, show covers and figures
 
-- **status**: in_progress
+- **status**: completed
 - **priority**: P2
 - **owner**: l1-h8pqhr7q-20261230092030/shows
 - **createdAt**: 2026-12-30 09:17
@@ -27,3 +27,5 @@ Announce broadcasts, show covers and figures
 ## Notes
 
 People online are known from the chat connections; players already report the time played, but without the broadcast.
+
+- complete: Verified in Chrome with short broadcasts. Not verified: Safari and iPhone, covers in HEIC, and long shows.

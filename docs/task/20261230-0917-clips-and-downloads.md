@@ -1,6 +1,6 @@
 # 20261230-0917-clips-and-downloads Cut clips and download replays
 
-- **status**: in_progress
+- **status**: completed
 - **priority**: P2
 - **owner**: l1-h8pqhr7q-20261230092030/shows
 - **createdAt**: 2026-12-30 09:17
@@ -27,3 +27,5 @@ Cut clips and download replays
 ## Notes
 
 Replays are MPEG-TS segments of 6 s with a keyframe about every 2 s.
+
+- complete: Verified in Chrome with short broadcasts. Not verified: Safari and iPhone, QuickTime, and long shows. A transfer that has begun may finish; each request is checked.

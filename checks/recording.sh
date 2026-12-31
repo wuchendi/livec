@@ -82,7 +82,8 @@ grep -q ' 206' "$OUT/$P-headers.txt" && grep -qi '^content-disposition: attachme
   || fail "answer: $(cat "$OUT/$P-headers.txt")"
 { download -r 0-99999; download -r 100000-; } >"$OUT/$P.mp4"
 [ "$(stat -c %s "$OUT/$P.mp4")" = "$(jq .bytes <<<"$file")" ] && pass "it is downloaded in two parts" || fail "size of the download"
-result=$(docker exec -i "$P-api-1" ffmpeg -nostdin -i - -f null - <"$OUT/$P.mp4" 2>&1 | tr '\r' '\n')
+# With the times of the file, because times rounded to a frame rate can meet, which FFmpeg reports as invalid
+result=$(docker exec -i "$P-api-1" ffmpeg -nostdin -i - -fps_mode passthrough -enc_time_base:v demux -f null - <"$OUT/$P.mp4" 2>&1 | tr '\r' '\n')
 decoded=$(sed -nE 's/.*frame= *([0-9]+).*/\1/p' <<<"$result" | tail -1) wanted=$(($(jq .duration_ms <<<"$recording") * 30 / 1000))
 echo "$decoded frames of about $wanted, $(sed -nE 's/^ *Duration: ([^,]*).*/\1/p' <<<"$result" | head -1), $(grep -ao avcC "$OUT/$P.mp4" | wc -l) resolutions"
 [ "$decoded" -ge $((wanted - 15)) ] && [ "$decoded" -le $((wanted + 30)) ] && ! grep -qiE 'error|invalid' <<<"$result" \
