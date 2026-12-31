@@ -1,6 +1,6 @@
 # 20261230-0917-meeting-service Add meetings to the service
 
-- **status**: in_progress
+- **status**: completed
 - **priority**: P2
 - **owner**: l1-h8pqhr7q-20261230092030/meetings
 - **createdAt**: 2026-12-30 09:17
@@ -28,3 +28,5 @@ Add meetings to the service
 ## Notes
 
 LiveKit is behind a trait. The four places and the 30 s grace period of the stage do not apply. Rooms, broadcasts and stage members are separate tables, so meetings get their own.
+
+- complete: Verified with real servers inside one host. LiveKit reports a crashed browser about 20 s late, so its tile stays that long.

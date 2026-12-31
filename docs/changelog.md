@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-31 06:07 [progress]
+
+Meetings: streamers and admins create meetings with a link and optionally a password. Up to 10 signed-in people meet with camera, microphone, effects and one shared screen at a time. The host mutes and removes people, locks the meeting, hands over the role and ends it for all. When the host leaves, the person who has been there longest takes over, and the creator gets the role back on return. The creator and admins cannot be removed. Meetings have the chat of the rooms, only for the people who are there and only for the current session. Meetings, messages and people can be reported, and the audit log records meetings. They need the profile `cohost`. Breaking: databases need a reset.
+
+`checks/meeting.sh` runs a meeting beside a co-host show with failures of the network and the servers. `checks/meeting-load.sh` measures 10 people for 10 min inside one host: no break, 95 % of the delays within 95 ms, and 27.5 Mbps out of LiveKit with cameras of 640x360. Not verified: real devices, Safari, Firefox and different networks, so milestone M7 stays open. This completes 20261230-0917-meeting-service and 20261230-0917-meeting-web.
+
 ## 2026-12-31 03:52 [progress]
 
 Viewers over HTTP-FLV who start late or had a stall now catch up by playing slightly faster, and are below 1 s of delay after at most about 6 s: of 24 viewers, 8 stayed at 1 s or more before, and none does now. Chrome joins the sound with a step of 10 to 20 ms at each change of the speed; nobody has listened to it with speech or music yet. A picture that stands still, such as a shared screen, can still stop over FLV and has more delay; 20261231-0352-still-picture-over-flv follows that up. Not verified: Safari, Firefox and real networks.

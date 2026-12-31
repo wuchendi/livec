@@ -1,6 +1,6 @@
 # 20261230-0917-live-extension-and-meetings Extend live shows and add meetings
 
-- **status**: implementing
+- **status**: completed
 - **createdAt**: 2026-12-30 09:17
 - **approvedAt**: 2026-12-30 09:20
 - **relatedTask**: 20261230-0917-realtime-network, 20261230-0917-low-delay-playback, 20261230-0917-playback-qualities, 20261230-0917-camera-effects, 20261230-0917-room-access, 20261230-0917-moderation, 20261230-0917-announcements-and-figures, 20261230-0917-clips-and-downloads, 20261230-0917-meeting-service, 20261230-0917-meeting-web
@@ -62,3 +62,4 @@ Service, web app, schema, Compose file, front and checks. Not included: review o
 
 - The product owner asked on 2026-12-30 for the requirements, the tasks, and the start of the coordination.
 - Approved with unattended merges into the local `main`. The features come first; the public ports are not opened, and everything that needs them is verified at the acceptance.
+- All ten tasks are merged on 2026-12-31. Open for the acceptance: milestone M7, co-hosting and meetings through the public ports, real devices, Safari and Firefox.
