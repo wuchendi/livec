@@ -19,6 +19,7 @@ import { PageHeader } from '@/shared/components/shell/layout/page-header'
 import { buttonVariants } from '@/shared/components/ui/button'
 import { explain } from '@/shared/lib/explain'
 import { cn } from '@/shared/lib/utils'
+import { Countdown } from './countdown'
 
 function waitingText({ status, end_reason }: Room) {
   switch (status) {
@@ -138,6 +139,11 @@ function Screen({
           qualities={qualities}
           choice={choice}
           onChoiceChange={setChoice}
+        />
+      ) : room?.announcement && room.status !== 'interrupted' ? (
+        <Countdown
+          announcement={room.announcement}
+          isPreparing={room.status === 'ready'}
         />
       ) : (
         <p

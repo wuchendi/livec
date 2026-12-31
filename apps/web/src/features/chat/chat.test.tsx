@@ -250,6 +250,8 @@ test('the host chooses a pause between messages', async () => {
       ['PATCH /api/rooms/r1', { chat_pause_seconds: 60 }],
     ]),
   )
+  // Left open, it would cover the buttons of the messages
+  await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
 })
 
 test('viewers learn about the pause', async () => {

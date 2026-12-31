@@ -63,6 +63,8 @@ COMPOSITE=$(secret)
 obs "wrong&composite=$COMPOSITE"; rejected && pass "wrong key is rejected" || fail "wrong key"
 
 obs "$KEY"; expect "goes live" live 6
+# Somebody to count; long enough for two looks
+docker exec "$P-tools" curl -sN --max-time 12 "http://api:8080/api/rooms/$ROOM/messages?visitor=$(cat /proc/sys/kernel/random/uuid)" >/dev/null &
 playback=$(api GET "/api/rooms/$ROOM")
 flv=$(jq -r .playback.flv <<<"$playback") hls=$(jq -r .playback.hls <<<"$playback")
 sleep 3
@@ -77,6 +79,17 @@ for path in "/live/$ROOM/$((expires + 1))/$signature/$segment" "/live/$(cat /pro
   result=$(code "$path"); [[ $result = 40[14] ]] || fail "$path: $result"
 done
 pass "HLS files need a signature, and the media APIs are hidden"
+
+# Somebody read the list; then the first picture comes within seconds
+cover() { api GET /api/rooms | jq -r --arg room "$ROOM" '.[] | select(.id == $room) | .cover // empty'; }
+cover >/dev/null
+until_ok "a live room gets a picture" 8 'address=$(cover); [ -n "$address" ]'
+stranger() { curl_in -o /dev/null -w '%{http_code}' "http://front:8080$address"; }
+size=$(curl_in "http://front:8080$address" | docker exec -i "$P-api-1" ffmpeg -f mjpeg -i - -f null - 2>&1 | grep -m1 -oE 'mjpeg.* 480x270' || true)
+[ -n "$size" ] && pass "everybody in an open room gets the JPEG" || fail "picture: $(stranger)"
+api PATCH "/api/rooms/$ROOM" '{"access":"private"}'
+[ "$(stranger)" = 403 ] && [ "$(api_code GET "$address")" = 200 ] && pass "a stranger gets no picture of a private room" || fail "picture of a private room: $(stranger)"
+api PATCH "/api/rooms/$ROOM" '{"access":"open"}'
 
 curl_in http://api:8081/metrics | grep -qx 'livec_broadcasts{status="live"} 1' && pass "the service is measured" || fail "metrics"
 background='^livec_(reconcile_success_timestamp_seconds|recorder_success_timestamp_seconds|replay_failures_total|replays_waiting|recordings_free_bytes) [0-9]+$'
@@ -132,6 +145,9 @@ docker start "$P-srs-1" >/dev/null; sleep 2; obs "$KEY"; expect "resumes after t
 rejected && pass "ending disconnects the publisher" || fail "publisher still connected"
 [ "$(status)" = ended ] && pass "broadcast stays ended" || fail "status after ending: $(status)"
 obs "$KEY"; rejected && pass "publisher cannot return" || fail "publisher returned"
+figures=$(api GET "/api/rooms/$ROOM/figures")
+jq -e 'length == 1 and (.[0] | .duration_ms > 0 and .peak >= 1 and .watched_ms > 0)' <<<"$figures" >/dev/null \
+  && pass "the broadcast has figures, also after a restart" || fail "figures: $figures"
 
 # What the service refuses must be in no log and not in the audit log either
 refused() { # refused <code> <method> <path> <body>; through the front

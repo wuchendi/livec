@@ -31,7 +31,15 @@ const service = () =>
       if (request.endsWith('/recordings'))
         return [
           200,
-          [{ id: 'a', started_ms: 0, duration_ms: 1000, url: replayUrl }],
+          [
+            {
+              id: 'a',
+              started_ms: 0,
+              duration_ms: 1000,
+              url: replayUrl,
+              clips: [],
+            },
+          ],
         ]
       return read(request, room)
     }
@@ -270,8 +278,8 @@ it.each([
   room = { ...room, access }
   service()
   open('/')
-  const table = await screen.findByRole('table', { name: '房间' })
-  expect(await within(table).findByRole('img', { name: label })).toBeDefined()
+  const list = await screen.findByRole('list', { name: '房间' })
+  expect(await within(list).findByRole('img', { name: label })).toBeDefined()
   expect(screen.getAllByRole('img', { name: label })).toHaveLength(2)
 })
 

@@ -105,7 +105,8 @@ try {
     await gone(streamer.getByRole('dialog'));
   };
   const enter = async password => { await viewer.getByLabel('房间密码', { exact: true }).fill(password); await button(viewer, '进入').click(); };
-  const listed = async () => { await viewer.goto(SITE); await row(viewer, RUN).first().waitFor(); return row(viewer, LOCKED); };
+  const cards = text => viewer.getByRole('list', { name: '房间', exact: true }).getByRole('listitem').filter({ hasText: text });
+  const listed = async () => { await viewer.goto(SITE); await cards(RUN).first().waitFor(); return cards(LOCKED); };
   await protect('密码', 'rain');
   await viewer.goto(`${SITE}/rooms/${lockedRoom}`);
   await check('a room asks for its password', shows(viewer, '这个房间需要密码'));

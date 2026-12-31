@@ -5,7 +5,11 @@ use livec_api::modules::{
     room::{Access, Holder},
 };
 
-use super::{transcodes::Low, *};
+use super::{
+    clips::{add_clip, add_replay},
+    transcodes::Low,
+    *,
+};
 
 /// Somebody with cookies, as an address or a connection names them.
 #[derive(Clone, Default)]
@@ -49,7 +53,7 @@ async fn body(response: axum::response::Response) -> (StatusCode, Value) {
     (status, serde_json::from_slice(&bytes).unwrap_or_default())
 }
 
-async fn enter(app: &Arc<App>, room: Uuid, cookies: &str, ip: &str, password: &str) -> axum::response::Response {
+pub async fn enter(app: &Arc<App>, room: Uuid, cookies: &str, ip: &str, password: &str) -> axum::response::Response {
     let request = request("POST", &format!("/api/rooms/{room}/entry"), "").header("cookie", cookies).header("x-real-ip", ip);
     let body = json!({ "password": password }).to_string();
     public_router(app.clone()).oneshot(request.body(Body::from(body)).unwrap()).await.unwrap()
@@ -80,17 +84,27 @@ async fn follow(app: &Arc<App>, room: Uuid, viewer: &Viewer) -> axum::response::
     answer(app, "GET", &path, &viewer.cookies, json!({})).await
 }
 
-async fn change(app: &Arc<App>, room: Uuid, change: Value) {
+pub async fn change(app: &Arc<App>, room: Uuid, change: Value) {
     let (status, body) = send(app, "PATCH", &format!("/api/rooms/{room}"), "ann", change).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
 }
 
-async fn invite(app: &Arc<App>, room: Uuid, name: &str) {
+pub async fn invite(app: &Arc<App>, room: Uuid, name: &str) {
     assert!(app.store.invite(room, name, None).await.unwrap());
 }
 
-/// Every way in, with the answer to somebody who may enter, and whether it is only for users.
-async fn try_everything(app: &Arc<App>, room: Uuid, viewer: &Viewer) -> Vec<(&'static str, StatusCode, StatusCode, bool)> {
+/// Who may go a way into a room that they may enter.
+#[derive(Clone, Copy, PartialEq)]
+enum For {
+    All,
+    Users,
+    Hosts,
+}
+
+/// Every way in, with the answer to somebody who may go it, and who that is.
+async fn try_everything(app: &Arc<App>, room: Uuid, viewer: &Viewer) -> Vec<(&'static str, StatusCode, StatusCode, For)> {
+    let replay = add_replay(app, room).await;
+    let clip = add_clip(app, room, replay).await;
     let path = format!("/api/rooms/{room}");
     let call = async |method: &str, suffix: &str, body: Value| {
         answer(app, method, &format!("{path}{suffix}"), &viewer.cookies, body).await.status()
@@ -101,18 +115,26 @@ async fn try_everything(app: &Arc<App>, room: Uuid, viewer: &Viewer) -> Vec<(&'s
     let report = json!({ "playing_ms": 1, "stalled_ms": 0 });
     let (ok, done) = (StatusCode::OK, StatusCode::NO_CONTENT);
     vec![
-        ("detail", call("GET", "", json!({})).await, ok, false),
-        ("chat", follow(app, room, viewer).await.status(), ok, false),
-        ("post", call("POST", "/messages", json!({ "text": "a" })).await, done, true),
-        ("take back", call("DELETE", "/messages/0", json!({})).await, StatusCode::CONFLICT, true),
-        ("report", call("POST", "/reports", json!({ "reason": "a" })).await, done, true),
-        ("playback", call("POST", "/playback", report).await, done, false),
-        ("ask for a seat", call("POST", "/stage/seat", json!({})).await, done, true),
-        ("seat", call("GET", "/stage/seat", json!({})).await, ok, true),
-        ("replays", call("GET", "/recordings", json!({})).await, ok, true),
-        ("live file", file(app, &app.signer.live(room, expires), &viewer.cookies).await, done, false),
-        ("replay file", file(app, &app.signer.replay(room, Uuid::new_v4(), expires), &viewer.cookies).await, done, false),
-        ("player", played, ok, false),
+        ("detail", call("GET", "", json!({})).await, ok, For::All),
+        ("cover", call("GET", "/cover", json!({})).await, ok, For::All),
+        ("chat", follow(app, room, viewer).await.status(), ok, For::All),
+        ("post", call("POST", "/messages", json!({ "text": "a" })).await, done, For::Users),
+        ("take back", call("DELETE", "/messages/0", json!({})).await, StatusCode::CONFLICT, For::Users),
+        ("report", call("POST", "/reports", json!({ "reason": "a" })).await, done, For::Users),
+        ("playback", call("POST", "/playback", report).await, done, For::All),
+        ("ask for a seat", call("POST", "/stage/seat", json!({})).await, done, For::Users),
+        ("seat", call("GET", "/stage/seat", json!({})).await, ok, For::Users),
+        ("replays", call("GET", "/recordings", json!({})).await, ok, For::Users),
+        ("live file", file(app, &app.signer.live(room, expires), &viewer.cookies).await, done, For::All),
+        ("replay file", file(app, &app.signer.replay(room, Uuid::new_v4(), expires), &viewer.cookies).await, done, For::All),
+        ("clip file", file(app, &app.signer.clip(room, clip, expires), &viewer.cookies).await, done, For::All),
+        ("replay as MP4", file(app, &app.signer.download(room, replay, expires), &viewer.cookies).await, done, For::Hosts),
+        ("clip as MP4", file(app, &app.signer.download(room, clip, expires), &viewer.cookies).await, done, For::Hosts),
+        ("state of a replay file", call("GET", &format!("/recordings/{replay}/file"), json!({})).await, ok, For::Hosts),
+        ("state of a clip file", call("GET", &format!("/clips/{clip}/file"), json!({})).await, ok, For::Hosts),
+        ("rename a clip", call("PATCH", &format!("/clips/{clip}"), json!({ "name": "b" })).await, done, For::Hosts),
+        ("delete a clip", call("DELETE", &format!("/clips/{clip}"), json!({})).await, done, For::Hosts),
+        ("player", played, ok, For::All),
     ]
 }
 
@@ -132,6 +154,7 @@ async fn every_way_in_follows_the_rule(pool: PgPool) {
         assert_eq!(status, StatusCode::CREATED);
         let room: Uuid = created["id"].as_str().unwrap().parse().unwrap();
         invite(&app, room, "ivy").await;
+        app.store.set_cover(room, b"jpeg", &by(ann)).await.unwrap();
         app.store.create_broadcast(room, None).await.unwrap().unwrap();
 
         let (guest, viewer) = (Viewer::guest(), Viewer::user("vic", vic));
@@ -147,11 +170,14 @@ async fn every_way_in_follows_the_rule(pool: PgPool) {
             viewers.push((viewer.with_pass(&app, room, "open sesame").await, true));
         }
         for (viewer, may_enter) in viewers {
-            for (way, status, success, needs_user) in try_everything(&app, room, &viewer).await {
+            let is_host = ["ann", "adm"].contains(&viewer.name);
+            for (way, status, success, who) in try_everything(&app, room, &viewer).await {
+                // The front asks about a file of a closed room, and then the room refuses first
+                let is_closed_file = way.ends_with("MP4") && !may_enter;
                 let expected = match may_enter {
-                    _ if needs_user && viewer.user.is_none() => StatusCode::UNAUTHORIZED,
-                    true => success,
-                    false => StatusCode::FORBIDDEN,
+                    _ if who != For::All && viewer.user.is_none() && !is_closed_file => StatusCode::UNAUTHORIZED,
+                    true if who != For::Hosts || is_host => success,
+                    _ => StatusCode::FORBIDDEN,
                 };
                 assert_eq!(status, expected, "{way} of {} in {access:?}, pass: {}", viewer.name, viewer.has_pass);
             }
@@ -358,7 +384,10 @@ async fn hosts_invite_users(pool: PgPool) {
 struct Watching {
     viewer: Viewer,
     hls: String,
-    replay: Option<String>,
+    /// Addresses of the replay and its clip.
+    replays: Vec<String>,
+    /// Addresses of MP4 files, for hosts.
+    downloads: Vec<String>,
     chat: Follower,
     seat: Option<Uuid>,
 }
@@ -379,7 +408,8 @@ impl Show {
         let (room, _) = add_live(&app.store, ann, Mode::Cohost).await;
         app.store.end_broadcast(room, &by(ann)).await.unwrap();
         let recorded = app.store.unrecorded_broadcasts().await.unwrap();
-        app.store.save_recording(&recorded[0], Some(1000), 0).await.unwrap();
+        app.store.save_recording(&recorded[0], Some(10_000), 0).await.unwrap();
+        add_clip(&app, room, recorded[0].id).await;
         let broadcast = app.store.create_broadcast(room, None).await.unwrap().unwrap();
         app.store.set_composite_key(broadcast, "composite").await.unwrap();
         assert!(app.store.accept_publisher(room, "c", PublishCredential::Composite("composite")).await.unwrap());
@@ -402,7 +432,14 @@ impl Show {
         let flv = detail["playback"]["flv"].as_str().unwrap();
         assert!(play(&self.app, viewer.name, self.room, flv).await, "{}", viewer.name);
         self.list(viewer.name, true);
-        let replay = get(&format!("{path}/recordings")).await[0]["url"].as_str().map(String::from);
+        // Guests get no list
+        let list = get(&format!("{path}/recordings")).await;
+        let replay = &list[0];
+        let clip = &replay["clips"][0];
+        let replays = [&replay["url"], &clip["url"]].into_iter().filter_map(|url| url.as_str().map(String::from)).collect();
+        let is_host = detail["room"]["can_manage"] == true;
+        let ids = [&replay["id"], &clip["id"]].into_iter().filter(|_| is_host).map(|id| id.as_str().unwrap().parse().unwrap());
+        let downloads = ids.map(|id| self.app.signer.download(self.room, id, unix_now() + 60)).collect();
         let mut chat = Follower(follow(&self.app, self.room, &viewer).await.into_body().into_data_stream());
         assert_eq!(chat.next().await["type"], "history");
         let mut seat = None;
@@ -414,7 +451,7 @@ impl Show {
             seat = Some(id);
         }
         let hls = detail["playback"]["hls"].as_str().unwrap().to_owned();
-        let mut watching = Watching { viewer, hls, replay, chat, seat };
+        let mut watching = Watching { viewer, hls, replays, downloads, chat, seat };
         self.expect(&mut watching, true).await;
         watching
     }
@@ -431,10 +468,10 @@ impl Show {
 
     /// Checks that the viewer still has everything, or nothing.
     async fn expect(&self, watching: &mut Watching, has_access: bool) {
-        let Watching { viewer, hls, replay, chat, seat } = watching;
+        let Watching { viewer, hls, replays, downloads, chat, seat } = watching;
         let name = viewer.name;
         assert_eq!(self.disconnected().contains(&name.to_owned()), !has_access, "player of {name}");
-        for path in replay.iter().chain([&*hls]) {
+        for path in replays.iter().chain(&*downloads).chain([&*hls]) {
             assert_eq!(file(&self.app, path, &viewer.cookies).await.is_success(), has_access, "{path} for {name}");
         }
         if has_access {
@@ -701,6 +738,38 @@ async fn users_who_lose_their_rights_lose_closed_rooms(pool: PgPool) {
     show.round().await;
     for watching in &mut lost {
         show.expect(watching, false).await;
+    }
+}
+
+#[sqlx::test]
+async fn hosts_who_lose_their_rights_lose_mp4_files(pool: PgPool) {
+    let show = Show::new(pool).await;
+    let (app, room) = (show.app.clone(), show.room);
+    let owner = app.store.room(room).unwrap().owner_id.unwrap();
+    let adm = show.user("adm", Role::Admin).await;
+    let ann = Viewer::user("ann", owner);
+    let Watching { downloads, replays, .. } = show.watch(adm.clone()).await;
+    assert_eq!((downloads.len(), replays.len()), (2, 2));
+    let tries = async |viewer: &Viewer, path: &str| file(&app, path, &viewer.cookies).await;
+    for path in &downloads {
+        assert_eq!(tries(&ann, path).await, StatusCode::NO_CONTENT);
+    }
+
+    // They may still watch the open room
+    app.store.update_user(adm.user.unwrap(), Some(Role::Viewer), None, None).await.unwrap().unwrap();
+    for path in &downloads {
+        assert_eq!(tries(&adm, path).await, StatusCode::FORBIDDEN);
+        assert_eq!(tries(&Viewer::guest(), path).await, StatusCode::UNAUTHORIZED);
+    }
+    for path in &replays {
+        assert_eq!(tries(&adm, path).await, StatusCode::NO_CONTENT);
+    }
+
+    // The second address of each kind is that of the clip
+    let clip = app.store.recordings(room).await.unwrap()[0].clips[0].id;
+    assert!(app.store.delete_clip(room, clip, None).await.unwrap());
+    for (path, status) in [(&downloads[0], 204), (&downloads[1], 404), (&replays[0], 204), (&replays[1], 404)] {
+        assert_eq!(tries(&ann, path).await.as_u16(), status, "{path} after the clip was deleted");
     }
 }
 

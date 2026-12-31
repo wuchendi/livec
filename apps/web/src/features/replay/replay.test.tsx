@@ -13,12 +13,14 @@ const READY: Recording = {
   started_ms: 0,
   duration_ms: 3_725_000,
   url: '/replay/a/1/s/index.m3u8',
+  clips: [],
 }
 const PREPARING: Recording = {
   id: 'b',
   started_ms: 0,
   duration_ms: null,
   url: null,
+  clips: [],
 }
 
 const offer = (...recordings: Recording[]) =>
@@ -53,7 +55,11 @@ it('uses one player at a time and starts it', async () => {
   play.mockResolvedValue()
   const view = render(
     <StrictMode>
-      <ReplayPlayer url="/replay/a" onFail={() => {}} />
+      <ReplayPlayer
+        url="/replay/a"
+        video={{ current: null }}
+        onFail={() => {}}
+      />
     </StrictMode>,
   )
   await waitFor(() => expect(play).toHaveBeenCalledOnce())

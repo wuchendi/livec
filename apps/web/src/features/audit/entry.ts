@@ -7,7 +7,7 @@ import type { ChannelKind } from '@/features/notifications/api'
 import { KIND_LABELS } from '@/features/notifications/api'
 import type { Access, Mode } from '@/features/rooms/api'
 import { ACCESS_LABELS, MODE_LABELS } from '@/features/rooms/api'
-import { formatDuration } from '@/shared/lib/format'
+import { formatDate, formatDuration } from '@/shared/lib/format'
 
 export interface Entry {
   id: number
@@ -33,11 +33,17 @@ export interface Entry {
     guest?: string
     status?: string
     user?: string | null
+    /** A message, or the text of an announcement. */
     text?: string
+    /** Announced time. */
+    at_ms?: number
     role?: Role
     is_password_reset?: boolean
     reason?: string
     duration_ms?: number | null
+    /** Range of a clip in its replay. */
+    start_ms?: number
+    end_ms?: number
     /** Recorded files that a replay lacks. */
     missing_parts?: number
     channel?: ChannelKind
@@ -62,6 +68,7 @@ export const KINDS = {
   room: '房间',
   chat: '聊天',
   replay: '回放',
+  clip: '片段',
   user: '用户',
   notification: '通知',
   report: '举报',
@@ -79,6 +86,10 @@ const ACTIONS: Record<string, string> = {
   'room.reset_key': '重置推流码',
   'room.invite': '邀请用户',
   'room.uninvite': '取消邀请',
+  'room.cover': '设置封面',
+  'room.uncover': '移除封面',
+  'room.announce': '预告直播',
+  'room.unannounce': '取消预告',
   'room.refuse_password': '房间密码被拒',
   'broadcast.start': '开始直播',
   'broadcast.connect': '推流接入',
@@ -98,6 +109,9 @@ const ACTIONS: Record<string, string> = {
   'replay.ready': '回放生成',
   'replay.fail': '回放生成失败',
   'replay.delete': '回放删除',
+  'clip.create': '剪辑片段',
+  'clip.rename': '重命名片段',
+  'clip.delete': '删除片段',
   'user.create': '新建用户',
   'user.update': '修改用户',
   'user.ban': '封禁用户',
@@ -153,7 +167,7 @@ export const actorText = ({ actor, action }: Entry) =>
     ? '未登录'
     : '系统')
 
-export function detailText({ detail }: Entry): string {
+export function detailText({ action, detail }: Entry): string {
   if (!detail) return '—'
   const changes = Object.entries(detail.changes ?? {}).map(
     ([field, [old, now]]) => {
@@ -169,7 +183,9 @@ export function detailText({ detail }: Entry): string {
   const parts = [
     detail.reason && `原因：${REASONS[detail.reason] ?? detail.reason}`,
     detail.user && `用户：${detail.user}`,
-    detail.text && `消息：${detail.text}`,
+    detail.at_ms && `开播时间：${formatDate(detail.at_ms)}`,
+    detail.text &&
+      `${action === 'room.announce' ? '内容' : '消息'}：${detail.text}`,
     detail.role && `身份：${ROLE_LABELS[detail.role]}`,
     detail.is_password_reset && '重置了密码',
     detail.guest && `嘉宾：${detail.guest}`,
@@ -178,6 +194,8 @@ export function detailText({ detail }: Entry): string {
     detail.access && `访问权限：${ACCESS_LABELS[detail.access]}`,
     detail.source && `来源：${SOURCES[detail.source] ?? detail.source}`,
     detail.duration_ms && `时长：${formatDuration(detail.duration_ms)}`,
+    detail.end_ms !== undefined &&
+      `范围：${formatDuration(detail.start_ms ?? 0)} 到 ${formatDuration(detail.end_ms)}`,
     detail.missing_parts && `缺少片段：${detail.missing_parts} 个`,
     detail.channel && `通道：${KIND_LABELS[detail.channel]}`,
     detail.kind && `对象：${REPORT_KINDS[detail.kind]}`,

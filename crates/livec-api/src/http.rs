@@ -27,7 +27,7 @@ use crate::{
     error::ApiError,
     kit::client::Client,
     modules::{
-        account, audit, broadcast, chat, hook, notification, playback, recording, report,
+        account, audit, broadcast, chat, cover, figure, hook, notification, playback, recording, report,
         room::{self, Room},
         stage, word,
     },
@@ -37,6 +37,8 @@ const REQUEST_SECONDS: u64 = 10;
 const MAX_BODY: usize = 64 * 1024;
 /// The longest list of blocked words has about 200 KB.
 const MAX_WORDS_BODY: usize = 256 * 1024;
+/// The web app shrinks pictures before it sends them.
+const MAX_COVER_BODY: usize = 2 * 1024 * 1024;
 
 pub fn public_router(app: Arc<App>) -> Router {
     // Both read the body, so the limit of its size is outside
@@ -50,6 +52,7 @@ pub fn public_router(app: Arc<App>) -> Router {
         .merge(audit::router())
         .merge(broadcast::router())
         .merge(chat::router())
+        .merge(figure::router())
         .merge(notification::router())
         .merge(playback::router())
         .merge(recording::router())
@@ -58,6 +61,7 @@ pub fn public_router(app: Arc<App>) -> Router {
         .merge(stage::router());
     change(routes, MAX_BODY)
         .merge(change(word::router(), MAX_WORDS_BODY))
+        .merge(change(cover::router(), MAX_COVER_BODY))
         .with_state(app.clone())
         .layer(middleware::from_fn(limit_time))
         .layer(middleware::from_fn(auth::refuse_other_sites))

@@ -4,6 +4,8 @@ pub mod account;
 pub mod audit;
 pub mod broadcast;
 pub mod chat;
+pub mod cover;
+pub mod figure;
 pub mod hook;
 pub mod notification;
 pub mod playback;

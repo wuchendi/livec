@@ -109,7 +109,7 @@ test('streamers manage only their own rooms', async () => {
   expect(screen.queryByText('别人的')).toBeNull()
   expect(screen.queryByRole('link', { name: '用户' })).toBeNull()
   await router.navigate({ to: '/' })
-  await screen.findByRole('row', { name: /别人的/ })
+  await screen.findByRole('link', { name: /别人的.*未开播/ })
   await router.navigate({ to: '/studio/$roomId', params: { roomId: 'r2' } })
   await screen.findByText('这是别人的房间')
 })

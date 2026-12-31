@@ -19,8 +19,10 @@ use crate::{
         account::User,
         audit::Subject,
         chat::Presence,
+        cover::{Covers, Taking},
         notification::{Alertmanager, Sender},
         playback::{Transcoder, Transcoding},
+        recording::{Exporter, Exporting},
         room::Mode,
     },
     servers::livekit::LiveKit,
@@ -41,12 +43,16 @@ pub struct Config {
     /// This installation offers co-hosting.
     pub has_cohost: bool,
     pub transcoding: Transcoding,
+    pub taking: Taking,
+    pub exporting: Exporting,
 }
 
 pub struct App {
     pub store: Store,
     pub signer: PlaybackSigner,
     pub transcoder: Arc<Transcoder>,
+    pub covers: Covers,
+    pub exporter: Exporter,
     pub wake: Arc<Notify>,
     /// Ends the open chats, which would otherwise keep the service from stopping.
     pub stop: CancellationToken,
@@ -90,6 +96,8 @@ impl App {
             stage,
             signer: PlaybackSigner::new(&config.playback_secret),
             transcoder: Arc::new(Transcoder::new(config.transcoding)),
+            covers: Covers::new(config.taking),
+            exporter: Exporter::new(config.exporting),
             wake: Arc::new(Notify::new()),
             stop: CancellationToken::new(),
             changes: TaskTracker::new(),

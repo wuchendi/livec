@@ -11,6 +11,8 @@ pub enum Event {
     AlertFiring,
     #[serde(rename = "alert.resolved")]
     AlertResolved,
+    #[serde(rename = "broadcast.remind")]
+    Remind,
     #[serde(rename = "broadcast.live")]
     Live,
     #[serde(rename = "broadcast.interrupt")]
@@ -35,6 +37,7 @@ impl Event {
         match self {
             Self::AlertFiring => "🔴 告警",
             Self::AlertResolved => "🟢 告警恢复",
+            Self::Remind => "⏰ 直播即将开始",
             Self::Live => "▶️ 开始直播",
             Self::Interrupt => "⚠️ 直播中断",
             Self::Resume => "▶️ 直播恢复",
@@ -51,6 +54,8 @@ impl Event {
 pub struct NoticeRoom {
     pub id: Uuid,
     pub name: String,
+    #[serde(skip)]
+    pub owner_id: Option<Uuid>,
 }
 
 /// An event with its texts. Webhooks get it as it is.
@@ -76,7 +81,8 @@ impl Store {
         // A deleted room is of no interest any more
         let Some(room) = self.room(room) else { return };
         let text = detail.map_or_else(|| room.name.clone(), |detail| format!("{}，{detail}", room.name));
-        self.send_notice(Notice { room: Some(NoticeRoom { id: room.id, name: room.name }), ..Notice::new(event, text) });
+        let room = NoticeRoom { id: room.id, name: room.name, owner_id: room.owner_id };
+        self.send_notice(Notice { room: Some(room), ..Notice::new(event, text) });
     }
 }
 
