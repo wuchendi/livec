@@ -43,6 +43,7 @@ bash checks/alerts.sh        # configuration of Prometheus and Alertmanager, and
 bash checks/core.sh          # core flow against a real SRS
 bash checks/cohost.sh        # co-host show in a browser
 bash checks/meeting.sh       # meeting beside a co-host show in browsers, with failures of the network and the servers
+bash checks/meeting-load.sh  # delay, breaks and load of a meeting with 10 people for 10 min; not in CI, needs 8 cores to itself
 bash checks/effects.sh       # effects of camera and microphone in a browser
 bash checks/recording.sh     # recording, replay, clips and MP4 files
 bash checks/transcode.sh     # lower qualities: playback, limit, cost and delay
