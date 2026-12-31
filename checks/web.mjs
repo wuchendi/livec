@@ -142,9 +142,10 @@ await streamer.getByLabel('内容（选填）').fill('新年特别节目，'.rep
 await button(streamer, '保存').click();
 await check('a broadcast is announced', button(streamer, '取消预告').waitFor());
 const timer = viewer.getByRole('timer');
+// The announced time is cut to full minutes
 await check('the room page counts down', timer.waitFor().then(async () => {
   const first = await timer.textContent();
-  if (!/^00:(39|40):\d\d$/.test(first)) throw new Error(`it shows ${first}`);
+  if (!/^00:(38|39|40):\d\d$/.test(first)) throw new Error(`it shows ${first}`);
   await viewer.waitForFunction(first => document.querySelector('[role=timer]').textContent !== first, first, { timeout: 2000 });
 }));
 await check('both headers stay on one line', Promise.all([headerFits(streamer), headerFits(viewer)]));
