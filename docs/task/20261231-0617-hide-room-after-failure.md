@@ -1,6 +1,6 @@
 # 20261231-0617-hide-room-after-failure Hide the room when its background fails
 
-- **status**: in_progress
+- **status**: completed
 - **priority**: P1
 - **owner**: l1-h8pqhr7q-20261230092030
 - **createdAt**: 2026-12-31 06:17
@@ -28,3 +28,5 @@ Hiding the room when its background fails
 ## Notes
 
 A disabled copy of the camera would be black too, but LiveKit enables a track when it unmutes it.
+
+- complete: Verified in Chrome, also in a tab in the background. After an error inside the library that finds people, closing it blocked the page for good where the canvas in the page draws; that was so before and is repaired too. Not verified: Safari, Firefox, and failures of real graphics cards.

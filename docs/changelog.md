@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-31 08:45 [progress]
+
+When the chosen background fails during a broadcast, on the stage or in a meeting, the audience sees a black picture and still hears the sound, instead of seeing the room. The person is told and can choose another background or show the room. Who agreed to show the room before the start is not interrupted, and other effects still fall back to the plain camera. An error inside the library that finds people could also block the page of the streamer for good in browsers where the page itself draws the effects; it no longer does. This completes 20261231-0617-hide-room-after-failure.
+
+A shared screen that stands still is sent with at least 5 pictures per second where the browser can do that. Over HTTP-FLV, 10 viewers of such a screen had 1.1 to 1.3 s of delay before and have 0.6 to 0.8 s now. This completes 20261231-0352-still-picture-over-flv. Not verified: Safari and Firefox.
+
 ## 2026-12-31 06:07 [progress]
 
 Meetings: streamers and admins create meetings with a link and optionally a password. Up to 10 signed-in people meet with camera, microphone, effects and one shared screen at a time. The host mutes and removes people, locks the meeting, hands over the role and ends it for all. When the host leaves, the person who has been there longest takes over, and the creator gets the role back on return. The creator and admins cannot be removed. Meetings have the chat of the rooms, only for the people who are there and only for the current session. Meetings, messages and people can be reported, and the audit log records meetings. They need the profile `cohost`. Breaking: databases need a reset.
