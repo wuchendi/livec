@@ -18,6 +18,8 @@ pub enum ApiError {
     Refused(StatusCode, &'static str),
     #[error("database: {0}")]
     Database(#[from] sqlx::Error),
+    #[error("files: {0}")]
+    Files(#[from] std::io::Error),
     #[error("accounts: {0}")]
     Account(#[from] AccountError),
     #[error("stage server: {0}")]
@@ -34,6 +36,10 @@ impl ApiError {
     pub const ROOM_PRIVATE: Self = Self::Refused(StatusCode::FORBIDDEN, "room_private");
     pub const NO_ROOM: Self = Self::Refused(StatusCode::NOT_FOUND, "room_not_found");
     pub const NO_USER: Self = Self::Refused(StatusCode::NOT_FOUND, "user_not_found");
+    pub const UNKNOWN_BROADCAST: Self = Self::Refused(StatusCode::NOT_FOUND, "broadcast_not_found");
+    pub const NO_REPLAY: Self = Self::Refused(StatusCode::NOT_FOUND, "recording_not_found");
+    pub const NO_CLIP: Self = Self::Refused(StatusCode::NOT_FOUND, "clip_not_found");
+    pub const NO_COVER: Self = Self::Refused(StatusCode::NOT_FOUND, "cover_not_found");
     pub const NO_BROADCAST: Self = Self::conflict("no_broadcast");
     pub const TIMEOUT: Self = Self::Refused(StatusCode::SERVICE_UNAVAILABLE, "timeout");
     pub const INTERNAL: Self = Self::Refused(StatusCode::INTERNAL_SERVER_ERROR, "internal");

@@ -1,4 +1,5 @@
 export const EVENT_LABELS = {
+  'broadcast.remind': '开播提醒',
   'broadcast.live': '开始直播',
   'broadcast.interrupt': '直播中断',
   'broadcast.resume': '直播恢复',

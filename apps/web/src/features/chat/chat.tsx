@@ -204,7 +204,7 @@ function PauseMenu({ room }: { room: Room }) {
           }
         >
           {PAUSES.map((seconds) => (
-            <DropdownMenuRadioItem key={seconds} value={seconds}>
+            <DropdownMenuRadioItem key={seconds} value={seconds} closeOnClick>
               {pauseText(seconds)}
             </DropdownMenuRadioItem>
           ))}

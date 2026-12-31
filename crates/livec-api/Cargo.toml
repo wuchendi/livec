@@ -17,6 +17,7 @@ clap = { version = "4.6.10", features = ["derive", "env"] }
 futures-util = "0.3.34"
 hex = "0.4"
 hmac = "0.13.0"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 prometheus-client = "0.26.0"
 rand = "0.10.5"
 livekit-api = "0.12.3"

@@ -2,7 +2,9 @@
 
 use std::{collections::HashMap, time::Duration};
 
+use reqwest::StatusCode;
 use serde::Deserialize;
+use uuid::Uuid;
 
 #[derive(Debug, thiserror::Error)]
 pub enum MediaError {
@@ -35,12 +37,21 @@ pub struct Player {
     pub is_settled: bool,
 }
 
+/// The newest complete HLS segment of a broadcast, which begins with a keyframe.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Segment {
+    pub url: String,
+    pub duration: Duration,
+}
+
 pub trait Delivery: Send + Sync {
     /// Lists broadcasts that have a publisher, by stream name.
     fn live_streams(&self) -> impl Future<Output = Result<HashMap<String, LiveStream>, MediaError>> + Send;
     /// Lists lower qualities that are published, by stream name.
     fn transcodes(&self) -> impl Future<Output = Result<HashMap<String, Transcoded>, MediaError>> + Send;
     fn players(&self) -> impl Future<Output = Result<Vec<Player>, MediaError>> + Send;
+    /// Gives nothing until there is one.
+    fn last_segment(&self, room: Uuid) -> impl Future<Output = Result<Option<Segment>, MediaError>> + Send;
     fn disconnect(&self, client_id: &str) -> impl Future<Output = Result<(), MediaError>> + Send;
 }
 
@@ -118,6 +129,14 @@ impl Srs {
     }
 }
 
+/// Gives the duration in seconds and the name of the last segment in a playlist.
+fn last_entry(playlist: &str) -> Option<(f64, &str)> {
+    let mut lines = playlist.lines().rev().skip_while(|line| line.is_empty() || line.starts_with('#'));
+    let name = lines.next()?;
+    let seconds = lines.next()?.strip_prefix("#EXTINF:")?.split(',').next()?.parse().ok()?;
+    Some((seconds, name))
+}
+
 impl SrsStream {
     fn short_side(&self) -> Option<u32> {
         self.video.as_ref().map(|v| v.width.min(v.height)).filter(|side| *side > 0)
@@ -155,9 +174,35 @@ impl Delivery for Srs {
         Ok(players.map(|c| Player { client_id: c.id, stream: c.name, is_settled: c.alive >= SETTLED_SECONDS }).collect())
     }
 
+    async fn last_segment(&self, room: Uuid) -> Result<Option<Segment>, MediaError> {
+        let directory = format!("{}/live/{room}", self.base_url);
+        let answer = self.client.get(format!("{directory}/index.m3u8")).send().await?;
+        if answer.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        let playlist = answer.error_for_status()?.text().await?;
+        let Some((seconds, name)) = last_entry(&playlist) else { return Ok(None) };
+        let duration = Duration::try_from_secs_f64(seconds).map_err(|error| MediaError::Answer(error.to_string()))?;
+        Ok(Some(Segment { url: format!("{directory}/{name}"), duration }))
+    }
+
     async fn disconnect(&self, client_id: &str) -> Result<(), MediaError> {
         let url = format!("{}/api/v1/clients/{client_id}", self.base_url);
         self.client.delete(url).send().await?.error_for_status()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_last_segment_of_a_playlist() {
+        let head = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-TARGETDURATION:3\n";
+        assert_eq!(last_entry(head), None);
+        let playlist = format!("{head}#EXT-X-DISCONTINUITY\n#EXTINF:2.021, no desc\n0.ts\n#EXTINF:2.000, no desc\n1.ts\n");
+        assert_eq!(last_entry(&playlist), Some((2.0, "1.ts")));
+        assert_eq!(last_entry("#EXTINF:x, no desc\n1.ts\n"), None);
     }
 }

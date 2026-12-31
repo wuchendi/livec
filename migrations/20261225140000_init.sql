@@ -28,6 +28,11 @@ CREATE TABLE rooms (
     password_hash text,
     -- Missing until the streamer asks for a key
     stream_key_hash bytea,
+    -- When the next broadcast is announced for; the announcement stays here until something replaces or ends it
+    announced_for timestamptz,
+    announcement text NOT NULL DEFAULT '',
+    -- Nobody needs the reminder any more
+    is_reminded boolean NOT NULL DEFAULT false,
     created_at timestamptz NOT NULL DEFAULT now(),
     -- Deleted rooms keep their row because broadcasts refer to them
     deleted_at timestamptz,
@@ -43,6 +48,14 @@ CREATE TABLE room_invitations (
     PRIMARY KEY (room_id, user_id)
 );
 CREATE INDEX room_invitations_user ON room_invitations (user_id);
+
+-- Covers that hosts chose, as JPEG; deleted with their room
+CREATE TABLE room_covers (
+    room_id uuid PRIMARY KEY REFERENCES rooms (id),
+    -- Another one for each picture
+    version uuid NOT NULL,
+    picture bytea NOT NULL
+);
 
 CREATE TABLE broadcasts (
     id uuid PRIMARY KEY,
@@ -64,6 +77,17 @@ CREATE UNIQUE INDEX broadcasts_one_active ON broadcasts (room_id) WHERE status <
 CREATE UNIQUE INDEX broadcasts_one_active_per_owner ON broadcasts (owner_id) WHERE status <> 'ended';
 CREATE INDEX broadcasts_owner ON broadcasts (owner_id);
 CREATE INDEX broadcasts_latest ON broadcasts (room_id, created_at DESC);
+
+-- The audience in each minute of a broadcast, counted from live_at; minutes in which the service was down are missing
+CREATE TABLE broadcast_minutes (
+    broadcast_id uuid NOT NULL REFERENCES broadcasts (id),
+    minute integer NOT NULL,
+    -- Most people online at once
+    peak integer NOT NULL,
+    -- Time that all people together watched
+    watched_ms bigint NOT NULL,
+    PRIMARY KEY (broadcast_id, minute)
+);
 
 -- Single-use credentials for publishing from a browser
 CREATE TABLE whip_credentials (
@@ -93,6 +117,21 @@ CREATE TABLE recordings (
     created_at timestamptz NOT NULL DEFAULT now(),
     deleted_at timestamptz
 );
+
+-- Cut from a replay and deleted with it. Those without a result wait to be made
+CREATE TABLE clips (
+    id uuid PRIMARY KEY,
+    broadcast_id uuid NOT NULL REFERENCES recordings (broadcast_id),
+    name text NOT NULL,
+    -- The wanted range of the replay; the clip begins and ends at keyframes around it
+    start_ms bigint NOT NULL,
+    end_ms bigint NOT NULL,
+    -- Missing until it is made
+    duration_ms bigint,
+    is_failed boolean NOT NULL DEFAULT false,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX clips_broadcast ON clips (broadcast_id);
 
 CREATE TABLE messages (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -201,10 +240,13 @@ ALTER TABLE users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sessions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE rooms ENABLE ROW LEVEL SECURITY;
 ALTER TABLE room_invitations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE room_covers ENABLE ROW LEVEL SECURITY;
 ALTER TABLE broadcasts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE broadcast_minutes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE whip_credentials ENABLE ROW LEVEL SECURITY;
 ALTER TABLE stage_members ENABLE ROW LEVEL SECURITY;
 ALTER TABLE recordings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE clips ENABLE ROW LEVEL SECURITY;
 ALTER TABLE messages ENABLE ROW LEVEL SECURITY;
 ALTER TABLE mutes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE blocked_words ENABLE ROW LEVEL SECURITY;

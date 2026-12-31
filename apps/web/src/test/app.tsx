@@ -21,6 +21,9 @@ export const ROOM: Room = {
   status: null,
   end_reason: null,
   live_ms: null,
+  announcement: null,
+  cover: null,
+  has_cover: false,
   can_manage: true,
   owner: 'admin',
 }
@@ -80,7 +83,7 @@ export const read = (
   200,
   request.startsWith('GET /api/rooms?')
     ? [room]
-    : request.endsWith('/recordings') || request.endsWith('/mutes')
+    : /\/(recordings|mutes|figures)$/.test(request)
       ? []
       : detail(room, qualities),
 ]

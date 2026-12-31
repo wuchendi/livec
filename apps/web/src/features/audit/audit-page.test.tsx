@@ -54,6 +54,13 @@ test('lists what happened, page by page', async () => {
             detail: { reason: 'wrong_password', user: 'admin' },
           }),
           entry(23, 'new.action'),
+          entry(20, 'clip.create', {
+            detail: { name: '开场', start_ms: 0, end_ms: 65_000 },
+          }),
+          entry(19, 'clip.rename', {
+            detail: { changes: { name: ['开场', '片头'] } },
+          }),
+          entry(18, 'clip.delete', { detail: { name: '片头' } }),
           entry(21, 'notification.update', {
             detail: { channel: 'telegram', is_active: false },
           }),
@@ -72,6 +79,11 @@ test('lists what happened, page by page', async () => {
   await screen.findByText('拒绝上台')
   expect(screen.getByText('请嘉宾下台')).toBeTruthy()
   expect(screen.getByText('嘉宾：小红')).toBeTruthy()
+  expect(screen.getByText('剪辑片段')).toBeTruthy()
+  expect(screen.getByText('名称：开场，范围：0:00 到 1:05')).toBeTruthy()
+  expect(screen.getByText('重命名片段')).toBeTruthy()
+  expect(screen.getByText('名称：开场 → 片头')).toBeTruthy()
+  expect(screen.getByText('删除片段')).toBeTruthy()
   expect(
     screen.getByText('名称：viewer → 晚间节目，模式：单人直播 → 连麦直播'),
   ).toBeTruthy()
@@ -209,4 +221,27 @@ test('an expired session leads back to the sign-in', async () => {
   open('/audit')
   await screen.findByLabelText('用户名')
   expect(screen.queryByRole('navigation')).toBeNull()
+})
+
+test('explains covers and announcements', async () => {
+  const at_ms = new Date(2027, 0, 2, 20, 15).getTime()
+  serve((request) =>
+    request.startsWith('GET /api/audit')
+      ? page([
+          entry(5, 'room.uncover'),
+          entry(4, 'room.cover'),
+          entry(3, 'room.unannounce'),
+          entry(2, 'room.announce', { detail: { at_ms, text: '新年' } }),
+        ])
+      : read(request, ROOM),
+  )
+  open('/audit')
+  for (const text of [
+    '移除封面',
+    '设置封面',
+    '取消预告',
+    '预告直播',
+    '开播时间：2027/1/2 20:15:00，内容：新年',
+  ])
+    expect(await screen.findByText(text)).toBeTruthy()
 })

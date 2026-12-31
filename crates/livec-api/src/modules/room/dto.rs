@@ -5,10 +5,13 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{Access, Mode, Room};
-use crate::modules::{
-    account::User,
-    broadcast::{EndReason, Status},
+use super::{Access, Announcement, Mode, Room};
+use crate::{
+    kit::credential::unix_ms,
+    modules::{
+        account::User,
+        broadcast::{EndReason, Status},
+    },
 };
 
 #[derive(Serialize)]
@@ -25,15 +28,23 @@ pub struct RoomSummary {
     status: Option<Status>,
     end_reason: Option<EndReason>,
     live_ms: Option<i64>,
+    announcement: Option<Announcement>,
+    /// Address of the picture, for those who may enter. Changes with the picture.
+    cover: Option<String>,
+    /// It has a cover of its own, for those who manage the room.
+    has_cover: bool,
     can_manage: bool,
     /// Username, for those who manage the room.
     owner: Option<String>,
 }
 
 impl RoomSummary {
-    pub fn new(room: Room, user: Option<&User>, online: &HashMap<Uuid, usize>) -> Self {
+    pub fn new(room: Room, user: Option<&User>, online: &HashMap<Uuid, usize>, cover: Option<String>) -> Self {
         let can_manage = user.is_some_and(|user| user.can_manage(room.owner_id));
         Self {
+            announcement: room.announcement(unix_ms()),
+            cover,
+            has_cover: can_manage && room.cover.is_some(),
             id: room.id,
             name: room.name,
             mode: room.mode,
@@ -88,6 +99,12 @@ pub struct RoomChange {
     pub access: Option<Access>,
     /// A new password, for a room that has one or gets `access` with it.
     pub password: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct NewAnnouncement {
+    pub at_ms: i64,
+    pub text: Option<String>,
 }
 
 #[derive(Deserialize)]

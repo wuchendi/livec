@@ -7,6 +7,7 @@ import { Label } from '@/shared/components/ui/label'
 import { Textarea } from '@/shared/components/ui/textarea'
 import type { Access, Mode, Room, RoomValues } from './api'
 import { ACCESS_LABELS, isActive, MODE_LABELS } from './api'
+import { CoverField } from './cover-field'
 
 const ACCESS_HINTS: Record<Access, string> = {
   open: '有链接的人都可以进入',
@@ -113,6 +114,7 @@ export function RoomDialog({ trigger, room, onSubmit }: Props) {
           placeholder="直播内容、开播时间等，观众会在画面下方看到"
         />
       </div>
+      {room && <CoverField room={room} />}
     </FormDialog>
   )
 }

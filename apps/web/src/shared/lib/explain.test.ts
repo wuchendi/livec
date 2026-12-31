@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { explain } from './explain'
+import { explain, explainCode } from './explain'
 import { HttpError } from './http'
 
 it.each([
@@ -9,6 +9,7 @@ it.each([
     '主播的另一个房间还在直播，请先结束那一场',
   ],
   [new HttpError(401, 'signed_out'), '登录已过期，请重新登录'],
+  [new HttpError(413, ''), '文件太大了，请换一个小一点的'],
   [new HttpError(502, 'Service unavailable'), '服务暂时不可用，请稍后再试'],
   [
     new DOMException('', 'NotAllowedError'),
@@ -16,3 +17,23 @@ it.each([
   ],
   [new TypeError('Failed to fetch'), '连接失败，请检查网络后再试'],
 ])('explains %s', (error, text) => expect(explain(error)).toBe(text))
+
+it.each([
+  'invalid_time',
+  'invalid_announcement',
+  'invalid_picture',
+  'cover_not_found',
+  'broadcast_not_found',
+  'recording_not_found',
+  'clip_not_found',
+  'invalid_range',
+  'clip_too_short',
+  'too_many_clips',
+  'clips_waiting',
+  'files_waiting',
+  'disk_full',
+  'mixed_sound',
+  'conversion_failed',
+])('has a text for %s', (code) =>
+  expect(explainCode(code)).not.toBe(explainCode('unknown')),
+)

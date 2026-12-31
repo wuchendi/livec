@@ -63,7 +63,7 @@ it('signs in and out', async () => {
   await user.clear(screen.getByLabelText('密码'))
   await user.type(screen.getByLabelText('密码'), 'pass')
   await user.click(screen.getByRole('button', { name: '登录' }))
-  expect(await screen.findByRole('table', { name: '房间' })).toBeDefined()
+  expect(await screen.findByRole('list', { name: '房间' })).toBeDefined()
   await user.click(screen.getByRole('button', { name: '我的账号' }))
   await user.click(await screen.findByRole('menuitem', { name: '退出登录' }))
   await screen.findByLabelText('用户名')

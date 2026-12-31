@@ -1,7 +1,7 @@
 import { writeFileSync } from 'node:fs';
 import { button, call, check, confirm, createRoom, link, open, picture, plays, row, say, shows, signIn, SITE } from './browser.mjs';
 
-const ORIGINAL = `check ${Date.now()}`, NAME = `${ORIGINAL} renamed`;
+const RUN = `check ${Date.now()}`, ORIGINAL = `${RUN} with a name that is too long for the header of a phone`, NAME = `${RUN} renamed`;
 const streamer = await open('streamer'), viewer = await open('viewer'), guest = await open('guest', true);
 
 // Statistics tell what arrives over WHEP, also in a tab behind another one
@@ -98,12 +98,87 @@ const saysQuality = (page, text, seconds = 15) => page.getByRole('button', { nam
 const showsLines = (page, lines, seconds = 20) => page.waitForFunction(lines => document.querySelector('video')?.videoHeight === lines, lines, { timeout: seconds * 1000 });
 const choose = async (page, name) => { await menu(page).click(); await page.getByRole('menuitemradio', { name, exact: true }).click(); };
 
+/** Both widths, high enough for the whole page. The page stays wide. */
+const pictures = async (page, name, height = 1200) => {
+  for (const width of [360, 1280]) {
+    await page.setViewportSize({ width, height });
+    await picture(page, `${name}-${width}`);
+    if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)) throw new Error(`${name} is wider than ${width} px`);
+    // What is hidden for the eye can make the page scroll twice
+    if (await page.locator('[data-slot=page-header]').evaluate(e => { let n = 0; while ((e = e.parentElement)) n += e.scrollHeight > e.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(e).overflowY); return n > 1; })) throw new Error(`${name} scrolls twice`);
+  }
+};
+/** On a phone, the header has one line with all of its parts inside, and cuts off the name. */
+const headerFits = async page => {
+  await page.setViewportSize({ width: 360, height: 1200 });
+  const wrong = await page.locator('[data-slot=page-header]').evaluate(header => {
+    const box = header.getBoundingClientRect(), name = header.querySelector('h1 span'), online = header.querySelector('[title^=房间里的人数]');
+    return Object.entries({
+      'is higher': box.height > 48.5,
+      'breaks the count': online.getBoundingClientRect().height > 24,
+      'is too wide': header.scrollWidth > header.clientWidth || [...header.querySelectorAll('*')].some(e => e.getBoundingClientRect().right > box.right + 0.5),
+      'has parts over each other': header.querySelector('h1').getBoundingClientRect().right > header.querySelector('h1').nextElementSibling.getBoundingClientRect().left + 0.5,
+      'has no room for the name': name.clientWidth < 40,
+      'does not cut off the name': name.scrollWidth <= name.clientWidth,
+    }).filter(([, is]) => is).map(([text]) => text);
+  });
+  if (wrong.length) throw new Error(`the header ${wrong}`);
+};
+
 await signIn(streamer, '/studio');
 const room = await createRoom(streamer, ORIGINAL);
 await check('room created', button(streamer, '开始直播').waitFor());
 
 await viewer.goto(`${SITE}/rooms/${room}`);
 await check('viewer sees no broadcast', shows(viewer, '还没有开播'));
+await button(streamer, '预告直播').click();
+// Near enough for the first picture to end it
+const announced = await streamer.evaluate(() => {
+  const at = new Date(Date.now() + 40 * 60000);
+  return new Date(at - at.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+});
+await streamer.getByLabel('开播时间').fill(announced);
+await streamer.getByLabel('内容（选填）').fill('新年特别节目，'.repeat(14));
+await button(streamer, '保存').click();
+await check('a broadcast is announced', button(streamer, '取消预告').waitFor());
+const timer = viewer.getByRole('timer');
+await check('the room page counts down', timer.waitFor().then(async () => {
+  const first = await timer.textContent();
+  if (!/^00:(39|40):\d\d$/.test(first)) throw new Error(`it shows ${first}`);
+  await viewer.waitForFunction(first => document.querySelector('[role=timer]').textContent !== first, first, { timeout: 2000 });
+}));
+await check('both headers stay on one line', Promise.all([headerFits(streamer), headerFits(viewer)]));
+await check('the pages of an announced broadcast fit', pictures(viewer, 'web-countdown').then(() => pictures(streamer, 'web-announced')));
+await link(streamer, '主播台').click();
+await check('the table of rooms has the time', row(streamer, ORIGINAL).getByText(announced.slice(11)).waitFor());
+await row(streamer, ORIGINAL).getByRole('button', { name: /编辑/ }).click();
+// As large as from a phone
+const photo = await streamer.evaluate(() => {
+  const canvas = Object.assign(document.createElement('canvas'), { width: 4000, height: 3000 }), g = canvas.getContext('2d');
+  const colors = g.createLinearGradient(0, 0, 4000, 3000);
+  colors.addColorStop(0, '#e63'); colors.addColorStop(1, '#36c');
+  g.fillStyle = colors; g.fillRect(0, 0, 4000, 3000);
+  g.fillStyle = '#fff'; g.font = '600px sans-serif'; g.fillText('COVER', 900, 1700);
+  return canvas.toDataURL('image/png').split(',')[1];
+});
+await streamer.getByLabel('封面图片').setInputFiles({ name: 'photo.png', mimeType: 'image/png', buffer: Buffer.from(photo, 'base64') });
+/** The picture has arrived, in the size that the browser made of it. */
+const showsCover = image => image.waitFor().then(() => image.evaluate(async image => { await image.decode(); return `${image.naturalWidth}x${image.naturalHeight}`; })).then(size => {
+  if (size !== '960x720') throw new Error(`it has ${size}`);
+});
+await check('a large photo becomes the cover', showsCover(streamer.getByRole('img', { name: '现在的封面' })));
+await pictures(streamer, 'web-cover', 640);
+await streamer.setViewportSize({ width: 360, height: 640 });
+await check('a small phone reaches the end of the form', button(streamer, '保存').scrollIntoViewIfNeeded().then(() => button(streamer, '保存').evaluate(e => { const { top, bottom } = e.getBoundingClientRect(); if (top < 0 || bottom > innerHeight) throw new Error(`the button is at ${top}`); })));
+await streamer.setViewportSize({ width: 1280, height: 1200 });
+await viewer.goto(SITE);
+const card = viewer.getByRole('list', { name: '房间', exact: true }).getByRole('listitem').filter({ hasText: ORIGINAL });
+await check('the start page shows the cover and the time', Promise.all([showsCover(card.locator('img[src]')), card.getByText(announced.slice(11)).waitFor()]));
+await check('the start page fits', pictures(viewer, 'web-rooms'));
+await card.getByRole('link').focus();
+await viewer.keyboard.press('Enter');
+await check('a card opens with the keyboard', timer.waitFor());
+await streamer.goto(`${SITE}/studio/${room}`);
 await say(viewer, '几点开始');
 await check('people chat before the broadcast', shows(streamer, '几点开始'));
 await button(streamer, '开始直播').click();
@@ -259,16 +334,17 @@ if (isPrivate) {
 
 await button(streamer, '结束直播').click();
 await confirm(streamer, '结束直播');
+const figures = streamer.getByRole('table', { name: '以往的直播' });
 await check('viewer sees the end', Promise.all([shows(viewer, '直播已结束'), shows(viewer, /^直播结束 /)]));
-await viewer.getByRole('link', { name: /\d:\d\d/ }).click({ timeout: 40000 });
-await check('viewer watches the replay', plays(viewer));
-await check('replay continues in the part after the interruption', viewer.evaluate(async () => {
-  const video = document.querySelector('video');
-  video.currentTime = video.duration - 3;
-  await new Promise((resolve, reject) => { video.onended = resolve; setTimeout(() => reject(new Error(`stuck at ${video.currentTime} of ${video.duration}`)), 15000); });
-}));
-await picture(viewer, 'web-replay');
-
+// Everything about the room itself is done while the replay is prepared
+const replay = check('the replay is offered', viewer.getByRole('link', { name: /\d:\d\d/ }).click({ timeout: 40000 }));
+await check('the studio has figures of the broadcast', figures.getByRole('cell', { name: '1 人' }).waitFor().then(() => figures.getByRole('button').click()).then(() => streamer.getByRole('img', { name: /每分钟的在线人数，最高 1 人/ }).waitFor()));
+await streamer.getByText('每分钟的数字').click();
+await check('the page of the figures fits', pictures(streamer, 'web-figures', 1600));
+await streamer.emulateMedia({ colorScheme: 'dark' });
+await figures.scrollIntoViewIfNeeded();
+await picture(streamer, 'web-figures-dark');
+await streamer.emulateMedia({ colorScheme: null });
 await link(streamer, '主播台').click();
 await row(streamer, ORIGINAL).getByRole('button', { name: /编辑/ }).click();
 await streamer.getByLabel('房间名称').fill(NAME);
@@ -279,6 +355,60 @@ if (!cohost) await check('co-hosting cannot be chosen', streamer.getByRole('opti
 await streamer.getByRole('option', { name: mode }).click();
 await button(streamer, '保存').click();
 await check(cohost ? 'room renamed and switched to co-hosting' : 'room renamed', row(streamer, NAME).getByText(mode).waitFor());
+await replay;
+await check('viewer watches the replay', plays(viewer));
+await check('replay continues in the part after the interruption', viewer.evaluate(async () => {
+  const video = document.querySelector('video');
+  video.currentTime = video.duration - 3;
+  await new Promise((resolve, reject) => { video.onended = resolve; setTimeout(() => reject(new Error(`stuck at ${video.currentTime} of ${video.duration}`)), 15000); });
+}));
+await picture(viewer, 'web-replay');
+
+const CLIP = `clip ${RUN}`, seek = seconds => viewer.evaluate(seconds => { const v = document.querySelector('video'); v.pause(); v.currentTime = seconds; }, seconds);
+await seek(2);
+await button(viewer, '用当前位置作为开始').click();
+await seek(8);
+await button(viewer, '用当前位置作为结束').click();
+await viewer.getByLabel('片段名称').fill(CLIP);
+await button(viewer, '剪辑').click();
+const clip = viewer.getByRole('link', { name: CLIP });
+await check('a clip is cut from the replay', clip.waitFor({ timeout: 30000 }));
+// The longest texts of the page
+const replayFile = '**/recordings/*/file', clipFile = '**/clips/*/file';
+await viewer.route(replayFile, route => route.fulfill({ json: { state: 'preparing' } }));
+await viewer.route(clipFile, route => route.fulfill({ json: { state: 'failed', code: 'disk_full' } }));
+await viewer.reload();
+await check('files are prepared or have failed', Promise.all([shows(viewer, '正在准备 MP4'), shows(viewer, '服务器的磁盘空间不够')]));
+await check('the page of a replay fits', pictures(viewer, 'web-clips'));
+await viewer.unroute(replayFile);
+await viewer.unroute(clipFile);
+await viewer.reload();
+await clip.click();
+await viewer.waitForURL(/\/clips\/[0-9a-f-]{36}$/);
+const clipId = viewer.url().split('/').pop();
+await check('the clip plays at its own address', plays(viewer));
+await button(viewer, `重命名 ${CLIP}`).click();
+await viewer.getByLabel('片段名称').fill(`${CLIP} new`);
+await button(viewer, '保存').click();
+await check('clip renamed', viewer.getByRole('heading', { name: `${CLIP} new` }).waitFor());
+const downloads = await viewer.context().browser().newBrowserCDPSession();
+await downloads.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: '/tmp', eventsEnabled: true });
+const named = new Promise(resolve => downloads.on('Browser.downloadWillBegin', resolve));
+const loaded = new Promise((resolve, reject) => {
+  downloads.on('Browser.downloadProgress', d => { if (d.state === 'completed') resolve(d.receivedBytes); if (d.state === 'canceled') reject(new Error('canceled')); });
+  setTimeout(() => reject(new Error('no complete download')), 30000);
+});
+await button(viewer, `下载 ${CLIP} new`).click();
+await check('the MP4 file is downloaded with its name and size', loaded.then(async size => {
+  const { suggestedFilename } = await named, { bytes } = await call(viewer, 'GET', `/rooms/${room}/clips/${clipId}/file`);
+  console.log(`${suggestedFilename}: ${size} bytes`);
+  if (size !== bytes || !/^clip check \d+ new \d{4}-\d\d-\d\d \d\d-\d\d\.mp4$/.test(suggestedFilename)) throw new Error(`the service tells ${bytes} bytes`);
+}));
+await check('the page of a clip fits', pictures(viewer, 'web-clip'));
+await button(viewer, `删除 ${CLIP} new`).click();
+await confirm(viewer, '删除');
+await check('a deleted clip is gone', shows(viewer, '片段不存在或已删除'));
+
 await row(streamer, NAME).getByRole('button', { name: /删除/ }).click();
 await confirm(streamer, '删除');
 await check('room deleted', streamer.getByText(NAME).first().waitFor({ state: 'detached' }));

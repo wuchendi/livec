@@ -1,3 +1,5 @@
+import { noteServiceTime } from './clock'
+
 export class HttpError extends Error {
   constructor(
     readonly status: number,
@@ -8,7 +10,7 @@ export class HttpError extends Error {
   }
 }
 
-/** Sends a request to the service. Answers without a body give `undefined`. */
+/** Sends a request to the service, a file as it is and other bodies as JSON. Answers without a body give `undefined`. */
 export async function http<T = void>(
   method: string,
   path: string,
@@ -16,10 +18,14 @@ export async function http<T = void>(
 ): Promise<T> {
   const response = await fetch(`/api${path}`, {
     method,
-    headers:
-      body === undefined ? undefined : { 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
+    ...(body instanceof Blob
+      ? { body }
+      : body !== undefined && {
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        }),
   })
+  noteServiceTime(response.headers.get('Date'))
   const text = await response.text()
   if (!response.ok) throw new HttpError(response.status, errorCode(text))
   return (text ? JSON.parse(text) : undefined) as T

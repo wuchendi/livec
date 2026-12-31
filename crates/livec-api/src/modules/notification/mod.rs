@@ -1,6 +1,7 @@
 //! Tells people outside of the service about events, through channels that admins set up.
 
 mod alertmanager;
+mod browser;
 mod event;
 mod repo;
 mod send;
@@ -23,10 +24,11 @@ use uuid::Uuid;
 use super::hook::HookAuth;
 use crate::{
     app::{App, AppState},
-    auth::Admin,
+    auth::{Admin, Streamer},
     error::ApiError,
 };
 pub use alertmanager::Alertmanager;
+use browser::Browser;
 pub(crate) use event::duration_text;
 pub use event::{Event, Notice, NoticeRoom};
 use repo::PAGE;
@@ -229,12 +231,13 @@ async fn deliveries(_: Admin, State(app): AppState, Query(query): Query<Deliveri
     Ok(Json(json!({ "items": items, "total": total, "page_size": PAGE })))
 }
 
-/// What the browser of an admin shows.
-async fn follow(_: Admin, State(app): AppState) -> Sse<impl Stream<Item = Result<Line, Infallible>>> {
+/// What the browser of a user shows.
+async fn follow(Streamer(user): Streamer, State(app): AppState) -> Sse<impl Stream<Item = Result<Line, Infallible>>> {
     let end = Instant::now() + CONNECTION;
-    let notices = stream::unfold((app.sender.browsers.subscribe(), app.stop.clone()), move |(mut notices, stop)| async move {
-        let notice = stop.run_until_cancelled(timeout_at(end, notices.recv())).await?.ok()?.ok()?;
-        Some((Ok(Line::default().data(&*notice)), (notices, stop)))
+    let notices = stream::unfold((Browser::new(&app, user), app.stop.clone()), move |(mut browser, stop)| async move {
+        let notice = stop.run_until_cancelled(timeout_at(end, browser.next())).await?.ok()??;
+        let text = serde_json::to_string(&notice).unwrap_or_default();
+        Some((Ok(Line::default().data(text)), (browser, stop)))
     });
     Sse::new(notices).keep_alive(KeepAlive::new().interval(KEEP_ALIVE))
 }

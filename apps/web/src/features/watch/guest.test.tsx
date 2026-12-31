@@ -78,7 +78,7 @@ it.each(['//evil.test/', '/\\evil.test/', 'https://evil.test/', '/login'])(
     SESSION.isOpen = true
     serve((request) => read(request, ROOM))
     const router = open(`/login?from=${encodeURIComponent(from)}`)
-    await screen.findByRole('table', { name: '房间' })
+    await screen.findByRole('list', { name: '房间' })
     expect(router.state.location.href).toBe('/')
   },
 )
