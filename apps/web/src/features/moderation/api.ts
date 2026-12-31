@@ -6,7 +6,12 @@ import {
 } from '@tanstack/react-query'
 import { http } from '@/shared/lib/http'
 
-export const REPORT_KINDS = { room: '房间', message: '消息', user: '用户' }
+export const REPORT_KINDS = {
+  room: '房间',
+  meeting: '会议',
+  message: '消息',
+  user: '用户',
+}
 export type ReportKind = keyof typeof REPORT_KINDS
 
 export const OUTCOME_LABELS = { acted: '已处理', dismissed: '已驳回' }
@@ -17,8 +22,11 @@ export interface Report {
   id: number
   at_ms: number
   kind: ReportKind
-  /** The room may be deleted. */
-  room_id: string
+  /** Null for a meeting. The room may be deleted. */
+  room_id: string | null
+  /** Null for a room. */
+  meeting_id: string | null
+  /** Name of the room or meeting. */
   room: string
   /** The reported person or the author of the message; the id is missing once the user is deleted. */
   user_id: string | null
@@ -58,13 +66,13 @@ export function useSettleMutation() {
   })
 }
 
-/** A message or a person in a room, or without both the room itself. */
+/** A message or a person in a room or meeting, or without both the place itself. */
 export type Target = { message?: number; user?: string }
 
-export const useReportMutation = (roomId: string) =>
+export const useReportMutation = (path: string) =>
   useMutation({
     mutationFn: (report: Target & { reason: string }) =>
-      http('POST', `/rooms/${roomId}/reports`, report),
+      http('POST', `${path}/reports`, report),
   })
 
 const WORDS_KEY = ['blocked-words']

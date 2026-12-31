@@ -69,7 +69,7 @@ function Reports() {
       {data?.total === 0 && (
         <Notice
           title={state === 'open' ? '没有待处理的举报' : '没有处理记录'}
-          description="用户对房间、消息和其他用户的举报会显示在这里，保留 180 天。"
+          description="用户对房间、会议、消息和其他用户的举报会显示在这里，保留 180 天。"
         />
       )}
       {data && data.total > 0 && (

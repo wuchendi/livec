@@ -122,7 +122,7 @@ function UserActions({ user }: { user: User }) {
             />
           }
           title={`封禁用户“${user.username}”？`}
-          description="对方会立即退出登录、停止直播、离开连麦，解封之前不能再登录。"
+          description="对方会立即退出登录、停止直播、离开连麦和会议，解封之前不能再登录。"
           action="封禁"
           onConfirm={() => ban.mutate({ id: user.id, isBanned: true })}
         />
@@ -136,7 +136,7 @@ function UserActions({ user }: { user: User }) {
           />
         }
         title={`删除用户“${user.username}”？`}
-        description="对方会立即退出登录、停止直播、离开连麦，不能恢复。对方的房间会保留，只有管理员能管理。"
+        description="对方会立即退出登录、停止直播、离开连麦和会议，不能恢复。对方的房间会保留，只有管理员能管理。"
         action="删除"
         onConfirm={() => remove.mutate(user.id)}
       />

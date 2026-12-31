@@ -10,17 +10,20 @@ import type { Target } from './api'
 import { useReportMutation } from './api'
 
 interface Props {
-  roomId: string
+  /** Address of the room or meeting. */
+  path: string
   target: Target
+  /** What it is called when the target is the place itself. */
+  place?: string
   trigger?: ReactElement
   isOpen: boolean
   onOpenChange: (isOpen: boolean) => void
 }
 
 /** Asks for the reason of a report. */
-export function ReportDialog({ roomId, target, ...dialog }: Props) {
-  const report = useReportMutation(roomId)
-  const object = target.message ? '消息' : target.user ? '用户' : '房间'
+export function ReportDialog({ path, target, place, ...dialog }: Props) {
+  const report = useReportMutation(path)
+  const object = target.message ? '消息' : target.user ? '用户' : place
   return (
     <FormDialog
       {...dialog}
@@ -46,14 +49,15 @@ export function ReportDialog({ roomId, target, ...dialog }: Props) {
   )
 }
 
-/** The button on the page of a room. */
-export function ReportRoom({ roomId }: { roomId: string }) {
+/** The button on the page of a room or meeting. */
+export function ReportPlace({ path, place }: { path: string; place: string }) {
   const [isOpen, setIsOpen] = useState(false)
   return (
     <ReportDialog
-      roomId={roomId}
+      path={path}
       target={{}}
-      trigger={<IconButton label="举报房间" icon={FlagIcon} />}
+      place={place}
+      trigger={<IconButton label={`举报${place}`} icon={FlagIcon} />}
       isOpen={isOpen}
       onOpenChange={setIsOpen}
     />
