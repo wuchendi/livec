@@ -1,8 +1,8 @@
 # 20261231-0850-meeting-guests Let people without an account join meetings
 
-- **status**: draft
+- **status**: implementing
 - **createdAt**: 2026-12-31 08:50
-- **approvedAt**: (pending)
+- **approvedAt**: 2026-12-31 08:52
 - **relatedTask**: 20261231-0850-meeting-guests
 
 ## Context
@@ -18,6 +18,7 @@ Stays, host, screen, messages, mutes and reports refer to `users`. The page of a
 - A guest enters a name of 1 to 20 characters, which the blocked words check, then the password where there is one, and gets to the preparation. A reload keeps the same person. Guests have a mark beside their name everywhere, so nobody passes for a user.
 - Guests have camera, microphone, screen, chat and reports like everybody. They may come before the others. When the host leaves, signed-in people take over first, and the guest who has been there longest only when there are none.
 - The limits stay: 10 people, lock, removal, and joining by address for guests. Guests are deleted a day after the session; the audit log keeps the name and the address.
+- When the host presses the button to leave, a dialog asks first. Alone: end the meeting, which is the first choice, or only leave. With signed-in people: leave, which names who becomes host, or end it for all. With guests only: end it for all first, or leave it to them. Others leave without a question. Closing the page or losing the network keeps the present rules.
 - Creating meetings stays with streamers and admins.
 
 ## Risks
@@ -39,3 +40,4 @@ Schema, modules `meeting`, `chat`, `report`, `account` and `audit`, sign-in extr
 
 ## Annotations
 
+- The product owner approved the proposal with the dialog for leaving, and the reset of the development site afterwards.
