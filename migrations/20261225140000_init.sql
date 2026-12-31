@@ -15,8 +15,13 @@ CREATE TABLE sessions (
 );
 CREATE INDEX sessions_user ON sessions (user_id);
 
+-- Every room and every session of a meeting has one, with its own id
+CREATE TABLE chats (
+    id uuid PRIMARY KEY
+);
+
 CREATE TABLE rooms (
-    id uuid PRIMARY KEY,
+    id uuid PRIMARY KEY REFERENCES chats (id),
     -- Rooms of a deleted user stay, and only admins can manage them
     owner_id uuid REFERENCES users (id) ON DELETE SET NULL,
     name text NOT NULL,
@@ -124,7 +129,7 @@ CREATE INDEX meetings_creator ON meetings (creator_id);
 
 -- From the first person who joins until the end for all. Who changes one, or its stays, locks the row of the meeting
 CREATE TABLE meeting_sessions (
-    id uuid PRIMARY KEY,
+    id uuid PRIMARY KEY REFERENCES chats (id),
     meeting_id uuid NOT NULL REFERENCES meetings (id),
     -- Missing while nobody is there
     host_id uuid REFERENCES users (id) ON DELETE SET NULL,
@@ -182,7 +187,7 @@ CREATE INDEX clips_broadcast ON clips (broadcast_id);
 
 CREATE TABLE messages (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    room_id uuid NOT NULL REFERENCES rooms (id),
+    chat_id uuid NOT NULL REFERENCES chats (id),
     -- The others mark where a broadcast went live or ended; they have no user and no text
     kind text NOT NULL DEFAULT 'message' CHECK (kind IN ('message', 'live', 'ended')),
     user_id uuid REFERENCES users (id) ON DELETE SET NULL,
@@ -191,15 +196,15 @@ CREATE TABLE messages (
     text text NOT NULL DEFAULT '',
     created_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX messages_room ON messages (room_id, id);
+CREATE INDEX messages_chat ON messages (chat_id, id);
 CREATE INDEX messages_user ON messages (user_id);
 CREATE INDEX messages_created ON messages (created_at);
 
 CREATE TABLE mutes (
-    room_id uuid NOT NULL REFERENCES rooms (id),
+    chat_id uuid NOT NULL REFERENCES chats (id),
     user_id uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
     created_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (room_id, user_id)
+    PRIMARY KEY (chat_id, user_id)
 );
 CREATE INDEX mutes_user ON mutes (user_id);
 
@@ -212,8 +217,9 @@ CREATE TABLE blocked_words (
 CREATE TABLE reports (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     created_at timestamptz NOT NULL DEFAULT now(),
-    kind text NOT NULL CHECK (kind IN ('room', 'message', 'user')),
-    room_id uuid NOT NULL REFERENCES rooms (id),
+    kind text NOT NULL CHECK (kind IN ('room', 'meeting', 'message', 'user')),
+    chat_id uuid NOT NULL REFERENCES chats (id),
+    -- Name of the room or meeting
     room text NOT NULL,
     -- The reported person, or the author of the reported message
     user_id uuid REFERENCES users (id) ON DELETE SET NULL,
@@ -287,6 +293,7 @@ CREATE INDEX notification_deliveries_created ON notification_deliveries (created
 -- Hosted PostgreSQL may expose tables through a data API; without policies only the owner has access
 ALTER TABLE users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sessions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE chats ENABLE ROW LEVEL SECURITY;
 ALTER TABLE rooms ENABLE ROW LEVEL SECURITY;
 ALTER TABLE room_invitations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE room_covers ENABLE ROW LEVEL SECURITY;

@@ -194,7 +194,7 @@ async fn wrong_reports_are_refused(pool: PgPool) {
     let bob = add_user(&app, "bob", Role::Streamer).await;
     let other = app.store.create_room(bob, "other", Mode::Standard, "", None).await.unwrap();
     let id = message(&app, room, "vic", "a").await;
-    let live = sqlx::query("INSERT INTO messages (room_id, kind) VALUES ($1, 'live')");
+    let live = sqlx::query("INSERT INTO messages (chat_id, kind) VALUES ($1, 'live')");
     live.bind(room).execute(&app.store.pool).await.unwrap();
     let mark = app.store.messages(room).await.unwrap().last().unwrap().id;
     let mut notices = app.store.notices();

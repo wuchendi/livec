@@ -20,6 +20,7 @@ use uuid::Uuid;
 use super::{
     account::{Role, User},
     audit::Subject,
+    chat, report,
     room::valid_name,
 };
 use crate::{
@@ -30,6 +31,7 @@ use crate::{
 };
 use dto::{Entry, MeetingChange, MeetingDetail, NewMeeting, SessionChange, SessionDetail};
 use repo::{Meeting, MeetingEntry};
+pub use service::Session;
 pub(crate) use service::{check, take_stays};
 
 const INVALID_PASSWORD: &str = "invalid_meeting_password";
@@ -44,6 +46,8 @@ pub(crate) fn router(app: &Arc<App>) -> Router<Arc<App>> {
         .route("/api/meetings/{id}/people/{user}", delete(remove_person))
         .route("/api/meetings/{id}/people/{user}/mute", post(mute))
         .route("/api/meetings/{id}/screen", put(claim_screen).delete(release_screen))
+        .merge(chat::meeting_router())
+        .merge(report::meeting_router())
         .route_layer(from_fn_with_state(app.clone(), check_offer))
 }
 
