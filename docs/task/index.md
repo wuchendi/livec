@@ -74,3 +74,4 @@ Each task is a single line linking to its detail file. All detailed information 
 - [x] [**20261230-1325-frozen-flv-picture Notice an FLV picture that stands still**](20261230-1325-frozen-flv-picture.md) `P1`
 - [x] [**20261231-0352-still-picture-over-flv Keep a still picture playing over FLV**](20261231-0352-still-picture-over-flv.md) `P2`
 - [x] [**20261231-0617-hide-room-after-failure Hide the room when its background fails**](20261231-0617-hide-room-after-failure.md) `P1`
+- [ ] [**20261231-0850-meeting-guests Let people without an account join meetings**](20261231-0850-meeting-guests.md) `P1`
