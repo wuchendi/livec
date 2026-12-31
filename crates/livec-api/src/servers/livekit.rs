@@ -1,4 +1,5 @@
-//! Boundary to the server that connects the people on stage. A stage is named after its broadcast.
+//! Boundary to the server that connects the people on stage and in meetings. Its rooms are named after the broadcast or, for
+//! a session of a meeting, by `meeting_room`.
 
 use std::{collections::HashMap, time::Duration};
 
@@ -9,14 +10,41 @@ use livekit_api::{
         egress::{
             EgressClient, EgressListFilter, EgressListOptions, EgressOutput, RoomCompositeOptions, encoding::EncodingOptions,
         },
-        room::RoomClient,
+        room::{RoomClient, UpdateParticipantOptions},
     },
 };
-use livekit_protocol::{AudioCodec, EgressStatus, StreamOutput, StreamProtocol, TrackType, VideoCodec, participant_info};
+use livekit_protocol::{
+    AudioCodec, EgressStatus, ParticipantInfo, ParticipantPermission, StreamOutput, StreamProtocol, TrackSource, TrackType,
+    VideoCodec, participant_info,
+};
 use uuid::Uuid;
+
+use crate::modules::account::User;
 
 pub const HOST: &str = "host";
 const TOKEN_LIFETIME: Duration = Duration::from_secs(300);
+const MEETING_PREFIX: &str = "meeting-";
+
+/// Name of the room for a session of a meeting.
+pub fn meeting_room(session: Uuid) -> String {
+    format!("{MEETING_PREFIX}{session}")
+}
+
+/// All other rooms are stages.
+pub fn is_meeting(room: &str) -> bool {
+    room.starts_with(MEETING_PREFIX)
+}
+
+/// What somebody in a meeting may publish, with the names in tokens.
+fn meeting_sources(may_share: bool) -> impl Iterator<Item = (TrackSource, &'static str)> {
+    let sources = [
+        (TrackSource::Camera, "camera"),
+        (TrackSource::Microphone, "microphone"),
+        (TrackSource::ScreenShare, "screen_share"),
+        (TrackSource::ScreenShareAudio, "screen_share_audio"),
+    ];
+    sources.into_iter().take(if may_share { 4 } else { 2 })
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum StageError {
@@ -35,18 +63,25 @@ pub struct StageState {
     pub composites: Vec<String>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Person {
     pub identity: String,
     pub is_publishing: bool,
+    pub shares_screen: bool,
+    /// Has the right to share a screen because of `allow_screen`.
+    pub may_share: bool,
 }
 
 pub trait Stage: Send + Sync {
-    /// Lists all open stages by name.
-    fn stages(&self) -> impl Future<Output = Result<HashMap<String, StageState>, StageError>> + Send;
+    /// Lists the people in all open rooms by name, for stages and meetings.
+    fn rooms(&self) -> impl Future<Output = Result<HashMap<String, Vec<Person>>, StageError>> + Send;
+    /// Lists the running composites, each with the name of its stage.
+    fn composites(&self) -> impl Future<Output = Result<Vec<(String, String)>, StageError>> + Send;
     fn start_composite(&self, stage: Uuid, rtmp_url: String) -> impl Future<Output = Result<(), StageError>> + Send;
     fn stop_composite(&self, id: &str) -> impl Future<Output = Result<(), StageError>> + Send;
     fn remove(&self, stage: &str, identity: &str) -> impl Future<Output = Result<(), StageError>> + Send;
+    /// Gives somebody in a meeting the right to share a screen, or takes it away together with the screen.
+    fn allow_screen(&self, room: &str, identity: &str, is_allowed: bool) -> impl Future<Output = Result<(), StageError>> + Send;
     fn close(&self, stage: &str) -> impl Future<Output = Result<(), StageError>> + Send;
 }
 
@@ -62,7 +97,7 @@ impl LiveKit {
         Self { key, secret, url }
     }
 
-    fn rooms(&self) -> RoomClient {
+    fn client(&self) -> RoomClient {
         RoomClient::with_api_key(&self.url, &self.key, &self.secret)
             .with_failover(false)
             .with_request_timeout(Duration::from_secs(3))
@@ -76,7 +111,23 @@ impl LiveKit {
     }
 
     pub fn token(&self, stage: Uuid, identity: &str, name: &str) -> Result<String, StageError> {
-        let grants = VideoGrants { room_join: true, room: stage.to_string(), ..Default::default() };
+        self.sign(identity, name, VideoGrants { room_join: true, room: stage.to_string(), ..Default::default() })
+    }
+
+    /// Lets the user into a session, without messages and changes of the own data.
+    pub fn meeting_token(&self, session: Uuid, user: &User, may_share: bool) -> Result<String, StageError> {
+        let grants = VideoGrants {
+            room_join: true,
+            room: meeting_room(session),
+            can_publish_sources: meeting_sources(may_share).map(|(_, name)| name.into()).collect(),
+            can_publish_data: Some(false),
+            can_update_own_metadata: Some(false),
+            ..Default::default()
+        };
+        self.sign(&user.id.to_string(), &user.username, grants)
+    }
+
+    fn sign(&self, identity: &str, name: &str, grants: VideoGrants) -> Result<String, StageError> {
         Ok(AccessToken::with_api_key(&self.key, &self.secret)
             .with_identity(identity)
             .with_name(name)
@@ -85,45 +136,52 @@ impl LiveKit {
             .to_jwt()?)
     }
 
-    /// Mutes the microphone; returns false when the person has none on stage.
-    pub async fn mute(&self, stage: Uuid, identity: &str) -> Result<bool, StageError> {
-        let (rooms, stage) = (self.rooms(), stage.to_string());
-        let people = rooms.list_participants(&stage).await?;
+    /// Mutes the microphone; returns false when the person has none in this room.
+    pub async fn mute(&self, room: &str, identity: &str) -> Result<bool, StageError> {
+        let rooms = self.client();
+        let people = rooms.list_participants(room).await?;
         let tracks = people.into_iter().filter(|p| p.identity == identity).flat_map(|p| p.tracks);
         let mut found = false;
-        for track in tracks.filter(|t| t.r#type == TrackType::Audio as i32) {
-            rooms.mute_published_track(&stage, identity, &track.sid, true).await?;
+        for track in tracks.filter(|t| t.r#type == TrackType::Audio as i32 && t.source != TrackSource::ScreenShareAudio as i32) {
+            rooms.mute_published_track(room, identity, &track.sid, true).await?;
             found = true;
         }
         Ok(found)
     }
 }
 
+impl From<ParticipantInfo> for Person {
+    fn from(person: ParticipantInfo) -> Self {
+        let screen = TrackSource::ScreenShare as i32;
+        Self {
+            is_publishing: !person.tracks.is_empty(),
+            shares_screen: person.tracks.iter().any(|track| track.source == screen),
+            may_share: person.permission.is_some_and(|permission| permission.can_publish_sources.contains(&screen)),
+            identity: person.identity,
+        }
+    }
+}
+
 impl Stage for LiveKit {
-    async fn stages(&self) -> Result<HashMap<String, StageState>, StageError> {
-        let rooms = self.rooms();
-        let mut stages = HashMap::new();
-        for room in rooms.list_rooms(vec![]).await? {
-            let people = rooms.list_participants(&room.name).await?.into_iter();
+    async fn rooms(&self) -> Result<HashMap<String, Vec<Person>>, StageError> {
+        let client = self.client();
+        let mut rooms = HashMap::new();
+        for room in client.list_rooms(vec![]).await? {
+            let people = client.list_participants(&room.name).await?.into_iter();
             // The composite joins as a participant of another kind
-            let people = people
-                .filter(|p| {
-                    p.kind == participant_info::Kind::Standard as i32 && p.state != participant_info::State::Disconnected as i32
-                })
-                .map(|p| Person { identity: p.identity, is_publishing: !p.tracks.is_empty() })
-                .collect();
-            stages.insert(room.name, StageState { people, composites: vec![] });
+            let people = people.filter(|p| {
+                p.kind == participant_info::Kind::Standard as i32 && p.state != participant_info::State::Disconnected as i32
+            });
+            rooms.insert(room.name, people.map(Person::from).collect());
         }
-        if !stages.is_empty() {
-            let options = EgressListOptions { filter: EgressListFilter::All, active: true, page_token: None };
-            for egress in self.egress().list_egress(options).await? {
-                let running = [EgressStatus::EgressStarting as i32, EgressStatus::EgressActive as i32].contains(&egress.status);
-                if running && let Some(stage) = stages.get_mut(&egress.room_name) {
-                    stage.composites.push(egress.egress_id);
-                }
-            }
-        }
-        Ok(stages)
+        Ok(rooms)
+    }
+
+    async fn composites(&self) -> Result<Vec<(String, String)>, StageError> {
+        let options = EgressListOptions { filter: EgressListFilter::All, active: true, page_token: None };
+        let running = [EgressStatus::EgressStarting as i32, EgressStatus::EgressActive as i32];
+        let listed = self.egress().list_egress(options).await?.into_iter();
+        Ok(listed.filter(|egress| running.contains(&egress.status)).map(|egress| (egress.room_name, egress.egress_id)).collect())
     }
 
     async fn start_composite(&self, stage: Uuid, rtmp_url: String) -> Result<(), StageError> {
@@ -148,10 +206,22 @@ impl Stage for LiveKit {
     }
 
     async fn remove(&self, stage: &str, identity: &str) -> Result<(), StageError> {
-        Ok(self.rooms().remove_participant(stage, identity).await?)
+        Ok(self.client().remove_participant(stage, identity).await?)
+    }
+
+    async fn allow_screen(&self, room: &str, identity: &str, is_allowed: bool) -> Result<(), StageError> {
+        let permission = ParticipantPermission {
+            can_subscribe: true,
+            can_publish: true,
+            can_publish_sources: meeting_sources(is_allowed).map(|(source, _)| source as i32).collect(),
+            ..Default::default()
+        };
+        let options = UpdateParticipantOptions { permission: Some(permission), ..Default::default() };
+        self.client().update_participant(room, identity, options).await?;
+        Ok(())
     }
 
     async fn close(&self, stage: &str) -> Result<(), StageError> {
-        Ok(self.rooms().delete_room(stage).await?)
+        Ok(self.client().delete_room(stage).await?)
     }
 }

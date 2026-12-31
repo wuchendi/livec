@@ -1,18 +1,13 @@
 //! Who may enter a room.
 
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use uuid::Uuid;
 
 use super::Room;
 use crate::{
-    app::App,
     error::ApiError,
-    kit::{client::Client, credential::hash},
-    modules::{
-        account::{User, is_password},
-        audit::Subject,
-    },
+    kit::credential::hash,
+    modules::account::User,
     store::{Result, Store},
 };
 
@@ -90,30 +85,6 @@ impl Store {
 
     pub(crate) async fn admits(&self, room: Uuid, holder: &Holder) -> Result<bool> {
         Ok(self.admitted(&[(room, holder.clone())]).await? == [true])
-    }
-}
-
-impl App {
-    /// Gives a pass for the right password. Too many wrong ones pause the network of the client for a while.
-    pub(super) async fn enter(&self, room: &Room, password: &str, user: Option<&User>) -> std::result::Result<String, ApiError> {
-        let Some(password_hash) = &room.password_hash else { return Err(ApiError::conflict("no_room_password")) };
-        let refuse = async |reason| {
-            self.store.audit(user, "room.refuse_password", Subject::room(room.id).with(json!({ "reason": reason }))).await
-        };
-        let network = Client::current().network();
-        // Counting before the check also stops many attempts at once
-        if !self.entry_limit.allow(network) {
-            if self.entry_notice.allow(network) {
-                refuse("too_many_passwords").await;
-            }
-            return Err(ApiError::too_many("too_many_passwords"));
-        }
-        if !is_password(password, password_hash.clone()).await? {
-            refuse("wrong_password").await;
-            return Err(ApiError::invalid("wrong_room_password"));
-        }
-        self.entry_limit.take_back(&network);
-        Ok(self.signer.pass(room.id, password_hash))
     }
 }
 

@@ -18,12 +18,12 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{
-    account::{Role, User, hash_password},
+    account::{Role, User},
     playback::addresses,
 };
 use crate::{
     app::{App, AppState},
-    auth::{Host, Streamer, Visitor, holder, pass_header},
+    auth::{Host, Place, Streamer, Visitor, hash_entry_password, holder},
     error::ApiError,
     kit::{credential::unix_ms, limits::MAX_PAUSE},
 };
@@ -40,7 +40,7 @@ const LIST_LENGTH: usize = 100;
 /// How far ahead a broadcast can be announced.
 const ANNOUNCE_WITHIN_MS: i64 = 365 * 24 * 3_600_000;
 
-const INVALID_PASSWORD: ApiError = ApiError::invalid("invalid_room_password");
+const INVALID_PASSWORD: &str = "invalid_room_password";
 
 pub(crate) fn router() -> Router<Arc<App>> {
     Router::new()
@@ -86,12 +86,12 @@ async fn create(
     let description = valid_description(&room.description)?;
     app.check_mode(mode)?;
     if (room.access == Access::Password) != room.password.is_some() {
-        return Err(INVALID_PASSWORD);
+        return Err(ApiError::invalid(INVALID_PASSWORD));
     }
     for text in [name, description] {
         app.store.allowed(text).await?;
     }
-    let password_hash = hash_room_password(room.password.as_deref()).await?;
+    let password_hash = hash_entry_password(room.password.as_deref(), INVALID_PASSWORD).await?;
     let lock = (room.access, password_hash.as_deref());
     let id = app.store.create_room_with_access(user.id, name, mode, description, lock, Some(&user)).await?;
     Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
@@ -108,7 +108,7 @@ async fn update(
     for text in [name, description].into_iter().flatten() {
         app.store.allowed(text).await?;
     }
-    let password_hash = hash_room_password(change.password.as_deref()).await?;
+    let password_hash = hash_entry_password(change.password.as_deref(), INVALID_PASSWORD).await?;
     let edit = RoomEdit {
         name,
         mode: change.mode,
@@ -136,20 +136,12 @@ fn changed(result: &Changed) -> Result<StatusCode, ApiError> {
     match result {
         Changed::Yes => Ok(StatusCode::NO_CONTENT),
         Changed::Busy => Err(ApiError::conflict("broadcast_active")),
-        Changed::NoPassword => Err(INVALID_PASSWORD),
+        Changed::NoPassword => Err(ApiError::invalid(INVALID_PASSWORD)),
         Changed::NotFound => Err(ApiError::NO_ROOM),
     }
 }
 
-async fn hash_room_password(password: Option<&str>) -> Result<Option<String>, ApiError> {
-    match password {
-        Some(password) if !(4..=64).contains(&password.chars().count()) => Err(INVALID_PASSWORD),
-        Some(password) => Ok(Some(hash_password(password).await?)),
-        None => Ok(None),
-    }
-}
-
-fn valid_name(name: &str) -> Result<&str, ApiError> {
+pub(crate) fn valid_name(name: &str) -> Result<&str, ApiError> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > 100 { Err(ApiError::invalid("invalid_name")) } else { Ok(name) }
 }
@@ -194,8 +186,8 @@ async fn enter(
     Json(entry): Json<Entry>,
 ) -> Result<impl IntoResponse, ApiError> {
     let room = app.store.room(id).ok_or(ApiError::NO_ROOM)?;
-    let pass = app.enter(&room, &entry.password, user.as_ref()).await?;
-    Ok((StatusCode::NO_CONTENT, pass_header(id, &pass)))
+    let pass = app.enter(Place::Room(id), room.password_hash.as_deref(), &entry.password, user.as_ref()).await?;
+    Ok((StatusCode::NO_CONTENT, pass))
 }
 
 async fn list_invited(_: Host, State(app): AppState, Path(id): Path<Uuid>) -> Result<Json<Vec<Invited>>, ApiError> {
