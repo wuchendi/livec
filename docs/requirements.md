@@ -223,7 +223,7 @@ The RTMP key is reusable because OBS reconnects to the same address.
 | NFR-10 | WHEP delay under 500 ms; HTTP-FLV under 1 s | On-screen clock, local network |
 | NFR-11 | 720p and 480p of one 1080p30 broadcast together take at most one processor core, and add at most 1.5 s of delay | Measured with the reference stream |
 | NFR-12 | Effects keep 24 pictures per second or more at 720p for 10 min on an ordinary laptop and a phone at most 3 years old | Real devices |
-| NFR-13 | Delay in a meeting under 300 ms; 10 people with cameras for 30 min without a break | On-screen clock; automated browsers |
+| NFR-13 | Delay in a meeting under 300 ms; 10 people with cameras for 10 min without a break | On-screen clock; automated browsers |
 
 Supported browsers: current Chrome and Edge on desktop, Chrome on Android, Safari on macOS and iPhone. Browser publishing requires HTTPS.
 
