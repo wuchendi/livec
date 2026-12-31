@@ -1,8 +1,8 @@
 # 20261231-0352-still-picture-over-flv Keep a still picture playing over FLV
 
-- **status**: pending
+- **status**: in_progress
 - **priority**: P2
-- **owner**: (unassigned)
+- **owner**: l1-h8pqhr7q-20261230092030
 - **createdAt**: 2026-12-31 03:52
 
 ## Description
