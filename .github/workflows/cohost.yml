@@ -1,10 +1,23 @@
-name: Co-host and effects
+name: Co-host, meetings and effects
 on:
   push:
     branches: [main]
-    paths: ["checks/**", "deploy/**", "apps/web/src/features/effects/**", docker-compose.yml, Dockerfile, .github/workflows/cohost.yml]
+    paths: &paths
+      - "checks/**"
+      - "deploy/**"
+      - "apps/web/src/features/effects/**"
+      - "apps/web/src/features/meeting/**"
+      - "apps/web/src/features/realtime/**"
+      - "apps/web/src/features/chat/**"
+      - "crates/livec-api/src/modules/meeting/**"
+      - "crates/livec-api/src/modules/chat/**"
+      - "crates/livec-api/src/servers/livekit.rs"
+      - "crates/livec-api/src/reconciler.rs"
+      - "docker-compose.yml"
+      - "Dockerfile"
+      - ".github/workflows/cohost.yml"
   pull_request:
-    paths: ["checks/**", "deploy/**", "apps/web/src/features/effects/**", docker-compose.yml, Dockerfile, .github/workflows/cohost.yml]
+    paths: *paths
   # Every night, because LiveKit and Egress change often
   schedule:
     - cron: "23 2 * * *"
@@ -26,6 +39,15 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       - run: bun install --frozen-lockfile
       - run: bash checks/cohost.sh
+
+  meeting:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - run: bun install --frozen-lockfile
+      - run: bash checks/meeting.sh
 
   effects:
     runs-on: ubuntu-latest

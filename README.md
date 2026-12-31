@@ -42,6 +42,7 @@ bash checks/rust.sh          # format, lint and test the service
 bash checks/alerts.sh        # configuration of Prometheus and Alertmanager, and the alert rules
 bash checks/core.sh          # core flow against a real SRS
 bash checks/cohost.sh        # co-host show in a browser
+bash checks/meeting.sh       # meeting beside a co-host show in browsers, with failures of the network and the servers
 bash checks/effects.sh       # effects of camera and microphone in a browser
 bash checks/recording.sh     # recording, replay, clips and MP4 files
 bash checks/transcode.sh     # lower qualities: playback, limit, cost and delay

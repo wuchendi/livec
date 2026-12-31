@@ -135,7 +135,10 @@ Measured with SRS 7.0-r0, LiveKit 1.14.1 and Egress 1.16.0 in Chrome on one 8-co
 | Browser to 480p over WHEP | 0.1 s | 2026-12-30 |
 | 720p or 480p over HTTP-FLV, compared with the original | 0.02 s more | 2026-12-30 |
 | Between browsers on a stage | 50 to 70 ms | 2026-12-25 |
+| Between two people in a meeting | 40 to 65 ms | 2026-12-31, seven runs of `checks/meeting.sh`: three people with a 720p30 clock as camera, in two browsers, beside a show on a stage |
 | Composite to HTTP-FLV / HLS | 1.6 s / 9.1 s | 2026-12-25 |
+
+A person in a meeting who loses the network is told so after about 15 s, and is back within about 4 s after the network returns. A browser that vanishes without closing its connection, as after a crash, stays with the others as a still tile for about 23 s, until LiveKit gives it up; a closed or reloaded tab disconnects at once. After a restart of LiveKit everybody is back within 12 to 22 s, because its client first gives up the old connection. A ban ends the connection within 50 ms.
 
 One composite of four simple test pictures takes 1.6 to 2.1 cores and about 860 MB. Real cameras cost more.
 
