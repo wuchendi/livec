@@ -7,7 +7,7 @@ import {
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { startPicture } from '@/features/effects/picture'
+import { openBlackPicture, startPicture } from '@/features/effects/picture'
 import type { PictureSettings } from '@/features/effects/settings'
 import { DEFAULTS } from '@/features/effects/settings'
 import { useSettings } from '@/features/effects/storage'
@@ -279,16 +279,17 @@ it('publishes without a question when another effect fails', async () => {
   expect(sent()).toBe(cameras[0])
 })
 
-it('goes on when a background fails during the broadcast', async () => {
+it('goes on without the room when a background fails during the broadcast', async () => {
   const picture = await prepare(HIDDEN)
+  const black = drawn()
+  vi.mocked(openBlackPicture).mockReturnValue({ track: black, stop: vi.fn() })
   act(() => picture.show(drawn(), 'full'))
   await screen.findByText(/正在推流/)
   act(() => picture.show(plain(), 'failed'))
-  expect(sent()).toBe(cameras[0])
+  expect(sent()).toBe(black)
   expect(sessions[0]!.aborted).toBe(false)
   expect(
-    (await screen.findAllByText('背景特效已停止，现在画面里能看到你的房间'))
-      .length,
+    (await screen.findAllByText(/^背景特效已停止，画面已隐藏/)).length,
   ).toBeGreaterThan(0)
 })
 

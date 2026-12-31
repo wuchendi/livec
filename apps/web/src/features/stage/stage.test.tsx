@@ -8,7 +8,7 @@ import {
 import userEvent from '@testing-library/user-event'
 import type { Mock } from 'vitest'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { startPicture } from '@/features/effects/picture'
+import { openBlackPicture, startPicture } from '@/features/effects/picture'
 import type {
   PictureSettings,
   SoundSettings,
@@ -343,6 +343,8 @@ async function enter(
 }
 
 const HIDDEN = { background: 'blur' } as const
+const ROOM_HIDDEN =
+  '背景特效已停止，画面已隐藏，声音仍在继续。请换一个背景，或选“不处理”显示房间'
 const ROOM_SHOWN = '背景特效已停止，现在画面里能看到你的房间'
 const PLAIN_SHOWN = '特效已停止，现在是摄像头的原始画面'
 
@@ -448,12 +450,14 @@ test('another effect that fails does not stop the start', async () => {
   expect(screen.getAllByText(PLAIN_SHOWN).length).toBeGreaterThan(0)
 })
 
-test('a background that fails on stage leads to the plain camera', async () => {
+test('a background that fails on stage hides the room', async () => {
   const { picture } = await enter(HIDDEN)
+  const black = drawn()
+  vi.mocked(openBlackPicture).mockReturnValue({ track: black, stop: vi.fn() })
   act(() => picture.show(picture.camera, 'failed'))
-  await waitFor(() => expect(sent('video').mediaStreamTrack).toBe(cameras()[0]))
+  await waitFor(() => expect(sent('video').mediaStreamTrack).toBe(black))
   expect(sent('video').isMuted).toBe(false)
-  expect((await screen.findAllByText(ROOM_SHOWN)).length).toBeGreaterThan(0)
+  expect((await screen.findAllByText(ROOM_HIDDEN)).length).toBeGreaterThan(0)
   expect(screen.queryByRole('button', { name: '不用特效继续' })).toBeNull()
 })
 

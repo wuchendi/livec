@@ -9,7 +9,7 @@ import {
   FakeTrack,
 } from '@/test/media'
 import type { PictureState } from './picture'
-import { startPicture } from './picture'
+import { openBlackPicture, startPicture } from './picture'
 import type { Settings } from './settings'
 import { DEFAULTS } from './settings'
 import type { Outputs } from './start-effects'
@@ -22,6 +22,7 @@ const asTrack = (track: FakeTrack) => track as unknown as MediaStreamTrack
 const camera = asTrack(new FakeTrack('video'))
 const microphone = asTrack(new FakeTrack('audio'))
 const drawn = asTrack(new FakeTrack('video'))
+const black = { track: asTrack(new FakeTrack('video')), stop: vi.fn() }
 const onConsentNeeded = vi.fn<(proceed: () => void) => void>()
 const onChange = vi.fn<(outputs: Outputs) => void>()
 const LOUD = { ...DEFAULTS.sound, volume: 2 }
@@ -51,6 +52,8 @@ beforeEach(() => {
   FakePicture.last = undefined
   FakeAudioContext.last = undefined
   vi.mocked(startPicture).mockImplementation(FakePicture.start)
+  vi.mocked(openBlackPicture).mockReturnValue(black)
+  black.stop.mockReset()
   vi.stubGlobal('MediaStream', FakeStream)
   vi.stubGlobal('AudioContext', FakeAudioContext)
   for (const name of [
@@ -129,6 +132,8 @@ const BLUR: Settings = {
   ...DEFAULTS,
   picture: { ...DEFAULTS.picture, background: 'blur' },
 }
+const ROOM_HIDDEN =
+  '背景特效已停止，画面已隐藏，声音仍在继续。请换一个背景，或选“不处理”显示房间'
 const ROOM_SHOWN = '背景特效已停止，现在画面里能看到你的房间'
 const PLAIN_SHOWN = '特效已停止，现在是摄像头的原始画面'
 
@@ -175,11 +180,11 @@ it('starts with the plain camera when another effect fails, and says so', async 
 })
 
 it.each([
-  ['another effect', WARM, PLAIN_SHOWN],
-  ['a background', BLUR, ROOM_SHOWN],
+  ['with the plain camera when another effect', WARM, camera, PLAIN_SHOWN],
+  ['without the room when a background', BLUR, black.track, ROOM_HIDDEN],
 ])(
-  'goes on with the plain camera when %s fails later, and says so once',
-  async (_, settings, text) => {
+  'goes on %s fails later, and says so once',
+  async (_, settings, track, text) => {
     const { starting, picture, warning } = await startWith(settings, 'full')
     await starting
     picture.show(drawn, 'reduced')
@@ -187,7 +192,7 @@ it.each([
     picture.show(camera, 'failed')
     expect(onConsentNeeded).not.toHaveBeenCalled()
     expect(onChange).toHaveBeenLastCalledWith({
-      picture: { track: camera, state: 'failed' },
+      picture: { track, state: 'failed' },
       sound: microphone,
       notice: text,
     })
@@ -195,9 +200,46 @@ it.each([
   },
 )
 
-it('says that the room shows when a background is chosen after a failure', async () => {
+it('hides the room when a background is chosen after a failure', async () => {
   const { starting } = await startWith(WARM, 'failed')
   await starting
   choose(BLUR)
-  expect(onChange.mock.lastCall![0].notice).toBe(ROOM_SHOWN)
+  expect(onChange.mock.lastCall![0]).toMatchObject({
+    picture: { track: black.track },
+    notice: ROOM_HIDDEN,
+  })
+})
+
+it('shows the room again only with effects or when it is no longer to be hidden', async () => {
+  const { starting, picture } = await startWith(BLUR, 'full')
+  await starting
+  const shown = () => onChange.mock.lastCall![0].picture!.track
+  picture.show(camera, 'failed')
+  const other = asTrack(new FakeTrack('video'))
+  picture.show(other, 'failed')
+  expect(shown()).toBe(black.track)
+  expect(black.stop).not.toHaveBeenCalled()
+  picture.show(drawn, 'full')
+  expect(shown()).toBe(drawn)
+  expect(black.stop).toHaveBeenCalledTimes(1)
+  picture.show(camera, 'failed')
+  expect(shown()).toBe(black.track)
+  choose(DEFAULTS)
+  expect(shown()).toBe(camera)
+  expect(black.stop).toHaveBeenCalledTimes(2)
+})
+
+it('hides the room also after the consent, once the background was there', async () => {
+  const { starting, picture } = await startWith(BLUR, 'failed')
+  await vi.waitFor(() => expect(onConsentNeeded).toHaveBeenCalled())
+  onConsentNeeded.mock.lastCall![0]()
+  await starting
+  choose({ ...BLUR, picture: { ...BLUR.picture, smooth: 1 } })
+  picture.show(asTrack(new FakeTrack('video')), 'failed')
+  expect(openBlackPicture).not.toHaveBeenCalled()
+  picture.show(drawn, 'full')
+  picture.show(camera, 'failed')
+  expect(onChange.mock.lastCall![0].picture!.track).toBe(black.track)
+  session.abort()
+  expect(black.stop).toHaveBeenCalledTimes(1)
 })

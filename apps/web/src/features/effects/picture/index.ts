@@ -3,6 +3,9 @@ import { openPageWay } from './page-way'
 import type { Change, Report, Way } from './way'
 import { openWorkerWay } from './worker-way'
 
+export type { BlackPicture } from './black'
+export { openBlackPicture } from './black'
+
 /** `reduced` has cheaper effects, because the device is too slow. `failed` is the plain camera, although effects are chosen. */
 export type PictureState = 'plain' | 'full' | 'reduced' | 'failed'
 

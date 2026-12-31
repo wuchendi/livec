@@ -199,6 +199,7 @@ const send = (method, params = {}, sessionId) => new Promise(resolve => {
 const session = (await second.context().cookies()).find(({ name }) => name === '__Host-livec');
 const settings = { picture: { smooth: 1, background: 'blur' } };
 const isBlurred = ({ face, room }) => room.detail < plain.room.detail / 2 && face.colour > 15;
+const isBlack = ({ face, room }) => [face, room].every(({ mean, detail }) => Math.max(...mean) < 16 && detail < 1);
 const programs = { worker: /\/worker-/, fallback: /\/clock-/ };
 
 /** Counts for 21 s how often the box moved for the viewer, and the longest time without. */
@@ -247,6 +248,14 @@ for (const way of ['worker', 'fallback']) {
   const files = await run(`document.hidden && performance.getEntriesByType('resource').map(e => e.name).join(' ')`);
   await check(`${way}: this way was used all the time`, (async () => expect(
     files && programs[way].test(files) && (way === 'fallback' || !programs.fallback.test(files)) && !await run(`document.body.textContent.includes('特效已停止')`), String(files)))());
+  if (way === 'fallback') {
+    await run(`WebGL2RenderingContext.prototype.drawArrays = () => { throw new Error('broken by the check'); }`);
+    await check('a failure in the background hides the room', watches(isBlack, second));
+    const count = () => second.evaluate(() => document.querySelector('video').getVideoPlaybackQuality().totalVideoFrames), before = await count();
+    await sleep(5);
+    const more = await count() - before;
+    await check('the black picture goes on there', (async () => expect(more > 25 && await run('document.hidden'), `${more} pictures in 5 s`))());
+  }
   await call(second, 'DELETE', `/rooms/${other}/broadcast`);
   for (const id of [targetId, front.targetId]) await send('Target.closeTarget', { targetId: id });
 }
@@ -264,7 +273,13 @@ await worker.evaluate(() => fetch('https://elsewhere.internal/').catch(() => {})
 await check('a violation in the worker would show', until(() => violations.length, Boolean, 15));
 
 await worker.evaluate(() => { for (const context of self.contexts) context.getExtension('WEBGL_lose_context')?.loseContext(); });
-await check('after a lost WebGL context the viewer sees the plain camera', watches(isPlain));
+/** Black takes the place of the last picture with effects, and the room never shows. */
+const hides = () => until(() => look(viewer, '直播画面').then(seen => {
+  expect(!seen || isGreyPicture(seen) || isBlack(seen), JSON.stringify(seen));
+  return seen;
+}), isBlack);
+await check('after a lost WebGL context the viewer sees black and never the room', hides());
+await check('the sound goes on', hears().then(now => expect(Math.abs(now - loud) <= 2, `${now} dB instead of ${loud}`)));
 await check('the streamer is told so', shows(streamer, '背景特效已停止'));
 await check('the broadcast goes on', (async () => expect(whips() === 1 && await status() === 'live', `${whips()} ${await status()}`))());
 
@@ -283,11 +298,11 @@ await check('when the browser takes no more pictures, others follow and never sh
   expect(!seen || isGreyPicture(seen), JSON.stringify(seen));
   counts.push(await frames());
   return counts;
-}, () => requests.some(url => programs.fallback.test(url)) && counts.at(-1) - counts.at(-7) > 20));
+}, () => streamer.workers().some(w => programs.fallback.test(w.url())) && counts.at(-1) - counts.at(-7) > 20));
 console.log('frames for the viewer, twice per second:', counts.join(' '));
 await check('the streamer is told of no failure', (async () => expect(!await streamer.getByText('背景特效已停止').count(), 'told'))());
 await streamer.workers().find(w => programs.fallback.test(w.url())).evaluate(() => { self.postMessage = () => {}; });
-await check('when the page has no pictures either, the viewer sees the plain camera', watches(isPlain, viewer));
+await check('when the page has no pictures either, the viewer sees black and never the room', hides());
 await check('the streamer is told so again', shows(streamer, '背景特效已停止'));
 await check('the broadcast still goes on', (async () => expect(whips() === 1 && await status() === 'live', `${whips()} ${await status()}`))());
 await button(streamer, '停止推流').click();

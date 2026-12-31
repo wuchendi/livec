@@ -97,7 +97,7 @@ The RTMP key is reusable because OBS reconnects to the same address.
 | PUB-7 | When publishing from the browser, the streamer can smooth and brighten the skin, choose a colour filter, and blur or replace the background, and sees the result before going live | Must |
 | PUB-8 | The browser offers noise suppression, voice enhancement and a volume control for the microphone | Must |
 | PUB-9 | All effects run on the device of the user; no picture or sound leaves it for them. Program and model files come from the own site | Must |
-| PUB-10 | A device that cannot keep 24 pictures per second gets cheaper effects step by step and is told so. If effects fail, the plain camera goes on | Must |
+| PUB-10 | A device that cannot keep 24 pictures per second gets cheaper effects step by step and is told so. If effects fail, the plain camera goes on; if the chosen background was among them, the picture is hidden instead and the sound goes on, unless the user has agreed to show the room | Must |
 | PUB-11 | On computers, effects go on while the tab is in the background | Must |
 | PUB-12 | One implementation of the effects serves `standard`, `cohost` and meetings. OBS users use the filters of OBS | Must |
 
