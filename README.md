@@ -4,7 +4,7 @@ A web live streaming platform. See [requirements](docs/requirements.md) and [arc
 
 Streamers go live from OBS or the browser, can announce a broadcast and get a reminder before it, and see afterwards how many people watched. They cut clips from replays and download both as MP4. Viewers watch, chat and open replays and clips. Whoever has the link of an open room can watch it live and read its chat; a room can also have a password or be only for invited users. Everything else needs a sign-in as viewer, streamer or admin, and admins create the users.
 
-**Experimental**: co-hosting with up to three guests, with the profile `cohost`. It has public ports of its own, so it works next to other broadcasts, but it has been tried only inside one network, not over the internet yet.
+**Experimental**: co-hosting with up to three guests, and meetings of up to 10 signed-in people by link, with the profile `cohost`. It has public ports of its own, so it works next to other broadcasts, but it has been tried only inside one network, not over the internet yet.
 
 ## Install
 
