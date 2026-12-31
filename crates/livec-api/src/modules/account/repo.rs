@@ -13,6 +13,7 @@ use crate::{
     modules::{
         audit::{Subject, record, record_by},
         broadcast::{EndReason, Ended, end_broadcasts},
+        meeting::take_stays,
         stage::take_seats,
     },
     store::Store,
@@ -88,13 +89,14 @@ async fn end_broadcasts_of(tx: &mut PgConnection, user: Uuid) -> Result<Vec<Ende
     Ok(end_broadcasts(tx, &ids, EndReason::Forced).await?)
 }
 
-/// Ends the broadcasts in the user's rooms and takes the user off every stage.
-async fn expel(tx: &mut PgConnection, user: Uuid) -> Result<Vec<Ended>> {
+/// Ends the broadcasts in the user's rooms and takes the user off every stage and out of every meeting.
+async fn expel(tx: &mut PgConnection, user: Uuid, by: Option<&User>) -> Result<Vec<Ended>> {
     let ended = end_broadcasts_of(&mut *tx, user).await?;
     sqlx::query("UPDATE stage_members SET status = 'removed' WHERE user_id = $1 AND status IN ('requested', 'accepted')")
         .bind(user)
-        .execute(tx)
+        .execute(&mut *tx)
         .await?;
+    take_stays(tx, user, by).await?;
     Ok(ended)
 }
 
@@ -227,7 +229,7 @@ impl Store {
     /// Deletes a user with all sessions and ends what the user is doing. Returns false when there is no such user.
     pub async fn delete_user(&self, id: Uuid, by: Option<&User>) -> Result<bool> {
         let mut tx = self.pool.begin().await?;
-        let ended = expel(&mut tx, id).await?;
+        let ended = expel(&mut tx, id, by).await?;
         let username = sqlx::query_scalar("DELETE FROM users WHERE id = $1 RETURNING username");
         let username: Option<String> = username.bind(id).fetch_optional(&mut *tx).await?;
         if let Some(username) = &username {
@@ -237,6 +239,7 @@ impl Store {
         self.forget_users();
         self.after_change().await;
         self.access_changed();
+        self.stays_changed();
         self.mark_ends(&ended).await;
         Ok(username.is_some())
     }
@@ -248,7 +251,7 @@ impl Store {
             sqlx::query_scalar("UPDATE users SET banned_at = COALESCE(banned_at, now()) WHERE id = $1 RETURNING username");
         let username: Option<String> = username.bind(id).fetch_optional(&mut *tx).await?;
         sqlx::query("DELETE FROM sessions WHERE user_id = $1").bind(id).execute(&mut *tx).await?;
-        let ended = expel(&mut tx, id).await?;
+        let ended = expel(&mut tx, id, by).await?;
         if let Some(username) = &username {
             record_removal(&mut tx, by, "user.ban", username, &ended).await?;
         }
@@ -256,6 +259,7 @@ impl Store {
         self.forget_users();
         self.after_change().await;
         self.access_changed();
+        self.stays_changed();
         self.mark_ends(&ended).await;
         Ok(username.is_some())
     }

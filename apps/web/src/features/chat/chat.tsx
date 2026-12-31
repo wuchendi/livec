@@ -1,31 +1,25 @@
-import { EllipsisIcon, SendIcon, TimerIcon, XIcon } from 'lucide-react'
+import { EllipsisIcon, SendIcon, XIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { Fragment, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useMe, useMeOrGuest } from '@/features/auth/me'
 import { SignInLink } from '@/features/auth/sign-in-link'
 import type { Target } from '@/features/moderation/api'
 import { ReportDialog } from '@/features/moderation/report-dialog'
-import type { Room } from '@/features/rooms/api'
-import { useUpdateRoomMutation } from '@/features/rooms/api'
 import { Button } from '@/shared/components/ui/button'
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from '@/shared/components/ui/dropdown-menu'
 import { Input } from '@/shared/components/ui/input'
 import {
-  useChat,
   useDeleteMessageMutation,
   useMuteMutation,
   useMutesQuery,
   useSendMutation,
 } from './api'
 import type { Message } from './event'
-import { PAUSES, pauseText } from './pause'
 
 const MARKS = { live: '直播开始', ended: '直播结束' }
 
@@ -37,11 +31,29 @@ const timeOf = (ms: number) =>
 const dayOf = (ms: number) =>
   new Date(ms).toLocaleDateString('zh-CN', { month: 'long', day: 'numeric' })
 
-/** Fills the height of its container. */
-export function Chat({ room }: { room: Room }) {
+interface Props {
+  /** Address of the room or meeting, such as `/rooms/<id>`. */
+  path: string
+  messages: Message[]
+  isConnected: boolean
+  isHost: boolean
+  /** Stands in the header. */
+  tools?: ReactNode
+  /** Texts for error codes that differ from the usual ones. */
+  errorTexts?: Record<string, string>
+}
+
+/** The chat of a room or meeting. Fills the height of its container. */
+export function Chat({
+  path,
+  messages,
+  isConnected,
+  isHost,
+  tools,
+  errorTexts,
+}: Props) {
   const me = useMeOrGuest()
-  const { messages, isConnected } = useChat(room.id, !me)
-  const send = useSendMutation(room.id)
+  const send = useSendMutation(path, errorTexts)
   const [text, setText] = useState('')
   const list = useRef<HTMLUListElement>(null)
   const isAtEnd = useRef(true)
@@ -50,11 +62,19 @@ export function Chat({ room }: { room: Room }) {
   const [isReporting, setIsReporting] = useState(false)
 
   // Follows new messages unless the reader scrolled up
-  // biome-ignore lint/correctness/useExhaustiveDependencies: new messages change the height
-  useLayoutEffect(() => {
+  const follow = () => {
     if (isAtEnd.current && list.current)
       list.current.scrollTop = list.current.scrollHeight
-  }, [messages])
+  }
+  // biome-ignore lint/correctness/useExhaustiveDependencies: new messages change the height
+  useLayoutEffect(follow, [messages])
+  // So does a keyboard that opens, and a chat that was hidden
+  // biome-ignore lint/correctness/useExhaustiveDependencies: it reads only refs
+  useEffect(() => {
+    const observer = new ResizeObserver(follow)
+    observer.observe(list.current!)
+    return () => observer.disconnect()
+  }, [])
 
   return (
     <section
@@ -63,21 +83,15 @@ export function Chat({ room }: { room: Room }) {
     >
       <header className="flex h-10 items-center justify-between border-b px-3">
         <h2 className="text-sm font-medium">聊天</h2>
-        {room.can_manage ? (
-          <PauseMenu room={room} />
-        ) : (
-          room.chat_pause_seconds > 0 && (
-            <span className="text-xs text-muted-foreground">
-              慢速模式：每 {pauseText(room.chat_pause_seconds)}可发一条
-            </span>
-          )
-        )}
+        {tools}
       </header>
-      {room.can_manage && <MutedUsers roomId={room.id} />}
+      {isHost && <MutedUsers path={path} />}
       <ul
         ref={list}
         className="min-h-0 flex-1 space-y-1 overflow-y-auto px-3 py-2 text-sm"
         onScroll={({ currentTarget: el }) => {
+          // Hidden
+          if (!el.clientHeight) return
           isAtEnd.current =
             el.scrollHeight - el.scrollTop - el.clientHeight < 40
         }}
@@ -98,7 +112,8 @@ export function Chat({ room }: { room: Room }) {
                   </p>
                   {me && (
                     <MessageActions
-                      room={room}
+                      path={path}
+                      isHost={isHost}
                       message={message}
                       onReport={(target) => {
                         setTarget(target)
@@ -163,7 +178,7 @@ export function Chat({ room }: { room: Room }) {
         </div>
       )}
       <ReportDialog
-        roomId={room.id}
+        path={path}
         target={target}
         isOpen={isReporting}
         onOpenChange={setIsReporting}
@@ -178,52 +193,17 @@ const Divider = ({ children }: { children: ReactNode }) => (
   </li>
 )
 
-/** Lets the host choose how long people wait between two messages. */
-function PauseMenu({ room }: { room: Room }) {
-  const update = useUpdateRoomMutation()
-  const pause = room.chat_pause_seconds
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger
-        render={
-          <Button
-            variant={pause ? 'secondary' : 'ghost'}
-            size="xs"
-            title="限制每个人发消息的间隔，主播不受限制"
-          />
-        }
-      >
-        <TimerIcon />
-        慢速模式{pause > 0 && `：${pauseText(pause)}`}
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
-        <DropdownMenuRadioGroup
-          value={pause}
-          onValueChange={(seconds: number) =>
-            update.mutate({ id: room.id, chat_pause_seconds: seconds })
-          }
-        >
-          {PAUSES.map((seconds) => (
-            <DropdownMenuRadioItem key={seconds} value={seconds} closeOnClick>
-              {pauseText(seconds)}
-            </DropdownMenuRadioItem>
-          ))}
-        </DropdownMenuRadioGroup>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  )
-}
-
 interface ActionsProps {
-  room: Room
+  path: string
+  isHost: boolean
   message: Message
   onReport: (target: Target) => void
 }
 
 /** Everybody takes back own messages and reports others; hosts also delete those and mute their authors. */
-function MessageActions({ room, message, onReport }: ActionsProps) {
+function MessageActions({ path, isHost, message, onReport }: ActionsProps) {
   const me = useMe()
-  const remove = useDeleteMessageMutation(room.id)
+  const remove = useDeleteMessageMutation(path)
   const { user_id: userId, username } = message
   const isOwn = userId === me.id
   return (
@@ -241,13 +221,13 @@ function MessageActions({ room, message, onReport }: ActionsProps) {
         <EllipsisIcon />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        {(room.can_manage || isOwn) && (
+        {(isHost || isOwn) && (
           <DropdownMenuItem onClick={() => remove.mutate(message.id)}>
             {isOwn ? '撤回消息' : '删除消息'}
           </DropdownMenuItem>
         )}
-        {room.can_manage && userId && !isOwn && (
-          <MuteItem roomId={room.id} userId={userId} username={username} />
+        {isHost && userId && !isOwn && (
+          <MuteItem path={path} userId={userId} username={username} />
         )}
         {!isOwn && (
           <DropdownMenuItem onClick={() => onReport({ message: message.id })}>
@@ -265,14 +245,14 @@ function MessageActions({ room, message, onReport }: ActionsProps) {
 }
 
 interface MuteProps {
-  roomId: string
+  path: string
   userId: string
   username: string
 }
 
-function MuteItem({ roomId, userId, username }: MuteProps) {
-  const { data: muted = [] } = useMutesQuery(roomId)
-  const mute = useMuteMutation(roomId)
+function MuteItem({ path, userId, username }: MuteProps) {
+  const { data: muted = [] } = useMutesQuery(path)
+  const mute = useMuteMutation(path)
   if (muted.some((user) => user.id === userId)) return null
   return (
     <DropdownMenuItem onClick={() => mute.mutate({ userId, isMuted: true })}>
@@ -281,9 +261,9 @@ function MuteItem({ roomId, userId, username }: MuteProps) {
   )
 }
 
-function MutedUsers({ roomId }: { roomId: string }) {
-  const { data: muted = [] } = useMutesQuery(roomId)
-  const { mutate } = useMuteMutation(roomId)
+function MutedUsers({ path }: { path: string }) {
+  const { data: muted = [] } = useMutesQuery(path)
+  const { mutate } = useMuteMutation(path)
   if (muted.length === 0) return null
   return (
     <div className="flex max-h-20 flex-wrap items-center gap-1 overflow-y-auto border-b px-3 py-2 text-xs">

@@ -15,8 +15,13 @@ CREATE TABLE sessions (
 );
 CREATE INDEX sessions_user ON sessions (user_id);
 
+-- Every room and every session of a meeting has one, with its own id
+CREATE TABLE chats (
+    id uuid PRIMARY KEY
+);
+
 CREATE TABLE rooms (
-    id uuid PRIMARY KEY,
+    id uuid PRIMARY KEY REFERENCES chats (id),
     -- Rooms of a deleted user stay, and only admins can manage them
     owner_id uuid REFERENCES users (id) ON DELETE SET NULL,
     name text NOT NULL,
@@ -109,6 +114,53 @@ CREATE INDEX stage_members_broadcast ON stage_members (broadcast_id);
 CREATE INDEX stage_members_user ON stage_members (user_id);
 CREATE UNIQUE INDEX stage_members_one_active ON stage_members (broadcast_id, user_id) WHERE status IN ('requested', 'accepted');
 
+-- A name and a link. A meeting outlives its sessions
+CREATE TABLE meetings (
+    id uuid PRIMARY KEY,
+    -- Meetings of a deleted user stay, and only admins can manage them
+    creator_id uuid REFERENCES users (id) ON DELETE SET NULL,
+    name text NOT NULL,
+    password_hash text,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    -- Deleted meetings keep their row because sessions refer to them
+    deleted_at timestamptz
+);
+CREATE INDEX meetings_creator ON meetings (creator_id);
+
+-- From the first person who joins until the end for all. Who changes one, or its stays, locks the row of the meeting
+CREATE TABLE meeting_sessions (
+    id uuid PRIMARY KEY REFERENCES chats (id),
+    meeting_id uuid NOT NULL REFERENCES meetings (id),
+    -- Missing while nobody is there
+    host_id uuid REFERENCES users (id) ON DELETE SET NULL,
+    is_locked boolean NOT NULL DEFAULT false,
+    -- Who may share the screen, and when that was claimed or the screen last seen
+    screen_id uuid REFERENCES users (id) ON DELETE SET NULL,
+    screen_at timestamptz,
+    -- Since when nobody is there
+    empty_at timestamptz,
+    started_at timestamptz NOT NULL DEFAULT now(),
+    ended_at timestamptz
+);
+CREATE INDEX meeting_sessions_meeting ON meeting_sessions (meeting_id);
+CREATE INDEX meeting_sessions_host ON meeting_sessions (host_id);
+CREATE INDEX meeting_sessions_screen ON meeting_sessions (screen_id);
+CREATE UNIQUE INDEX meeting_sessions_one_open ON meeting_sessions (meeting_id) WHERE ended_at IS NULL;
+
+-- A person in a session, from joining until leaving
+CREATE TABLE meeting_stays (
+    id uuid PRIMARY KEY,
+    session_id uuid NOT NULL REFERENCES meeting_sessions (id),
+    user_id uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    status text NOT NULL DEFAULT 'present' CHECK (status IN ('present', 'left', 'removed')),
+    joined_at timestamptz NOT NULL,
+    -- Last time that the person was connected; starts with joining
+    seen_at timestamptz NOT NULL
+);
+CREATE INDEX meeting_stays_session ON meeting_stays (session_id);
+CREATE INDEX meeting_stays_user ON meeting_stays (user_id);
+CREATE UNIQUE INDEX meeting_stays_one_present ON meeting_stays (session_id, user_id) WHERE status = 'present';
+
 -- The result of recording a broadcast; a row appears when its files were processed
 CREATE TABLE recordings (
     broadcast_id uuid PRIMARY KEY REFERENCES broadcasts (id),
@@ -135,7 +187,7 @@ CREATE INDEX clips_broadcast ON clips (broadcast_id);
 
 CREATE TABLE messages (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    room_id uuid NOT NULL REFERENCES rooms (id),
+    chat_id uuid NOT NULL REFERENCES chats (id),
     -- The others mark where a broadcast went live or ended; they have no user and no text
     kind text NOT NULL DEFAULT 'message' CHECK (kind IN ('message', 'live', 'ended')),
     user_id uuid REFERENCES users (id) ON DELETE SET NULL,
@@ -144,15 +196,15 @@ CREATE TABLE messages (
     text text NOT NULL DEFAULT '',
     created_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX messages_room ON messages (room_id, id);
+CREATE INDEX messages_chat ON messages (chat_id, id);
 CREATE INDEX messages_user ON messages (user_id);
 CREATE INDEX messages_created ON messages (created_at);
 
 CREATE TABLE mutes (
-    room_id uuid NOT NULL REFERENCES rooms (id),
+    chat_id uuid NOT NULL REFERENCES chats (id),
     user_id uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
     created_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (room_id, user_id)
+    PRIMARY KEY (chat_id, user_id)
 );
 CREATE INDEX mutes_user ON mutes (user_id);
 
@@ -165,8 +217,9 @@ CREATE TABLE blocked_words (
 CREATE TABLE reports (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     created_at timestamptz NOT NULL DEFAULT now(),
-    kind text NOT NULL CHECK (kind IN ('room', 'message', 'user')),
-    room_id uuid NOT NULL REFERENCES rooms (id),
+    kind text NOT NULL CHECK (kind IN ('room', 'meeting', 'message', 'user')),
+    chat_id uuid NOT NULL REFERENCES chats (id),
+    -- Name of the room or meeting
     room text NOT NULL,
     -- The reported person, or the author of the reported message
     user_id uuid REFERENCES users (id) ON DELETE SET NULL,
@@ -197,6 +250,8 @@ CREATE TABLE audit_log (
     -- Kind and event, such as room.create
     action text NOT NULL,
     room_id uuid,
+    -- Missing for rooms; a meeting has its name and creator in the next columns
+    meeting_id uuid,
     room text,
     room_owner text,
     ip text,
@@ -238,6 +293,7 @@ CREATE INDEX notification_deliveries_created ON notification_deliveries (created
 -- Hosted PostgreSQL may expose tables through a data API; without policies only the owner has access
 ALTER TABLE users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sessions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE chats ENABLE ROW LEVEL SECURITY;
 ALTER TABLE rooms ENABLE ROW LEVEL SECURITY;
 ALTER TABLE room_invitations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE room_covers ENABLE ROW LEVEL SECURITY;
@@ -245,6 +301,9 @@ ALTER TABLE broadcasts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE broadcast_minutes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE whip_credentials ENABLE ROW LEVEL SECURITY;
 ALTER TABLE stage_members ENABLE ROW LEVEL SECURITY;
+ALTER TABLE meetings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE meeting_sessions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE meeting_stays ENABLE ROW LEVEL SECURITY;
 ALTER TABLE recordings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE clips ENABLE ROW LEVEL SECURITY;
 ALTER TABLE messages ENABLE ROW LEVEL SECURITY;

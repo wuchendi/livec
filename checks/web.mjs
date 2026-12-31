@@ -1,5 +1,5 @@
 import { writeFileSync } from 'node:fs';
-import { button, call, check, confirm, createRoom, link, open, picture, plays, row, say, shows, signIn, SITE } from './browser.mjs';
+import { button, call, check, confirm, createRoom, delay, link, open, picture, plays, row, say, showClock, shows, signIn, SITE } from './browser.mjs';
 
 const RUN = `check ${Date.now()}`, ORIGINAL = `${RUN} with a name that is too long for the header of a phone`, NAME = `${RUN} renamed`;
 const streamer = await open('streamer'), viewer = await open('viewer'), guest = await open('guest', true);
@@ -33,7 +33,6 @@ for (const page of [viewer, guest]) await page.addInitScript(() => {
   };
   window.received = async kind => [...(await window.peers.at(-1).getStats()).values()].find(s => s.type === 'inbound-rtp' && s.kind === kind);
 });
-// The camera shows the wall clock: 16 cells in the top row hold the milliseconds modulo 65536, lowest bit first
 await streamer.addInitScript(() => {
   window.RTCPeerConnection = class extends RTCPeerConnection { constructor(...args) { super(...args); window.publisher = this; } };
   const camera = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
@@ -49,36 +48,8 @@ await streamer.addInitScript(() => {
     }
     other.stop();
   };
-  navigator.mediaDevices.getUserMedia = async () => {
-    const canvas = Object.assign(document.createElement('canvas'), { width: 1280, height: 720 }), g = canvas.getContext('2d');
-    setInterval(() => {
-      const now = Date.now();
-      g.fillStyle = '#246'; g.fillRect(0, 0, 1280, 720);
-      for (let i = 0; i < 16; i++) { g.fillStyle = Math.floor(now / 2 ** i) % 2 ? '#fff' : '#000'; g.fillRect(i * 80, 0, 80, 60); }
-    }, 33);
-    const audio = new AudioContext(), tone = audio.createOscillator(), out = audio.createMediaStreamDestination();
-    tone.connect(out); tone.start();
-    return new MediaStream([...canvas.captureStream(30).getTracks(), ...out.stream.getTracks()]);
-  };
 });
-// Median of 15 readings, because compression can blur a cell. The picture may seem slightly ahead, and the clock starts again every 65 s
-const delay = async page => {
-  await page.bringToFront();
-  return page.evaluate(async () => {
-    const video = document.querySelector('video'), readings = [];
-    const g = Object.assign(document.createElement('canvas'), { width: 128, height: 96 }).getContext('2d', { willReadFrequently: true });
-    for (let n = 0; n < 15; n++) {
-      const now = Date.now();
-      g.drawImage(video, 0, 0, 128, 96);
-      let clock = 0;
-      for (let i = 0; i < 16; i++) if (g.getImageData(i * 8 + 4, 4, 1, 1).data[0] > 127) clock += 2 ** i;
-      const passed = (now - clock) % 65536;
-      readings.push(passed > 60000 ? passed - 65536 : passed);
-      await new Promise(r => setTimeout(r, 200));
-    }
-    return readings.sort((a, b) => a - b)[7];
-  });
-};
+await streamer.addInitScript(showClock);
 const delayBelow = (page, format, limit, seconds = 4) => check(`delay over ${format} is below ${limit} ms`, page.waitForTimeout(seconds * 1000).then(() => delay(page)).then(ms => {
   console.log(`delay ${format} ${ms} ms`);
   if (ms >= limit) throw new Error('too slow');

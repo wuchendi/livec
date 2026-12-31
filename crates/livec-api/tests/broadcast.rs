@@ -10,6 +10,10 @@ mod clips;
 mod covers;
 #[path = "broadcast/figures.rs"]
 mod figures;
+#[path = "broadcast/meeting_chats.rs"]
+mod meeting_chats;
+#[path = "broadcast/meetings.rs"]
+mod meetings;
 #[path = "broadcast/moderation.rs"]
 mod moderation;
 #[path = "broadcast/transcodes.rs"]
@@ -127,11 +131,13 @@ struct FakeStage {
     stopped: Arc<Mutex<Vec<String>>>,
     removed: Arc<Mutex<Vec<String>>>,
     closed: Arc<Mutex<Vec<String>>>,
+    /// Changed rights to share a screen: room, person and whether they may.
+    allowed: Arc<Mutex<Vec<(String, String, bool)>>>,
 }
 
 impl FakeStage {
     fn show(&self, stage: Uuid, people: &[&str], has_composite: bool) {
-        let people = people.iter().map(|p| Person { identity: (*p).into(), is_publishing: true }).collect();
+        let people = people.iter().map(|p| Person { identity: (*p).into(), is_publishing: true, ..Person::default() }).collect();
         let composites = if has_composite { vec!["e1".into()] } else { vec![] };
         *self.stages.lock().unwrap() = Some(HashMap::from([(stage.to_string(), StageState { people, composites })]));
     }
@@ -142,8 +148,14 @@ impl FakeStage {
 }
 
 impl Stage for FakeStage {
-    async fn stages(&self) -> Result<HashMap<String, StageState>, StageError> {
-        self.stages.lock().unwrap().clone().ok_or(StageError::Unavailable)
+    async fn rooms(&self) -> Result<HashMap<String, Vec<Person>>, StageError> {
+        let stages = self.stages.lock().unwrap().clone().ok_or(StageError::Unavailable)?;
+        Ok(stages.into_iter().map(|(name, stage)| (name, stage.people)).collect())
+    }
+
+    async fn composites(&self) -> Result<Vec<(String, String)>, StageError> {
+        let stages = self.stages.lock().unwrap().clone().ok_or(StageError::Unavailable)?;
+        Ok(stages.into_iter().flat_map(|(name, stage)| stage.composites.into_iter().map(move |id| (name.clone(), id))).collect())
     }
 
     async fn start_composite(&self, _: Uuid, rtmp_url: String) -> Result<(), StageError> {
@@ -158,6 +170,11 @@ impl Stage for FakeStage {
 
     async fn remove(&self, _: &str, identity: &str) -> Result<(), StageError> {
         self.removed.lock().unwrap().push(identity.into());
+        Ok(())
+    }
+
+    async fn allow_screen(&self, room: &str, identity: &str, is_allowed: bool) -> Result<(), StageError> {
+        self.allowed.lock().unwrap().push((room.into(), identity.into(), is_allowed));
         Ok(())
     }
 

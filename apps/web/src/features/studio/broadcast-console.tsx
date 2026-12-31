@@ -1,7 +1,7 @@
 import { Link } from '@tanstack/react-router'
 import { ExternalLinkIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { Chat } from '@/features/chat/chat'
+import { RoomChat } from '@/features/chat/room-chat'
 import { Figures } from '@/features/figures/figures'
 import type { Room } from '@/features/rooms/api'
 import {
@@ -115,7 +115,7 @@ export function BroadcastConsole({ roomId }: { roomId: string }) {
           <AnnouncementEditor room={room} />
         </Section>
         <div className="h-96">
-          <Chat room={room} />
+          <RoomChat room={room} />
         </div>
         <Section title="数据">
           <Figures roomId={roomId} />

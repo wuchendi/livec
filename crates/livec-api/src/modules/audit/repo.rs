@@ -30,6 +30,8 @@ pub struct AuditEntry {
     /// Kind and event, such as `room.create`.
     pub action: String,
     pub room_id: Option<Uuid>,
+    /// The name and creator of a meeting are in `room` and `room_owner`.
+    pub meeting_id: Option<Uuid>,
     pub room: Option<String>,
     pub room_owner: Option<String>,
     pub ip: Option<String>,
@@ -42,6 +44,8 @@ pub struct AuditEntry {
 #[derive(Default)]
 pub struct Subject {
     room: Option<Uuid>,
+    meeting: Option<Uuid>,
+    chat: Option<Uuid>,
     guest: Option<Uuid>,
     detail: Option<Value>,
 }
@@ -49,6 +53,15 @@ pub struct Subject {
 impl Subject {
     pub fn room(room: Uuid) -> Self {
         Self { room: Some(room), ..Self::default() }
+    }
+
+    pub fn meeting(meeting: Uuid) -> Self {
+        Self { meeting: Some(meeting), ..Self::default() }
+    }
+
+    /// The room or meeting of the chat.
+    pub fn chat(chat: Uuid) -> Self {
+        Self { chat: Some(chat), ..Self::default() }
     }
 
     /// The room of the guest, with the guest's name and new status as detail.
@@ -82,16 +95,20 @@ macro_rules! matching {
 /// because the entry shows the state after the change.
 pub(crate) async fn record(tx: &mut PgConnection, actor: Option<&User>, action: &str, subject: Subject) -> Result<()> {
     let name = actor.map(|user| &user.username);
-    tracing::info!(actor = name, action, room = subject.room.map(tracing::field::display), "audit");
+    let (room, meeting) = (subject.room.map(tracing::field::display), subject.meeting.map(tracing::field::display));
+    let chat = subject.chat.map(tracing::field::display);
+    tracing::info!(actor = name, action, room, meeting, chat, "audit");
     let client = Client::current();
     sqlx::query(
-        "INSERT INTO audit_log (actor, actor_role, action, room_id, room, room_owner, ip, user_agent, request_id, detail)
-         SELECT $1, $2, $3, r.id, r.name, o.username, $4, $5, $6,
+        "INSERT INTO audit_log (actor, actor_role, action, room_id, meeting_id, room, room_owner, ip, user_agent, request_id, detail)
+         SELECT $1, $2, $3, r.id, t.id, COALESCE(r.name, t.name), o.username, $4, $5, $6,
              COALESCE($7, CASE WHEN m.id IS NOT NULL THEN jsonb_build_object('guest', g.username, 'status', m.status) END)
          FROM (VALUES (1)) one
          LEFT JOIN stage_members m ON m.id = $8 LEFT JOIN users g ON g.id = m.user_id
          LEFT JOIN broadcasts b ON b.id = m.broadcast_id
-         LEFT JOIN rooms r ON r.id = COALESCE($9, b.room_id) LEFT JOIN users o ON o.id = r.owner_id",
+         LEFT JOIN meeting_sessions s ON s.id = $11
+         LEFT JOIN rooms r ON r.id = COALESCE($9, b.room_id, $11) LEFT JOIN meetings t ON t.id = COALESCE($10, s.meeting_id)
+         LEFT JOIN users o ON o.id = COALESCE(r.owner_id, t.creator_id)",
     )
     .bind(name)
     .bind(actor.map(|user| user.role))
@@ -102,6 +119,8 @@ pub(crate) async fn record(tx: &mut PgConnection, actor: Option<&User>, action: 
     .bind(subject.detail)
     .bind(subject.guest)
     .bind(subject.room)
+    .bind(subject.meeting)
+    .bind(subject.chat)
     .execute(tx)
     .await?;
     Ok(())
@@ -125,7 +144,7 @@ impl Store {
     pub async fn audit_log(&self, page: u32, kind: Option<&str>, search: Option<&str>) -> Result<(Vec<AuditEntry>, i64)> {
         let entries = sqlx::query_as(concat!(
             "SELECT id, (extract(epoch FROM created_at) * 1000)::bigint AS at_ms, actor, actor_role, action,
-                 room_id, room, room_owner, ip, user_agent, request_id, detail",
+                 room_id, meeting_id, room, room_owner, ip, user_agent, request_id, detail",
             matching!(),
             " ORDER BY id DESC LIMIT $3 OFFSET $4"
         ))
