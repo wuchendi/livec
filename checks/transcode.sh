@@ -14,7 +14,7 @@ refused() { ! docker exec "$P-obs" timeout 10 $FFMPEG -v error -re -i /tmp/refer
 transcodes() { # the process, its stream and its processor time in ticks, one line each
   docker exec "$P-api-1" bash -c 'for p in /proc/[0-9]*; do
     [ "$(cat $p/comm 2>/dev/null)" = ffmpeg ] || continue
-    address=$(tr "\0" "\n" <$p/cmdline | tail -1); stat=($(sed "s/.*) //" $p/stat)); name=${address#*/low/}
+    address=$(tr "\0" "\n" <$p/cmdline | tail -1); [[ $address = */low/* ]] || continue; stat=($(sed "s/.*) //" $p/stat)); name=${address#*/low/}
     echo "${p#/proc/} ${name%%\?*} $((stat[11] + stat[12]))"; done'
 }
 running() { transcodes | wc -l; }
