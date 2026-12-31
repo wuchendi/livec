@@ -35,18 +35,18 @@ async fn livekit(State((calls, vic)): State<(Calls, Uuid)>, OriginalUri(uri): Or
 }
 
 /// A meeting of the streamer ann. `vic` and `bob` are viewers, `adm` is an admin.
-struct Meeting {
-    app: Arc<App>,
-    calls: Calls,
-    stage: FakeStage,
-    media: FakeMedia,
-    reconciler: Reconciler<FakeMedia, FakeStage>,
-    users: HashMap<String, Uuid>,
-    id: Uuid,
+pub struct Meeting {
+    pub app: Arc<App>,
+    pub calls: Calls,
+    pub stage: FakeStage,
+    pub media: FakeMedia,
+    pub reconciler: Reconciler<FakeMedia, FakeStage>,
+    pub users: HashMap<String, Uuid>,
+    pub id: Uuid,
 }
 
 impl Meeting {
-    async fn new(pool: PgPool) -> Self {
+    pub async fn new(pool: PgPool) -> Self {
         let store = Store::open(pool).await.unwrap();
         let mut users = HashMap::new();
         for (name, role) in [("ann", Role::Streamer), ("vic", Role::Viewer), ("bob", Role::Viewer), ("adm", Role::Admin)] {
@@ -72,38 +72,38 @@ impl Meeting {
         meeting
     }
 
-    async fn add(&mut self, name: &str) {
+    pub async fn add(&mut self, name: &str) {
         self.users.insert(name.into(), add_user(&self.app, name, Role::Viewer).await);
     }
 
-    async fn call(&self, method: &str, suffix: &str, token: &str, body: Value) -> (StatusCode, Value) {
+    pub async fn call(&self, method: &str, suffix: &str, token: &str, body: Value) -> (StatusCode, Value) {
         send(&self.app, method, &format!("/api/meetings/{}{suffix}", self.id), token, body).await
     }
 
     /// Asserts that a request is refused with the code.
-    async fn refused(&self, method: &str, suffix: &str, token: &str, body: Value, code: &str) {
+    pub async fn refused(&self, method: &str, suffix: &str, token: &str, body: Value, code: &str) {
         assert_eq!(self.call(method, suffix, token, body).await.1, json!({ "error": code }), "{token} {method} {suffix}");
     }
 
-    async fn done(&self, method: &str, suffix: &str, token: &str, body: Value) {
+    pub async fn done(&self, method: &str, suffix: &str, token: &str, body: Value) {
         let (status, body) = self.call(method, suffix, token, body).await;
         assert_eq!(status, StatusCode::NO_CONTENT, "{token} {method} {suffix}: {body}");
     }
 
-    async fn join(&self, name: &str) -> Claims {
+    pub async fn join(&self, name: &str) -> Claims {
         let (status, body) = self.call("POST", "/stay", name, json!({})).await;
         assert_eq!((status, &body["url"]), (StatusCode::OK, &json!("wss://stage")), "{name}: {body}");
         TokenVerifier::with_api_key("k", "s").verify(body["token"].as_str().unwrap()).unwrap()
     }
 
-    async fn session(&self, name: &str) -> Value {
+    pub async fn session(&self, name: &str) -> Value {
         let (status, body) = self.call("GET", "/session", name, json!({})).await;
         assert_eq!(status, StatusCode::OK, "{name}: {body}");
         body
     }
 
     /// The names of the host and of the people, as `name` sees them.
-    async fn people(&self, name: &str) -> (String, Vec<String>) {
+    pub async fn people(&self, name: &str) -> (String, Vec<String>) {
         let session = self.session(name).await;
         let people = session["people"].as_array().unwrap();
         let host = people.iter().find(|person| person["id"] == session["host_id"]).unwrap();
@@ -112,26 +112,26 @@ impl Meeting {
     }
 
     /// The latest session.
-    async fn session_id(&self) -> Uuid {
+    pub async fn session_id(&self) -> Uuid {
         let sql = "SELECT id FROM meeting_sessions ORDER BY started_at DESC LIMIT 1";
         sqlx::query_scalar(sql).fetch_optional(&self.app.store.pool).await.unwrap().unwrap_or_default()
     }
 
-    async fn is_open(&self) -> bool {
+    pub async fn is_open(&self) -> bool {
         let sql = "SELECT EXISTS (SELECT 1 FROM meeting_sessions WHERE ended_at IS NULL)";
         sqlx::query_scalar(sql).fetch_one(&self.app.store.pool).await.unwrap()
     }
 
-    fn person(&self, name: &str) -> Person {
+    pub fn person(&self, name: &str) -> Person {
         Person { identity: self.users[name].to_string(), is_publishing: true, ..Person::default() }
     }
 
     /// Makes the stage server show these people in the latest session, and nothing else.
-    async fn show(&self, names: &[&str]) {
+    pub async fn show(&self, names: &[&str]) {
         self.show_people(names.iter().map(|name| self.person(name)).collect()).await;
     }
 
-    async fn show_people(&self, people: Vec<Person>) {
+    pub async fn show_people(&self, people: Vec<Person>) {
         let mut rooms = HashMap::new();
         if !people.is_empty() {
             rooms.insert(meeting_room(self.session_id().await), StageState { people, composites: vec![] });
@@ -139,12 +139,12 @@ impl Meeting {
         *self.stage.stages.lock().unwrap() = Some(rooms);
     }
 
-    async fn round(&mut self) {
+    pub async fn round(&mut self) {
         self.reconciler.round().await.unwrap();
     }
 
     /// Moves every stored time into the past.
-    async fn wait(&self, seconds: i32) {
+    pub async fn wait(&self, seconds: i32) {
         for sql in [
             "UPDATE meeting_stays SET seen_at = seen_at - make_interval(secs => $1), joined_at = joined_at - make_interval(secs => $1)",
             "UPDATE meeting_sessions SET started_at = started_at - make_interval(secs => $1),
@@ -155,7 +155,7 @@ impl Meeting {
     }
 
     /// Actor, action and user of the entries about meetings.
-    async fn log(&self) -> Vec<Value> {
+    pub async fn log(&self) -> Vec<Value> {
         let (entries, _) = self.app.store.audit_log(1, Some("meeting"), None).await.unwrap();
         let entry = |entry: &livec_api::modules::audit::AuditEntry| {
             let user = entry.detail.as_ref().map_or(Value::Null, |detail| detail["user"].clone());
@@ -254,8 +254,15 @@ async fn nothing_works_without_the_offer(pool: PgPool) {
         ("POST", format!("{path}/people/{person}/mute")),
         ("PUT", format!("{path}/screen")),
         ("DELETE", format!("{path}/screen")),
+        ("GET", format!("{path}/messages")),
+        ("POST", format!("{path}/messages")),
+        ("DELETE", format!("{path}/messages/1")),
+        ("GET", format!("{path}/mutes")),
+        ("PUT", format!("{path}/mutes/{person}")),
+        ("DELETE", format!("{path}/mutes/{person}")),
+        ("POST", format!("{path}/reports")),
     ] {
-        let body = json!({ "name": "a", "password": "secret" });
+        let body = json!({ "name": "a", "password": "secret", "text": "a", "reason": "a" });
         let refused = (StatusCode::CONFLICT, json!({ "error": "meetings_unavailable" }));
         assert_eq!(send(&app, method, &path, "ann", body.clone()).await, refused, "{method} {path}");
         assert_eq!(send(&m.app, method, &path, "", body).await.0, StatusCode::UNAUTHORIZED, "guest {method} {path}");

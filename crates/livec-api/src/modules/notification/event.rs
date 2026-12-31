@@ -65,7 +65,7 @@ pub struct Notice {
     pub at_ms: u64,
     pub title: &'static str,
     pub text: String,
-    /// Missing for alerts and tests.
+    /// Missing for alerts, tests and meetings.
     pub room: Option<NoticeRoom>,
 }
 
@@ -83,6 +83,11 @@ impl Store {
         let text = detail.map_or_else(|| room.name.clone(), |detail| format!("{}，{detail}", room.name));
         let room = NoticeRoom { id: room.id, name: room.name, owner_id: room.owner_id };
         self.send_notice(Notice { room: Some(room), ..Notice::new(event, text) });
+    }
+
+    /// The same for a meeting, which only the text names.
+    pub(crate) fn announce_in_meeting(&self, event: Event, meeting: &str, detail: &str) {
+        self.send_notice(Notice::new(event, format!("{meeting}，{detail}")));
     }
 }
 

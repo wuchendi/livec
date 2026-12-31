@@ -45,6 +45,7 @@ pub struct AuditEntry {
 pub struct Subject {
     room: Option<Uuid>,
     meeting: Option<Uuid>,
+    chat: Option<Uuid>,
     guest: Option<Uuid>,
     detail: Option<Value>,
 }
@@ -56,6 +57,11 @@ impl Subject {
 
     pub fn meeting(meeting: Uuid) -> Self {
         Self { meeting: Some(meeting), ..Self::default() }
+    }
+
+    /// The room or meeting of the chat.
+    pub fn chat(chat: Uuid) -> Self {
+        Self { chat: Some(chat), ..Self::default() }
     }
 
     /// The room of the guest, with the guest's name and new status as detail.
@@ -90,7 +96,8 @@ macro_rules! matching {
 pub(crate) async fn record(tx: &mut PgConnection, actor: Option<&User>, action: &str, subject: Subject) -> Result<()> {
     let name = actor.map(|user| &user.username);
     let (room, meeting) = (subject.room.map(tracing::field::display), subject.meeting.map(tracing::field::display));
-    tracing::info!(actor = name, action, room, meeting, "audit");
+    let chat = subject.chat.map(tracing::field::display);
+    tracing::info!(actor = name, action, room, meeting, chat, "audit");
     let client = Client::current();
     sqlx::query(
         "INSERT INTO audit_log (actor, actor_role, action, room_id, meeting_id, room, room_owner, ip, user_agent, request_id, detail)
@@ -99,7 +106,8 @@ pub(crate) async fn record(tx: &mut PgConnection, actor: Option<&User>, action: 
          FROM (VALUES (1)) one
          LEFT JOIN stage_members m ON m.id = $8 LEFT JOIN users g ON g.id = m.user_id
          LEFT JOIN broadcasts b ON b.id = m.broadcast_id
-         LEFT JOIN rooms r ON r.id = COALESCE($9, b.room_id) LEFT JOIN meetings t ON t.id = $10
+         LEFT JOIN meeting_sessions s ON s.id = $11
+         LEFT JOIN rooms r ON r.id = COALESCE($9, b.room_id, $11) LEFT JOIN meetings t ON t.id = COALESCE($10, s.meeting_id)
          LEFT JOIN users o ON o.id = COALESCE(r.owner_id, t.creator_id)",
     )
     .bind(name)
@@ -112,6 +120,7 @@ pub(crate) async fn record(tx: &mut PgConnection, actor: Option<&User>, action: 
     .bind(subject.guest)
     .bind(subject.room)
     .bind(subject.meeting)
+    .bind(subject.chat)
     .execute(tx)
     .await?;
     Ok(())

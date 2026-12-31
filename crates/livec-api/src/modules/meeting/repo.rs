@@ -166,7 +166,7 @@ impl Store {
         end_open_session(&mut tx, id, Some(by)).await?;
         sqlx::query("UPDATE meetings SET deleted_at = now() WHERE id = $1").bind(id).execute(&mut *tx).await?;
         record(&mut tx, Some(by), "meeting.delete", Subject::meeting(id)).await?;
-        tx.commit().await?;
+        self.commit_stays(tx).await?;
         Ok(())
     }
 }
