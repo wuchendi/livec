@@ -46,7 +46,7 @@ import { useShellPathname } from '@/shared/components/shell/router'
 
 // A page holding `<PageBody fill>` becomes a full-height column (as does the page root around
 // it), so the body gets a definite height. Pure CSS: nothing remounts when a page opts in.
-const FILL_PAGE = [
+export const FILL_PAGE = [
   '[&:has([data-shell-fill])]:flex',
   '[&:has([data-shell-fill])]:h-full',
   '[&:has([data-shell-fill])]:flex-col',

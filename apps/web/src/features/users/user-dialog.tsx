@@ -1,13 +1,13 @@
 import type { ReactElement } from 'react'
 import { useState } from 'react'
-import type { Role } from '@/features/auth/me'
-import { ROLE_LABELS, useMe } from '@/features/auth/me'
+import type { AccountRole } from '@/features/auth/me'
+import { ACCOUNT_ROLE_LABELS, useMe } from '@/features/auth/me'
 import { NewPasswordField } from '@/features/auth/password-field'
 import { Field, SelectField } from '@/shared/components/field'
 import { FormDialog } from '@/shared/components/form-dialog'
 import type { User } from './api'
 
-const ROLE_HINTS: Record<Role, string> = {
+const ROLE_HINTS: Record<AccountRole, string> = {
   viewer: '可以看直播和回放，申请上台',
   streamer: '还可以新建房间，管理自己的房间',
   admin: '可以管理所有房间和用户，查看操作记录，设置通知',
@@ -21,14 +21,14 @@ interface Props {
   onSubmit: (values: {
     username: string
     password: string
-    role: Role
+    role: AccountRole
   }) => Promise<unknown>
 }
 
 export function UserDialog({ trigger, user, onSubmit }: Props) {
   const me = useMe()
   const [isOpen, setIsOpen] = useState(false)
-  const [role, setRole] = useState<Role>('viewer')
+  const [role, setRole] = useState<AccountRole>('viewer')
   return (
     <FormDialog
       trigger={trigger}
@@ -67,7 +67,7 @@ export function UserDialog({ trigger, user, onSubmit }: Props) {
       <SelectField
         id="user-role"
         label="身份"
-        options={ROLE_LABELS}
+        options={ACCOUNT_ROLE_LABELS}
         value={role}
         onChange={setRole}
         isDisabled={user?.id === me.id}

@@ -25,6 +25,9 @@ pub const SESSION_DAYS: i32 = 7;
 #[serde(rename_all = "lowercase")]
 #[sqlx(type_name = "text", rename_all = "lowercase")]
 pub enum Role {
+    /// Without an account, for one meeting. Nobody can be given this role.
+    #[serde(skip_deserializing)]
+    Guest,
     /// Watches and asks to join a stage.
     Viewer,
     /// Also creates rooms and manages the own ones.
@@ -43,7 +46,7 @@ pub struct User {
 impl User {
     pub fn can_manage(&self, room_owner: Option<Uuid>) -> bool {
         match self.role {
-            Role::Viewer => false,
+            Role::Guest | Role::Viewer => false,
             Role::Streamer => room_owner == Some(self.id),
             Role::Admin => true,
         }
@@ -125,7 +128,7 @@ async fn insert_session(tx: &mut PgConnection, user: Uuid, token: &str) -> Resul
 
 impl Store {
     pub async fn has_users(&self) -> Result<bool> {
-        Ok(sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users)").fetch_one(&self.pool).await?)
+        Ok(sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE role <> 'guest')").fetch_one(&self.pool).await?)
     }
 
     /// Gives nothing when the username is taken.
@@ -134,7 +137,7 @@ impl Store {
         let mut tx = self.pool.begin().await?;
         let created = sqlx::query_scalar(
             "INSERT INTO users (id, username, password_hash, role) VALUES ($1, lower($2), $3, $4)
-             ON CONFLICT (username) DO NOTHING RETURNING id",
+             ON CONFLICT (username) WHERE role <> 'guest' DO NOTHING RETURNING id",
         )
         .bind(Uuid::new_v4())
         .bind(username)
@@ -153,7 +156,7 @@ impl Store {
     pub async fn users(&self) -> Result<Vec<UserEntry>> {
         let users = sqlx::query_as(
             "SELECT id, username, role, (extract(epoch FROM created_at) * 1000)::bigint AS created_ms, banned_at IS NOT NULL AS is_banned
-             FROM users ORDER BY created_at, id",
+             FROM users WHERE role <> 'guest' ORDER BY created_at, id",
         );
         Ok(users.fetch_all(&self.pool).await?)
     }
@@ -173,7 +176,7 @@ impl Store {
         };
         let mut tx = self.pool.begin().await?;
         let changed: Option<(String, Role)> = sqlx::query_as(
-            "WITH old AS (SELECT id, role FROM users WHERE id = $1 FOR UPDATE)
+            "WITH old AS (SELECT id, role FROM users WHERE id = $1 AND role <> 'guest' FOR UPDATE)
              UPDATE users u SET role = COALESCE($2, u.role), password_hash = COALESCE($3, u.password_hash)
              FROM old WHERE u.id = old.id RETURNING u.username, old.role",
         )
@@ -287,7 +290,8 @@ impl Store {
 
     pub async fn authenticate(&self, username: &str, password: &str) -> Result<SignIn> {
         let found: Option<Credentials> = sqlx::query_as(
-            "SELECT id, username, role, password_hash, banned_at IS NOT NULL AS is_banned FROM users WHERE username = lower($1)",
+            "SELECT id, username, role, password_hash, banned_at IS NOT NULL AS is_banned FROM users
+             WHERE username = lower($1) AND role <> 'guest'",
         )
         .bind(username)
         .fetch_optional(&self.pool)

@@ -12,7 +12,7 @@ use super::repo::lock_meeting;
 use crate::{
     error::ApiError,
     modules::{
-        account::{Role, User},
+        account::User,
         audit::{Subject, record},
     },
     servers::livekit::{Person as Connected, Stage, meeting_room},
@@ -44,7 +44,9 @@ pub struct Session {
 pub struct Person {
     pub id: Uuid,
     pub name: String,
-    role: Role,
+    is_admin: bool,
+    /// Without an account.
+    pub is_guest: bool,
     pub joined_ms: i64,
     /// Not seen for 30 s.
     is_late: bool,
@@ -61,7 +63,7 @@ impl Session {
 
     /// The host cannot remove the creator or an admin, so nobody takes over the meeting of somebody else.
     pub fn is_removable(&self, person: &Person) -> bool {
-        person.role != Role::Admin && ![self.creator_id, self.host_id].contains(&Some(person.id))
+        !person.is_admin && ![self.creator_id, self.host_id].contains(&Some(person.id))
     }
 
     fn has(&self, user: Uuid) -> bool {
@@ -75,7 +77,7 @@ async fn open_sessions(db: &mut PgConnection, meeting: Option<Uuid>) -> Result<V
         "SELECT s.id, s.meeting_id, m.creator_id, s.host_id, s.is_locked, s.screen_id,
              coalesce(s.screen_at < now() - interval '15 seconds', true) AS is_screen_old,
              coalesce(s.empty_at < now() - interval '5 minutes', false) AS is_expired,
-             (SELECT coalesce(json_agg(json_build_object('id', u.id, 'name', u.username, 'role', u.role,
+             (SELECT coalesce(json_agg(json_build_object('id', u.id, 'name', u.username, 'is_admin', u.role = 'admin', 'is_guest', u.role = 'guest',
                   'joined_ms', (extract(epoch FROM y.joined_at) * 1000)::bigint,
                   'is_late', y.seen_at < now() - interval '30 seconds') ORDER BY y.joined_at, y.id), '[]')
               FROM meeting_stays y JOIN users u ON u.id = y.user_id
@@ -159,7 +161,8 @@ async fn settle(tx: &mut PgConnection, meeting: Uuid, arrived: Option<Uuid>) -> 
     let Some(mut session) = open_session(tx, meeting).await? else { return Ok(None) };
     let creator = arrived.filter(|user| session.creator_id == Some(*user));
     let kept = session.host_id.filter(|host| session.has(*host));
-    let host = creator.or(kept).or(session.people.first().map(|person| person.id));
+    let first = session.people.iter().find(|person| !person.is_guest).or(session.people.first());
+    let host = creator.or(kept).or(first.map(|person| person.id));
     let new_host =
         session.people.iter().find(|person| host == Some(person.id) && session.host_id.is_some_and(|old| old != person.id));
     if let Some(person) = new_host {

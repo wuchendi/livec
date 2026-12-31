@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { DisconnectReason, RoomEvent } from 'livekit-client'
 import { beforeEach, expect, test, vi } from 'vitest'
@@ -110,7 +110,7 @@ const count = (requests: string[], request: string) =>
 const BASE = '/api/meetings/m1'
 const STAY = `POST ${BASE}/stay`
 const LEAVE = `DELETE ${BASE}/stay`
-const PERSON = { joined_ms: 0, is_removable: true }
+const PERSON = { joined_ms: 0, is_removable: true, is_guest: false }
 
 /** What the service answers; tests change it. */
 let meeting: Record<string, unknown>
@@ -202,6 +202,12 @@ const report = async (reason: string) => {
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 }
 
+/** Out of the meeting, as its host with somebody else there. */
+const leave = async () => {
+  await press('离开')
+  const dialog = within(await screen.findByRole('alertdialog'))
+  await userEvent.click(dialog.getByRole('button', { name: '离开' }))
+}
 const lose = (reason: DisconnectReason) => act(() => lastRoom().end(reason))
 
 beforeEach(() => {
@@ -209,7 +215,8 @@ beforeEach(() => {
   opened = []
   bodies = {}
   answers = {}
-  meeting = { id: 'm1', name: '周会', needs_password: false }
+  SESSION.isOpen = true
+  meeting = { id: 'm1', name: '周会', needs_password: false, me: ME }
   session = {
     host_id: 'u1',
     is_locked: false,
@@ -279,9 +286,61 @@ test('the password comes first, then the preparation', async () => {
   expect(requests).not.toContain(STAY)
 })
 
-test('guests sign in and come back', async () => {
+const LI = { id: 'g1', username: '访客 小李', role: 'guest' }
+
+test('guests enter a name, then the password, and join', async () => {
   SESSION.isOpen = false
+  Object.assign(meeting, { me: null, needs_password: true })
+  const { requests } = visit()
+  const name = await screen.findByLabelText('你的姓名')
+  expect(screen.getByRole('heading', { name: '周会' })).toBeDefined()
+  expect(screen.queryByRole('navigation')).toBeNull()
+  expect(getUserMedia).not.toHaveBeenCalled()
+  await userEvent.type(name, '小李')
+  answers[`POST ${BASE}/guest`] = [422, { error: 'blocked_word' }]
+  await press('下一步')
+  await screen.findByText('内容包含屏蔽词，请修改后再试')
+  delete answers[`POST ${BASE}/guest`]
+  meeting.me = LI
+  await press('下一步')
+  await userEvent.type(await screen.findByLabelText('会议密码'), 'abcd')
+  expect(bodies[`POST ${BASE}/guest`]).toEqual({ name: '小李' })
+  meeting.needs_password = false
+  await press('下一步')
+  await waitFor(() => expect(isOpen('audio')).toBe(true))
+  session.people = [
+    { ...PERSON, id: 'u2', name: '小红' },
+    { ...PERSON, id: 'g1', name: '访客 小李', is_guest: true },
+  ]
+  session.host_id = 'u2'
+  await press('加入会议')
+  await screen.findByText('访客 小李（我）')
+  await press('聊天')
+  expect(await screen.findByLabelText('消息')).toBeDefined()
+  await press('离开')
+  await screen.findByText('你已离开会议')
+  expect(count(requests, LEAVE)).toBe(1)
+  expect(screen.queryByRole('link', { name: '返回首页' })).toBeNull()
+  expect(requests).not.toContain('GET /api/meetings')
+})
+
+test('a guest who is not known any more enters a name again', async () => {
+  SESSION.isOpen = false
+  meeting.me = LI
+  visit()
+  answers[STAY] = [401, { error: 'signed_out' }]
+  await waitFor(() => expect(isOpen('audio')).toBe(true))
+  meeting.me = null
+  await press('加入会议')
+  await screen.findByLabelText('你的姓名')
+  expect(isOpen('video') || isOpen('audio')).toBe(false)
+})
+
+test('people with an account can sign in and come back', async () => {
+  SESSION.isOpen = false
+  meeting.me = null
   const { router } = visit()
+  await userEvent.click(await screen.findByRole('link', { name: '登录' }))
   await screen.findByLabelText('用户名')
   expect(router.state.location.search).toEqual({ from: '/meetings/m1' })
 })
@@ -301,7 +360,7 @@ test('joining sends both devices, and leaving closes them', async () => {
     adaptiveStream: true,
     dynacast: true,
   })
-  await press('离开')
+  await leave()
   await screen.findByText('你已离开会议')
   expect(count(requests, LEAVE)).toBe(1)
   expect(lastRoom().isClosed).toBe(true)
@@ -487,6 +546,57 @@ test('the host controls the meeting', async () => {
   const question = await screen.findByRole('alertdialog')
   await userEvent.click(within(question).getByText('结束会议'))
   await waitFor(() => expect(requests).toContain(`DELETE ${BASE}/session`))
+})
+
+const GUEST = { ...PERSON, id: 'g1', name: '访客 小李', is_guest: true }
+const MEMBER = { ...PERSON, id: 'u2', name: '小红' }
+const LEAVING = { [LEAVE]: 1, [`DELETE ${BASE}/session`]: 0 }
+const ENDING = { [LEAVE]: 0, [`DELETE ${BASE}/session`]: 1 }
+
+test.each([
+  [[], '会议里没有其他人了，要结束会议吗？', '结束会议', '仅离开'],
+  [[GUEST, MEMBER], '离开后，小红 会成为主持人', '离开', '结束所有人的会议'],
+  [
+    [GUEST],
+    '离开后，访客 小李 会成为主持人',
+    '结束所有人的会议',
+    '离开，让他们继续',
+  ],
+])('a host who leaves %j is asked', async (others, title, first, second) => {
+  for (const choice of [first, second]) {
+    const { requests } = await enter()
+    ;(session.people as unknown[]).splice(1, 9, ...others)
+    act(() => lastRoom().emit(RoomEvent.ParticipantConnected))
+    await screen.findByRole('button', {
+      name: new RegExp(`参会者 ${others.length + 1}`),
+    })
+    await press('离开')
+    const dialog = within(await screen.findByRole('alertdialog'))
+    expect(dialog.getByText(title)).toBeDefined()
+    expect(dialog.getByText(/链接仍然有效/)).toBeDefined()
+    await waitFor(() => expect(document.activeElement?.textContent).toBe(first))
+    expect(requests).not.toContain(LEAVE)
+    if (choice.includes('结束'))
+      answers[`GET ${BASE}/session`] = [409, { error: 'meeting_ended' }]
+    await userEvent.click(dialog.getByRole('button', { name: choice }))
+    await screen.findByText(
+      choice.includes('结束') ? '会议已结束' : '你已离开会议',
+    )
+    const wanted = choice.includes('结束') ? ENDING : LEAVING
+    for (const [request, times] of Object.entries(wanted))
+      expect(count(requests, request)).toBe(times)
+    cleanup()
+    answers = {}
+    session.people = [{ ...PERSON, id: 'u1', name: 'admin' }, MEMBER]
+  }
+})
+
+test('a host can stay after all', async () => {
+  const { requests } = await enter()
+  await press('离开')
+  await press('取消')
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+  expect(requests).not.toContain(LEAVE)
 })
 
 test('handing over takes the controls away and is announced', async () => {

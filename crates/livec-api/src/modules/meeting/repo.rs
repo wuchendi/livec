@@ -8,12 +8,17 @@ use uuid::Uuid;
 use super::service::end_open_session;
 use crate::{
     error::ApiError,
+    kit::credential::hash,
     modules::{
         account::User,
         audit::{Subject, record},
     },
     store::{Result, Store},
 };
+
+/// Stands first in every name of a guest. No username contains a space, so nobody without an account passes for a user, and a
+/// long name does not hide it.
+const GUEST_MARK: &str = "访客";
 
 /// A meeting as one user sees it.
 #[derive(sqlx::FromRow)]
@@ -49,19 +54,19 @@ pub struct Locked {
 }
 
 /// Who manages a meeting needs no password. `has_pass` tells whether the user knew the one with this hash.
-fn admits(user: &User, creator: Option<Uuid>, password_hash: Option<&str>, has_pass: impl Fn(&str) -> bool) -> bool {
-    user.can_manage(creator) || password_hash.is_none_or(has_pass)
+fn admits(user: Option<&User>, creator: Option<Uuid>, password_hash: Option<&str>, has_pass: impl Fn(&str) -> bool) -> bool {
+    user.is_some_and(|user| user.can_manage(creator)) || password_hash.is_none_or(has_pass)
 }
 
 impl Meeting {
-    pub fn admits(&self, user: &User, has_pass: impl Fn(&str) -> bool) -> bool {
+    pub fn admits(&self, user: Option<&User>, has_pass: impl Fn(&str) -> bool) -> bool {
         admits(user, self.creator_id, self.password_hash.as_deref(), has_pass)
     }
 }
 
 impl Locked {
     pub fn admits(&self, user: &User, has_pass: impl Fn(&str) -> bool) -> bool {
-        admits(user, self.creator_id, self.password_hash.as_deref(), has_pass)
+        admits(Some(user), self.creator_id, self.password_hash.as_deref(), has_pass)
     }
 }
 
@@ -91,7 +96,7 @@ impl Store {
         .await
     }
 
-    pub(super) async fn meeting(&self, id: Uuid, user: Uuid) -> Result<Option<Meeting>> {
+    pub(super) async fn meeting(&self, id: Uuid, user: Option<Uuid>) -> Result<Option<Meeting>> {
         sqlx::query_as(
             "SELECT m.id, m.name, m.password_hash, m.creator_id, u.username AS creator,
                  count(y.id) > 0 AS has_people, coalesce(bool_or(y.user_id = $2), false) AS is_present
@@ -120,6 +125,46 @@ impl Store {
         record(&mut tx, Some(creator), "meeting.create", Subject::meeting(id).with(detail)).await?;
         tx.commit().await?;
         Ok(id)
+    }
+
+    /// Adds somebody without an account, who proves it later with the token.
+    pub(super) async fn create_guest(&self, meeting: Uuid, name: &str, token: &str) -> std::result::Result<(), ApiError> {
+        let created = sqlx::query(
+            "WITH meeting AS (SELECT id FROM meetings WHERE id = $2 AND deleted_at IS NULL),
+             guest AS (INSERT INTO users (id, username, role) SELECT $1, $3, 'guest' FROM meeting RETURNING id)
+             INSERT INTO guests (token_hash, user_id, meeting_id) SELECT $4, guest.id, meeting.id FROM guest, meeting",
+        )
+        .bind(Uuid::new_v4())
+        .bind(meeting)
+        .bind(format!("{GUEST_MARK} {name}"))
+        .bind(hash(token))
+        .execute(&self.pool)
+        .await?;
+        if created.rows_affected() == 1 { Ok(()) } else { Err(ApiError::NO_MEETING) }
+    }
+
+    /// The guest of the meeting with this token.
+    pub(crate) async fn guest(&self, meeting: Uuid, token: &str) -> Result<Option<User>> {
+        sqlx::query_as(
+            "SELECT u.id, u.username, u.role FROM guests g JOIN users u ON u.id = g.user_id
+             WHERE g.token_hash = $1 AND g.meeting_id = $2 AND u.banned_at IS NULL",
+        )
+        .bind(hash(token))
+        .bind(meeting)
+        .fetch_optional(&self.pool)
+        .await
+    }
+
+    /// Deletes the guests whose last session ended more than a day ago, or who never joined one.
+    pub async fn delete_old_guests(&self) -> Result<()> {
+        sqlx::query(
+            "DELETE FROM users u WHERE u.role = 'guest' AND u.created_at < now() - interval '1 day' AND NOT EXISTS (
+                 SELECT 1 FROM meeting_stays y JOIN meeting_sessions s ON s.id = y.session_id
+                 WHERE y.user_id = u.id AND (s.ended_at IS NULL OR s.ended_at > now() - interval '1 day'))",
+        )
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     /// Missing values stay as they are; the inner one is missing to remove the password. Nobody who is there is interrupted.

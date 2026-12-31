@@ -4,6 +4,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 
 use super::{repo::Meeting, service::Session};
+use crate::modules::account::User;
 
 #[derive(Serialize)]
 pub struct MeetingDetail {
@@ -17,10 +18,12 @@ pub struct MeetingDetail {
     needs_password: bool,
     /// Somebody is there.
     has_people: bool,
+    /// Missing for somebody without an account who has not entered a name yet.
+    me: Option<User>,
 }
 
 impl MeetingDetail {
-    pub fn new(meeting: Meeting, can_manage: bool, needs_password: bool) -> Self {
+    pub fn new(meeting: Meeting, me: Option<User>, can_manage: bool, needs_password: bool) -> Self {
         Self {
             id: meeting.id,
             name: meeting.name,
@@ -29,6 +32,7 @@ impl MeetingDetail {
             has_password: meeting.password_hash.is_some(),
             needs_password,
             has_people: meeting.has_people,
+            me,
         }
     }
 }
@@ -49,6 +53,8 @@ struct PersonDetail {
     id: Uuid,
     name: String,
     joined_ms: i64,
+    /// Without an account.
+    is_guest: bool,
     /// The host can remove this person.
     is_removable: bool,
 }
@@ -59,6 +65,7 @@ impl From<Session> for SessionDetail {
             id: person.id,
             name: person.name.clone(),
             joined_ms: person.joined_ms,
+            is_guest: person.is_guest,
             is_removable: session.is_removable(person),
         });
         Self { people: people.collect(), host_id: session.host_id, is_locked: session.is_locked, screen_id: session.screen_id }
@@ -88,6 +95,11 @@ fn given<'de, D: Deserializer<'de>>(value: D) -> Result<Option<Option<String>>, 
 #[derive(Deserialize)]
 pub struct Entry {
     pub password: String,
+}
+
+#[derive(Deserialize)]
+pub struct GuestName {
+    pub name: String,
 }
 
 #[derive(Deserialize)]

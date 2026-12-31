@@ -42,6 +42,7 @@ const MEETINGS = {
 }
 
 const SPACES: Record<Role, ShellSpace[]> = {
+  guest: [],
   viewer: [WATCH],
   streamer: [WATCH, STUDIO, MEETINGS],
   admin: [

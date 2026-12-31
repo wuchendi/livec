@@ -1,12 +1,15 @@
 CREATE TABLE users (
     id uuid PRIMARY KEY,
-    -- Stored in lower case
-    username text NOT NULL UNIQUE,
-    password_hash text NOT NULL,
-    role text NOT NULL CHECK (role IN ('viewer', 'streamer', 'admin')),
+    -- Stored in lower case, except of guests
+    username text NOT NULL,
+    password_hash text,
+    -- A guest has no account and belongs to one meeting
+    role text NOT NULL CHECK (role IN ('guest', 'viewer', 'streamer', 'admin')),
     created_at timestamptz NOT NULL DEFAULT now(),
-    banned_at timestamptz
+    banned_at timestamptz,
+    CHECK ((role = 'guest') = (password_hash IS NULL))
 );
+CREATE UNIQUE INDEX users_name ON users (username) WHERE role <> 'guest';
 
 CREATE TABLE sessions (
     token_hash bytea PRIMARY KEY,
@@ -126,6 +129,14 @@ CREATE TABLE meetings (
     deleted_at timestamptz
 );
 CREATE INDEX meetings_creator ON meetings (creator_id);
+
+-- What a browser proves with that it is a guest of the meeting
+CREATE TABLE guests (
+    token_hash bytea PRIMARY KEY,
+    user_id uuid NOT NULL UNIQUE REFERENCES users (id) ON DELETE CASCADE,
+    meeting_id uuid NOT NULL REFERENCES meetings (id)
+);
+CREATE INDEX guests_meeting ON guests (meeting_id);
 
 -- From the first person who joins until the end for all. Who changes one, or its stays, locks the row of the meeting
 CREATE TABLE meeting_sessions (

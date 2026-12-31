@@ -30,6 +30,8 @@ use crate::{
 /// Browsers accept this prefix only with `Secure`, `Path=/` and no domain, so no other host can set it.
 const SESSION_COOKIE: &str = "__Host-livec";
 const PASS_DAYS: i32 = 30;
+/// Guests are deleted earlier when they do not come back.
+const GUEST_DAYS: i32 = 30;
 
 /// The secret of the session that a request belongs to.
 pub struct Token(pub String);
@@ -62,6 +64,15 @@ fn cookie(name: &str, value: &str, days: i32) -> [(HeaderName, String); 1] {
 
 fn pass_cookie(id: Uuid) -> String {
     format!("{SESSION_COOKIE}-{id}")
+}
+
+fn guest_cookie(meeting: Uuid) -> String {
+    format!("{SESSION_COOKIE}-guest-{meeting}")
+}
+
+/// Makes the browser keep the secret of a guest, which only the requests of this meeting accept.
+pub fn guest_header(meeting: Uuid, token: &str) -> [(HeaderName, String); 1] {
+    cookie(&guest_cookie(meeting), token, GUEST_DAYS)
 }
 
 /// What can have a password of its own.
@@ -147,6 +158,11 @@ fn is_same_site(headers: &HeaderMap) -> bool {
     origin.is_some() && origin == text(HOST)
 }
 
+async fn signed_in(app: &App, headers: &HeaderMap) -> Result<Option<User>, ApiError> {
+    let Some(Token(token)) = Token::of(headers) else { return Ok(None) };
+    Ok(app.store.session_user(&token).await?)
+}
+
 /// The signed-in user. Everything except signing in and watching needs one.
 impl FromRequestParts<Arc<App>> for User {
     type Rejection = ApiError;
@@ -162,8 +178,7 @@ impl axum::extract::OptionalFromRequestParts<Arc<App>> for User {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, app: &Arc<App>) -> Result<Option<Self>, ApiError> {
-        let Some(Token(token)) = Token::of(&parts.headers) else { return Ok(None) };
-        Ok(app.store.session_user(&token).await?)
+        signed_in(app, &parts.headers).await
     }
 }
 
@@ -175,7 +190,7 @@ impl FromRequestParts<Arc<App>> for Streamer {
 
     async fn from_request_parts(parts: &mut Parts, app: &Arc<App>) -> Result<Self, ApiError> {
         let user = User::from_request_parts(parts, app).await?;
-        if user.role == Role::Viewer { Err(ApiError::FORBIDDEN) } else { Ok(Self(user)) }
+        if matches!(user.role, Role::Guest | Role::Viewer) { Err(ApiError::FORBIDDEN) } else { Ok(Self(user)) }
     }
 }
 
@@ -205,10 +220,7 @@ pub struct Visitor {
 impl Visitor {
     /// Applies the rule of the room to the session and the pass in the cookies.
     pub async fn of(app: &App, headers: &HeaderMap, room: Room) -> Result<Self, ApiError> {
-        let user = match Token::of(headers) {
-            Some(Token(token)) => app.store.session_user(&token).await?,
-            None => None,
-        };
+        let user = signed_in(app, headers).await?;
         let holder = holder(app, headers, &room, user.as_ref());
         room.admit(&holder, user.as_ref())?;
         Ok(Self { room, user, holder })
@@ -224,7 +236,38 @@ impl FromRequestParts<Arc<App>> for Visitor {
     }
 }
 
-/// A user who is in the session of the meeting `id` in the path.
+/// The signed-in user, or a guest of the meeting `id` in the path. Only what a guest may do takes this instead of `User`.
+pub struct Participant(pub User);
+
+impl Participant {
+    async fn find(parts: &mut Parts, app: &Arc<App>) -> Result<Option<Self>, ApiError> {
+        if let Some(user) = signed_in(app, &parts.headers).await? {
+            return Ok(Some(Self(user)));
+        }
+        let Some(meeting) = id_in_path(parts, app).await else { return Ok(None) };
+        let Some(token) = cookie_value(&parts.headers, &guest_cookie(meeting)) else { return Ok(None) };
+        Ok(app.store.guest(meeting, token).await?.map(Self))
+    }
+}
+
+impl FromRequestParts<Arc<App>> for Participant {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, app: &Arc<App>) -> Result<Self, ApiError> {
+        Self::find(parts, app).await?.ok_or(ApiError::SIGNED_OUT)
+    }
+}
+
+/// Nobody for whoever has only the link.
+impl axum::extract::OptionalFromRequestParts<Arc<App>> for Participant {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, app: &Arc<App>) -> Result<Option<Self>, ApiError> {
+        Self::find(parts, app).await
+    }
+}
+
+/// Somebody who is in the session of the meeting `id` in the path.
 pub struct Attendee {
     pub user: User,
     pub meeting: Uuid,
@@ -235,7 +278,7 @@ impl FromRequestParts<Arc<App>> for Attendee {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, app: &Arc<App>) -> Result<Self, ApiError> {
-        let user = User::from_request_parts(parts, app).await?;
+        let Participant(user) = Participant::find(parts, app).await?.ok_or(ApiError::SIGNED_OUT)?;
         let meeting = id_in_path(parts, app).await.ok_or(ApiError::NO_MEETING)?;
         let session = app.store.meeting_session(meeting, &user).await?;
         Ok(Self { user, meeting, session })

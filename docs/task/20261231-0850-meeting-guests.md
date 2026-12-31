@@ -1,6 +1,6 @@
 # 20261231-0850-meeting-guests Let people without an account join meetings
 
-- **status**: in_progress
+- **status**: completed
 - **priority**: P1
 - **owner**: l1-h8pqhr7q-20261230092030
 - **createdAt**: 2026-12-31 08:50

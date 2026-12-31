@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import type { Me } from '@/features/auth/me'
 import { http } from '@/shared/lib/http'
 
 export interface MeetingEntry {
@@ -16,12 +17,16 @@ export interface Meeting {
   name: string
   /** Whether this person has to enter the password first. */
   needs_password: boolean
+  /** The user or guest who asks; null until somebody without an account enters a name. */
+  me: Pick<Me, 'id' | 'username' | 'role'> | null
 }
 
 export interface Person {
   id: string
   name: string
   is_removable: boolean
+  /** Without an account. */
+  is_guest: boolean
 }
 
 /** What happens in a meeting now, for those who are there. */
@@ -79,6 +84,12 @@ export const useUpdateMeetingMutation = () =>
   )
 export const useDeleteMeetingMutation = () =>
   useMeetingMutation((id: string) => http('DELETE', `/meetings/${id}`))
+
+/** Takes part without an account. A cookie keeps who this is. */
+export const useNameGuestMutation = (id: string) =>
+  useMeetingMutation((name: string) =>
+    http('POST', `/meetings/${id}/guest`, { name }),
+  )
 
 /** Exchanges the password for a pass, which the browser keeps as a cookie. */
 export const useEnterMeetingMutation = (id: string) =>

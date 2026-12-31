@@ -38,6 +38,7 @@ const MESSAGES: Record<string, string> = {
   no_meeting_password: '这个会议已经不需要密码了',
   wrong_meeting_password: '会议密码不正确',
   invalid_meeting_password: '会议密码需要 4 到 64 个字符',
+  invalid_guest_name: '姓名需要 1 到 20 个字',
   meeting_locked: '主持人锁定了会议，现在不能加入',
   meeting_full: '会议最多 10 人，现在已经满了',
   meeting_removed: '主持人把你移出了这次会议，它结束前你不能再加入',

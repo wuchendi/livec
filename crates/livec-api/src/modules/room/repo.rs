@@ -250,7 +250,7 @@ impl Store {
     pub async fn invite(&self, room: Uuid, username: &str, by: Option<&User>) -> Result<bool> {
         let mut tx = self.pool.begin().await?;
         let user: Option<(Uuid, String)> =
-            sqlx::query_as("SELECT id, username FROM users WHERE username = lower($1) FOR KEY SHARE")
+            sqlx::query_as("SELECT id, username FROM users WHERE username = lower($1) AND role <> 'guest' FOR KEY SHARE")
                 .bind(username)
                 .fetch_optional(&mut *tx)
                 .await?;

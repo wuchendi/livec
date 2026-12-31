@@ -1,14 +1,21 @@
 import { useMutation } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
+import { MeContext, useMe, useMeOrGuest } from '@/features/auth/me'
+import { SignInLink } from '@/features/auth/sign-in-link'
 import { Field } from '@/shared/components/field'
 import { LoadError } from '@/shared/components/load-error'
+import { ModeToggle } from '@/shared/components/mode-toggle'
 import { Notice } from '@/shared/components/notice'
 import { PageHeader } from '@/shared/components/shell/layout/page-header'
 import { Button, buttonVariants } from '@/shared/components/ui/button'
 import { explainCode } from '@/shared/lib/explain'
 import { HttpError } from '@/shared/lib/http'
 import type { Meeting } from './api'
-import { useEnterMeetingMutation, useMeetingQuery } from './api'
+import {
+  useEnterMeetingMutation,
+  useMeetingQuery,
+  useNameGuestMutation,
+} from './api'
 import { MeetingView } from './meeting-view'
 import { Preparation } from './preparation'
 import { useLiveKitQuery, useVisit } from './use-visit'
@@ -18,24 +25,30 @@ import type { LiveKit } from './visit'
 export function MeetingPage({ meetingId }: { meetingId: string }) {
   const { data: meeting, error, refetch } = useMeetingQuery(meetingId)
   const livekit = useLiveKitQuery()
-  if (meeting && !meeting.needs_password && livekit.data)
+  const user = useMeOrGuest()
+  if (meeting?.me && !meeting.needs_password && livekit.data)
     return (
-      <MeetingVisit
-        meeting={meeting}
-        livekit={livekit.data}
-        onRefresh={refetch}
-      />
+      // Only an installation with co-hosting has meetings
+      <MeContext value={user ?? { ...meeting.me, cohost: true }}>
+        <MeetingVisit
+          meeting={meeting}
+          livekit={livekit.data}
+          onRefresh={refetch}
+        />
+      </MeContext>
     )
   const failure = meeting ? livekit.error : error
   return (
     <>
-      <PageHeader title={meeting?.name ?? '会议'} />
+      <Header title={meeting?.name ?? '会议'} />
       {failure ? (
         <LoadError
           title="打不开这个会议"
           error={failure}
           onRetry={meeting ? livekit.refetch : refetch}
         />
+      ) : meeting && !meeting.me ? (
+        <NameForm meetingId={meetingId} />
       ) : meeting?.needs_password ? (
         <EntryForm meetingId={meetingId} />
       ) : (
@@ -45,11 +58,61 @@ export function MeetingPage({ meetingId }: { meetingId: string }) {
   )
 }
 
+/** Users have the choice of the theme and their account in the navigation. */
+function Header({ title }: { title: string }) {
+  const me = useMeOrGuest()
+  const isGuest = !me || me.role === 'guest'
+  return (
+    <PageHeader
+      title={title}
+      actions={
+        isGuest && (
+          <>
+            <ModeToggle />
+            <SignInLink>登录</SignInLink>
+          </>
+        )
+      }
+    />
+  )
+}
+
 const Loading = () => (
   <p role="status" className="py-16 text-center text-sm text-muted-foreground">
     正在加载…
   </p>
 )
+
+function NameForm({ meetingId }: { meetingId: string }) {
+  const name = useNameGuestMutation(meetingId)
+  return (
+    <Notice
+      title="加入会议"
+      description="输入姓名就可以加入，不需要账号。你的姓名前面会标明“访客”。"
+    >
+      <form
+        className="w-full space-y-4 text-left"
+        onSubmit={(event) => {
+          event.preventDefault()
+          const data = new FormData(event.currentTarget)
+          name.mutate(String(data.get('name')))
+        }}
+      >
+        <Field
+          id="meeting-guest-name"
+          label="你的姓名"
+          name="name"
+          autoComplete="name"
+          maxLength={20}
+          required
+        />
+        <Button type="submit" className="w-full" disabled={name.isPending}>
+          下一步
+        </Button>
+      </form>
+    </Notice>
+  )
+}
 
 function EntryForm({ meetingId }: { meetingId: string }) {
   const enter = useEnterMeetingMutation(meetingId)
@@ -92,7 +155,10 @@ function MeetingVisit({ meeting, livekit, onRefresh }: VisitProps) {
   const join = useMutation({
     mutationFn: async () => visit!.join(),
     onError: (error) => {
-      if (error instanceof HttpError && error.code === 'meeting_password')
+      if (
+        error instanceof HttpError &&
+        ['meeting_password', 'signed_out'].includes(error.code)
+      )
         onRefresh()
     },
   })
@@ -100,7 +166,7 @@ function MeetingVisit({ meeting, livekit, onRefresh }: VisitProps) {
     return <MeetingView meeting={meeting} visit={visit} />
   return (
     <>
-      <PageHeader title={meeting.name} />
+      <Header title={meeting.name} />
       {!visit ? (
         <Loading />
       ) : visit.step === 'over' ? (
@@ -126,7 +192,7 @@ const ENDS: Record<string, { title: string; description: string }> = {
   left: { title: '你已离开会议', description: '用同一个链接可以再加入' },
   replaced: {
     title: '会议已在另一个页面打开',
-    description: '同一个账号只能在一个页面里开会',
+    description: '同一个人只能在一个页面里开会',
   },
   banned: { title: '你已断开会议', description: explainCode('banned') },
   meeting_removed: {
@@ -153,6 +219,7 @@ interface GoodbyeProps {
 
 /** Tells why the meeting is over for this person. */
 function Goodbye({ end, onReturn, onContinue }: GoodbyeProps) {
+  const isGuest = useMe().role === 'guest'
   const { title, description } = ENDS[end] ?? {
     title: '你已断开会议',
     description: explainCode(end),
@@ -164,9 +231,11 @@ function Goodbye({ end, onReturn, onContinue }: GoodbyeProps) {
       ) : (
         !FINAL.includes(end) && <Button onClick={onReturn}>重新加入</Button>
       )}
-      <Link to="/" className={buttonVariants({ variant: 'outline' })}>
-        返回首页
-      </Link>
+      {!isGuest && (
+        <Link to="/" className={buttonVariants({ variant: 'outline' })}>
+          返回首页
+        </Link>
+      )}
     </Notice>
   )
 }

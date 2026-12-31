@@ -1,6 +1,5 @@
 import {
   LockIcon,
-  LogOutIcon,
   MessageSquareIcon,
   MonitorIcon,
   MonitorOffIcon,
@@ -13,6 +12,7 @@ import { useMe } from '@/features/auth/me'
 import { useChat } from '@/features/chat/api'
 import { Chat } from '@/features/chat/chat'
 import { ReportPlace } from '@/features/moderation/report-dialog'
+import { ModeToggle } from '@/shared/components/mode-toggle'
 import { IconButton } from '@/shared/components/shell/layout/icon-button'
 import { PageBody } from '@/shared/components/shell/layout/page-body'
 import { PageHeader } from '@/shared/components/shell/layout/page-header'
@@ -20,6 +20,7 @@ import { Badge } from '@/shared/components/ui/badge'
 import { Button } from '@/shared/components/ui/button'
 import { cn } from '@/shared/lib/utils'
 import type { Meeting } from './api'
+import { LeaveButton } from './leave-button'
 import { ButtonText, OwnControls, OwnNotices } from './own-controls'
 import { People } from './people'
 import { Pictures, Sounds } from './pictures'
@@ -66,7 +67,12 @@ export function MeetingView({ meeting, visit }: Props) {
             </Badge>
           )
         }
-        actions={<ReportPlace path={path} place="会议" />}
+        actions={
+          <>
+            {me.role === 'guest' && <ModeToggle />}
+            <ReportPlace path={path} place="会议" />
+          </>
+        }
       />
       <PageBody fill className="gap-3 py-3">
         <OwnNotices visit={visit} />
@@ -170,10 +176,7 @@ export function MeetingView({ meeting, visit }: Props) {
               </Badge>
             )}
           </Button>
-          <Button variant="destructive" onClick={visit.leave}>
-            <LogOutIcon />
-            <ButtonText>离开</ButtonText>
-          </Button>
+          <LeaveButton meetingId={meeting.id} visit={visit} />
         </div>
       </PageBody>
       <Sounds visit={visit} />

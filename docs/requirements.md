@@ -23,7 +23,7 @@ These were not confirmed by the product owner. Section 9 lists the ones that nee
 
 | Role | Can do |
 |---|---|
-| Guest | Without an account: watch the live broadcast of a room from its link and read its chat; nothing else is visible |
+| Guest | Without an account: watch the live broadcast of a room from its link and read its chat, or join a meeting from its link with a name; nothing else is visible |
 | Viewer | Browse and watch rooms, chat and request to join the stage |
 | Streamer | Viewer actions, plus create rooms, go live, manage the stage and own chat |
 | Admin | Grant or revoke the streamer role, stop any broadcast, mute or ban users |
@@ -191,7 +191,7 @@ The RTMP key is reusable because OBS reconnects to the same address.
 | ID | Requirement | Priority |
 |---|---|---|
 | MEET-1 | Streamers and admins create meetings, which have a name, a link and optionally a password. Meetings are not in the list of rooms | Must |
-| MEET-2 | Signed-in users join with the link, and the password where there is one, without asking. ROOM-16 applies | Must |
+| MEET-2 | Whoever has the link joins, with the password where there is one, without asking. ROOM-16 applies. Without an account people enter a name first, are marked as guests everywhere, and can do the same as others in the meeting | Must |
 | MEET-3 | Before joining, people see their picture, choose devices, test the microphone and set effects (PUB-7, PUB-8) | Must |
 | MEET-4 | A meeting has at most 10 people; the limit holds under concurrent joins | Must |
 | MEET-5 | Tiles arrange themselves by the number of people and the screen; the current speaker is marked | Must |
@@ -199,12 +199,12 @@ The RTMP key is reusable because OBS reconnects to the same address.
 | MEET-7 | One person at a time shares a screen, which everybody sees large | Must |
 | MEET-8 | The meeting has the chat of the rooms, with the same rules, only for its participants | Must |
 | MEET-9 | The host mutes or removes people, locks the meeting against new ones, hands over the role, and ends it for all. A removed person cannot return to the same meeting | Must |
-| MEET-10 | When the host leaves, the meeting goes on, and the person who has been in it longest becomes host. The creator gets the role back on return | Must |
-| MEET-11 | A meeting session ends when the host ends it, or when it has been empty for 5 min. The link stays valid for the next one | Must |
+| MEET-10 | When the host leaves, the meeting goes on, and the person with an account who has been in it longest becomes host, or without one the guest. The creator gets the role back on return | Must |
+| MEET-11 | A meeting session ends when the host ends it, or when it has been empty for 5 min. The link stays valid for the next one. A host who leaves with the button is asked whether to end it; that is the first choice when nobody or only guests stay | Must |
 | MEET-12 | Everybody receives only the pictures shown, in a fitting size | Must |
 | MEET-13 | A short network loss reconnects by itself. Banned users leave at once | Must |
 | MEET-14 | The audit log holds creating, joining, leaving, removing and ending | Must |
-| MEET-15 | Waiting room, raising hands, recording, more than 10 people, participants without an account, and broadcasting a meeting | Later |
+| MEET-15 | Waiting room, raising hands, recording, more than 10 people, and broadcasting a meeting | Later |
 
 ## 6. Non-functional requirements
 
@@ -261,6 +261,6 @@ Supported browsers: current Chrome and Edge on desktop, Chrome on Android, Safar
 | 6 | What does the audience see when the streamer drops while guests remain? | The interrupted state (CO-11) | Broadcast state, player |
 | 7 | Which resolution and bitrate are supported? | 1080p30 at 4 Mbps | CDN bandwidth, composite cost |
 | 8 | Which provider reviews picture and sound, and which legal duties apply? | None; no review | Must be settled before opening to the public |
-| 9 | Do people join meetings without an account? | No | MEET-2, limits and abuse |
+| 9 | Do people join meetings without an account? | Yes, with a name, confirmed on 2026-12-31 | MEET-2, limits and abuse |
 | 10 | How many people are in a meeting? | 10 | MEET-4, bandwidth of the server |
 | 11 | May admins and streamers alone create meetings? | Yes | MEET-1 |

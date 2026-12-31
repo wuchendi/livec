@@ -25,11 +25,12 @@ use super::{
 };
 use crate::{
     app::{App, AppState},
-    auth::{Place, Streamer, hash_entry_password},
+    auth::{Participant, Place, Streamer, guest_header, hash_entry_password},
     error::ApiError,
+    kit::{client::Client, credential::random_secret},
     servers::livekit::{Stage, meeting_room},
 };
-use dto::{Entry, MeetingChange, MeetingDetail, NewMeeting, SessionChange, SessionDetail};
+use dto::{Entry, GuestName, MeetingChange, MeetingDetail, NewMeeting, SessionChange, SessionDetail};
 use repo::{Meeting, MeetingEntry};
 pub use service::Session;
 pub(crate) use service::{check, take_stays};
@@ -40,6 +41,7 @@ pub(crate) fn router(app: &Arc<App>) -> Router<Arc<App>> {
     Router::new()
         .route("/api/meetings", get(list).post(create))
         .route("/api/meetings/{id}", get(detail).patch(update).delete(remove_meeting))
+        .route("/api/meetings/{id}/guest", post(become_guest))
         .route("/api/meetings/{id}/enter", post(enter))
         .route("/api/meetings/{id}/stay", post(join).delete(leave))
         .route("/api/meetings/{id}/session", get(session).patch(change_session).delete(end))
@@ -71,16 +73,18 @@ async fn create(
     Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
 }
 
+/// Whoever has the link sees this, to enter a name.
 async fn detail(
-    user: User,
+    participant: Option<Participant>,
     State(app): AppState,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<MeetingDetail>, ApiError> {
-    let meeting = app.store.meeting(id, user.id).await?.ok_or(ApiError::NO_MEETING)?;
-    let can_manage = user.can_manage(meeting.creator_id);
-    let may_enter = meeting.is_present || meeting.admits(&user, |hash| app.has_pass(&headers, id, hash));
-    Ok(Json(MeetingDetail::new(meeting, can_manage, !may_enter)))
+    let me = participant.map(|Participant(user)| user);
+    let meeting = app.store.meeting(id, me.as_ref().map(|user| user.id)).await?.ok_or(ApiError::NO_MEETING)?;
+    let can_manage = me.as_ref().is_some_and(|user| user.can_manage(meeting.creator_id));
+    let may_enter = meeting.is_present || meeting.admits(me.as_ref(), |hash| app.has_pass(&headers, id, hash));
+    Ok(Json(MeetingDetail::new(meeting, me, can_manage, !may_enter)))
 }
 
 async fn update(
@@ -111,24 +115,48 @@ async fn remove_meeting(user: User, State(app): AppState, Path(id): Path<Uuid>) 
 
 impl App {
     async fn managed_meeting(&self, id: Uuid, user: &User) -> Result<Meeting, ApiError> {
-        let meeting = self.store.meeting(id, user.id).await?.ok_or(ApiError::NO_MEETING)?;
+        let meeting = self.store.meeting(id, Some(user.id)).await?.ok_or(ApiError::NO_MEETING)?;
         if user.can_manage(meeting.creator_id) { Ok(meeting) } else { Err(ApiError::FORBIDDEN) }
     }
 }
 
+/// Lets somebody without an account take part under a name.
+async fn become_guest(
+    State(app): AppState,
+    Path(id): Path<Uuid>,
+    Json(GuestName { name }): Json<GuestName>,
+) -> Result<impl IntoResponse, ApiError> {
+    let name = name.trim();
+    if !(1..=20).contains(&name.chars().count()) || name.chars().any(char::is_control) {
+        return Err(ApiError::invalid("invalid_guest_name"));
+    }
+    let name = app.store.allowed(name).await?;
+    if !app.name_limit.allow(Client::current().network()) {
+        return Err(ApiError::too_many("too_many_requests"));
+    }
+    let token = random_secret();
+    app.store.create_guest(id, name, &token).await?;
+    Ok((StatusCode::NO_CONTENT, guest_header(id, &token)))
+}
+
 /// Exchanges the password of the meeting for a pass in a cookie.
 async fn enter(
-    user: User,
+    Participant(user): Participant,
     State(app): AppState,
     Path(id): Path<Uuid>,
     Json(entry): Json<Entry>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let meeting = app.store.meeting(id, user.id).await?.ok_or(ApiError::NO_MEETING)?;
+    let meeting = app.store.meeting(id, Some(user.id)).await?.ok_or(ApiError::NO_MEETING)?;
     let pass = app.enter(Place::Meeting(id), meeting.password_hash.as_deref(), &entry.password, Some(&user)).await?;
     Ok((StatusCode::NO_CONTENT, pass))
 }
 
-async fn join(user: User, State(app): AppState, headers: HeaderMap, Path(id): Path<Uuid>) -> Result<Json<Value>, ApiError> {
+async fn join(
+    Participant(user): Participant,
+    State(app): AppState,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>, ApiError> {
     if !app.join_limit.allow(user.id) {
         return Err(ApiError::too_many("too_many_requests"));
     }
@@ -138,18 +166,22 @@ async fn join(user: User, State(app): AppState, headers: HeaderMap, Path(id): Pa
 }
 
 /// Works always, also for those who are not there.
-async fn leave(user: User, State(app): AppState, Path(id): Path<Uuid>) -> Result<StatusCode, ApiError> {
+async fn leave(Participant(user): Participant, State(app): AppState, Path(id): Path<Uuid>) -> Result<StatusCode, ApiError> {
     app.store.leave_meeting(id, &user).await?;
     app.wake.notify_one();
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn session(user: User, State(app): AppState, Path(id): Path<Uuid>) -> Result<Json<SessionDetail>, ApiError> {
+async fn session(
+    Participant(user): Participant,
+    State(app): AppState,
+    Path(id): Path<Uuid>,
+) -> Result<Json<SessionDetail>, ApiError> {
     Ok(Json(app.store.meeting_session(id, &user).await?.into()))
 }
 
 async fn change_session(
-    user: User,
+    Participant(user): Participant,
     State(app): AppState,
     Path(id): Path<Uuid>,
     Json(change): Json<SessionChange>,
@@ -158,20 +190,28 @@ async fn change_session(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn end(user: User, State(app): AppState, Path(id): Path<Uuid>) -> Result<StatusCode, ApiError> {
+async fn end(Participant(user): Participant, State(app): AppState, Path(id): Path<Uuid>) -> Result<StatusCode, ApiError> {
     app.store.end_session(id, &user).await?;
     app.wake.notify_one();
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn remove_person(user: User, State(app): AppState, Path((id, person)): Path<(Uuid, Uuid)>) -> Result<StatusCode, ApiError> {
+async fn remove_person(
+    Participant(user): Participant,
+    State(app): AppState,
+    Path((id, person)): Path<(Uuid, Uuid)>,
+) -> Result<StatusCode, ApiError> {
     app.store.remove_from_meeting(id, &user, person).await?;
     app.wake.notify_one();
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// People switch their microphone on again themselves.
-async fn mute(user: User, State(app): AppState, Path((id, person)): Path<(Uuid, Uuid)>) -> Result<StatusCode, ApiError> {
+async fn mute(
+    Participant(user): Participant,
+    State(app): AppState,
+    Path((id, person)): Path<(Uuid, Uuid)>,
+) -> Result<StatusCode, ApiError> {
     let session = app.store.meeting_session(id, &user).await?;
     session.check_host(&user)?;
     let name = &session.person(person)?.name;
@@ -183,7 +223,11 @@ async fn mute(user: User, State(app): AppState, Path((id, person)): Path<(Uuid, 
 }
 
 /// The right to share a screen is given at once, so that the browser can publish after the answer.
-async fn claim_screen(user: User, State(app): AppState, Path(id): Path<Uuid>) -> Result<StatusCode, ApiError> {
+async fn claim_screen(
+    Participant(user): Participant,
+    State(app): AppState,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, ApiError> {
     let session = app.store.claim_screen(id, &user).await?;
     if let Err(error) = app.stage.allow_screen(&meeting_room(session), &user.id.to_string(), true).await {
         app.store.release_screen(id, &user).await?;
@@ -192,7 +236,11 @@ async fn claim_screen(user: User, State(app): AppState, Path(id): Path<Uuid>) ->
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn release_screen(user: User, State(app): AppState, Path(id): Path<Uuid>) -> Result<StatusCode, ApiError> {
+async fn release_screen(
+    Participant(user): Participant,
+    State(app): AppState,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, ApiError> {
     let released = app.store.release_screen(id, &user).await?;
     if let Some(session) = released
         && let Err(error) = app.stage.allow_screen(&meeting_room(session), &user.id.to_string(), false).await

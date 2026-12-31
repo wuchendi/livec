@@ -2,6 +2,7 @@ import { createRootRoute, Link, Outlet, useMatch } from '@tanstack/react-router'
 import { Shell } from '@/app/shell'
 import { LoginGate } from '@/features/auth/login-gate'
 import { Notice } from '@/shared/components/notice'
+import { FILL_PAGE } from '@/shared/components/shell/layout/app-shell'
 import {
   PAGE_GUTTER,
   PAGE_TOP,
@@ -20,13 +21,23 @@ export const Route = createRootRoute({
   ),
 })
 
-/** Guests see the sign-in, or one room and nothing else of the site. */
+/** Guests see the sign-in, or one room or meeting and nothing else of the site. */
 function Root() {
   const room = useMatch({ from: '/rooms/$roomId/', shouldThrow: false })
+  const meeting = useMatch({
+    from: '/meetings/$meetingId',
+    shouldThrow: false,
+  })
   const login = useMatch({ from: '/login', shouldThrow: false })
   const guestPage = room ? (
     <main className={cn(PAGE_GUTTER, PAGE_TOP, 'pb-6')}>
       <Outlet />
+    </main>
+  ) : meeting ? (
+    <main className="h-dvh overflow-y-auto">
+      <div className={cn(PAGE_GUTTER, PAGE_TOP, FILL_PAGE, 'pb-6')}>
+        <Outlet />
+      </div>
     </main>
   ) : (
     login && <Outlet />

@@ -1,8 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import type { Me, Role } from '@/features/auth/me'
+import type { AccountRole, Me } from '@/features/auth/me'
 import { http } from '@/shared/lib/http'
 
 export interface User extends Me {
+  role: AccountRole
   created_ms: number
   is_banned: boolean
 }
@@ -24,13 +25,20 @@ function useUserMutation<Input>(
 }
 
 export const useCreateUserMutation = () =>
-  useUserMutation((user: { username: string; password: string; role: Role }) =>
-    http('POST', '/users', user),
+  useUserMutation(
+    (user: { username: string; password: string; role: AccountRole }) =>
+      http('POST', '/users', user),
   )
 export const useUpdateUserMutation = () =>
   useUserMutation(
-    ({ id, ...change }: { id: string; role?: Role; password?: string }) =>
-      http('PATCH', `/users/${id}`, change),
+    ({
+      id,
+      ...change
+    }: {
+      id: string
+      role?: AccountRole
+      password?: string
+    }) => http('PATCH', `/users/${id}`, change),
   )
 export const useBanUserMutation = () =>
   useUserMutation(({ id, isBanned }: { id: string; isBanned: boolean }) =>

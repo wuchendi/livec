@@ -3,12 +3,19 @@ import { createContext, use } from 'react'
 import { HttpError, http } from '@/shared/lib/http'
 import { ME_KEY } from '@/shared/lib/query-client'
 
-export type Role = 'viewer' | 'streamer' | 'admin'
+/** What an account can have. */
+export type AccountRole = 'viewer' | 'streamer' | 'admin'
+/** A guest is only in one meeting and has no account. */
+export type Role = AccountRole | 'guest'
 
-export const ROLE_LABELS: Record<Role, string> = {
+export const ACCOUNT_ROLE_LABELS: Record<AccountRole, string> = {
   viewer: '观众',
   streamer: '主播',
   admin: '管理员',
+}
+export const ROLE_LABELS: Record<Role, string> = {
+  ...ACCOUNT_ROLE_LABELS,
+  guest: '访客',
 }
 
 export interface Me {
@@ -37,10 +44,10 @@ export const useMeQuery = () =>
     refetchInterval: ({ state }) => (state.data ? 60_000 : false),
   })
 
-/** Set by the `LoginGate`; null only on the page for guests. */
+/** Set by the `LoginGate`, and by a meeting for its guest; null only on the pages for guests. */
 export const MeContext = createContext<Me | null>(null)
 
-/** The signed-in user, for everything that guests never see. */
+/** The signed-in user or the guest of a meeting, for everything that others never see. */
 export const useMe = () => use(MeContext)!
 
 /** The signed-in user, or null for a guest. */

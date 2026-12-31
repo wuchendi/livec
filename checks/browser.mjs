@@ -96,8 +96,8 @@ export async function fillSignIn(page, username, password) {
 }
 export async function signIn(page, path, username = ADMIN, password = ADMIN_PASSWORD) {
   await page.goto(SITE + path);
-  // Rooms are open to guests
-  if (path.startsWith('/rooms/')) await page.getByRole('link', { name: '登录', exact: true }).click();
+  // Rooms and meetings are open to guests
+  if (/^\/(rooms|meetings)\/./.test(path)) await page.getByRole('link', { name: '登录', exact: true }).click();
   await fillSignIn(page, username, password);
   // Phones have the account button in a menu
   await gone(page.getByLabel('用户名'));

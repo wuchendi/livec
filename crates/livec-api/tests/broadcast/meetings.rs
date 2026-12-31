@@ -122,6 +122,11 @@ impl Meeting {
         sqlx::query_scalar(sql).fetch_one(&self.app.store.pool).await.unwrap()
     }
 
+    pub async fn session_is_empty(&self) -> bool {
+        let sql = "SELECT NOT EXISTS (SELECT 1 FROM meeting_stays WHERE status = 'present')";
+        sqlx::query_scalar(sql).fetch_one(&self.app.store.pool).await.unwrap()
+    }
+
     pub fn person(&self, name: &str) -> Person {
         Person { identity: self.users[name].to_string(), is_publishing: true, ..Person::default() }
     }
@@ -195,7 +200,7 @@ async fn a_meeting_is_created_changed_and_deleted(pool: PgPool) {
     let detail = m.call("GET", "", "vic", json!({})).await.1;
     let expected = json!({
         "id": m.id, "name": "plans", "creator": "ann", "can_manage": false, "has_password": false, "needs_password": false,
-        "has_people": true
+        "has_people": true, "me": { "id": m.users["vic"], "username": "vic", "role": "viewer" }
     });
     assert_eq!(detail, expected);
 
@@ -265,7 +270,10 @@ async fn nothing_works_without_the_offer(pool: PgPool) {
         let body = json!({ "name": "a", "password": "secret", "text": "a", "reason": "a" });
         let refused = (StatusCode::CONFLICT, json!({ "error": "meetings_unavailable" }));
         assert_eq!(send(&app, method, &path, "ann", body.clone()).await, refused, "{method} {path}");
-        assert_eq!(send(&m.app, method, &path, "", body).await.0, StatusCode::UNAUTHORIZED, "guest {method} {path}");
+        // Whoever has the link sees the meeting
+        if (method, path.matches('/').count()) != ("GET", 3) {
+            assert_eq!(send(&m.app, method, &path, "", body).await.0, StatusCode::UNAUTHORIZED, "guest {method} {path}");
+        }
     }
 }
 

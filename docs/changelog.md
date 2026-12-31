@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-31 10:13 [progress]
+
+Whoever has the link of a meeting joins with a name, without an account, and has camera, microphone, screen, chat and reports like everybody. Guests have a mark in front of their name everywhere, a reload keeps the same person, and they see nothing else of the site. Limit, password, lock, mute and removal hold for them too. When the host leaves, people with an account take over before guests. Guests are deleted a day after their last session. Breaking: databases need a reset.
+
+A host who presses the button to leave is asked first whether to leave or to end the meeting for all. The dialog names who becomes host. Ending is the first choice when nobody or only guests stay. This completes 20261231-0850-meeting-guests.
+
 ## 2026-12-31 08:45 [progress]
 
 When the chosen background fails during a broadcast, on the stage or in a meeting, the audience sees a black picture and still hears the sound, instead of seeing the room. The person is told and can choose another background or show the room. Who agreed to show the room before the start is not interrupted, and other effects still fall back to the plain camera. An error inside the library that finds people could also block the page of the streamer for good in browsers where the page itself draws the effects; it no longer does. This completes 20261231-0617-hide-room-after-failure.
