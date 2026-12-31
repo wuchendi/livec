@@ -21,13 +21,16 @@ export function EntrySheet({
   onClose: () => void
 }) {
   const role = entry.actor_role && `（${ROLE_LABELS[entry.actor_role]}）`
+  const [place, owner] = entry.meeting_id
+    ? ['会议', '会议创建者']
+    : ['房间', '房间主播']
   const fields = [
     ['时间', formatDate(entry.at_ms)],
     ['操作人', `${actorText(entry)}${role ?? ''}`],
     ['详情', detailText(entry)],
-    ['房间', entry.room],
-    ['房间主播', entry.room_owner],
-    ['房间编号', entry.room_id],
+    [place, entry.room],
+    [owner, entry.room_owner],
+    [`${place}编号`, entry.meeting_id ?? entry.room_id],
     ['IP 地址', entry.ip],
     ['设备', entry.user_agent && deviceText(entry.user_agent)],
     ['浏览器标识', entry.user_agent],

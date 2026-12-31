@@ -2,6 +2,7 @@ import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { DisconnectReason, RoomEvent } from 'livekit-client'
 import { beforeEach, expect, test, vi } from 'vitest'
+import type { ChatEvent } from '@/features/chat/event'
 import { startPicture } from '@/features/effects/picture'
 import { ME, open, SESSION, serve } from '@/test/app'
 import { FakePicture, FakeStream, FakeTrack } from '@/test/media'
@@ -149,6 +150,56 @@ async function enter() {
   await waitFor(() => expect(sent('microphone')).toBeDefined())
   await screen.findByRole('button', { name: /参会者 2/ })
   return found
+}
+
+const CHAT = `${BASE}/messages`
+const HI = {
+  id: 1,
+  kind: 'message' as const,
+  user_id: 'u2',
+  username: '小红',
+  text: 'hi',
+  at_ms: 0,
+}
+
+/** In the meeting, with chat connections that the test controls. */
+async function enterChat() {
+  const chats: {
+    send: (event: ChatEvent) => Promise<void>
+    close: () => void
+    signal: AbortSignal
+  }[] = []
+  /** While set, the service refuses connections. */
+  const refusal: { status?: number } = {}
+  const found = visit()
+  const answer = fetch
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
+    if (url !== CHAT || init.method) return answer(url, init)
+    if (refusal.status) return new Response(null, refusal)
+    const { readable, writable } = new TransformStream<Uint8Array>()
+    const writer = writable.getWriter()
+    chats.push({
+      send: (event) =>
+        act(() =>
+          writer.write(
+            new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`),
+          ),
+        ),
+      close: () => void writer.close(),
+      signal: init.signal!,
+    })
+    return new Response(readable)
+  })
+  await waitFor(() => expect(isOpen('audio')).toBe(true))
+  await press('加入会议')
+  await screen.findByRole('button', { name: /参会者 2/ })
+  await waitFor(() => expect(chats).toHaveLength(1))
+  return { ...found, chats, refusal }
+}
+const report = async (reason: string) => {
+  await userEvent.type(await screen.findByLabelText('举报原因'), reason)
+  await press('提交举报')
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 }
 
 const lose = (reason: DisconnectReason) => act(() => lastRoom().end(reason))
@@ -553,6 +604,147 @@ test('who missed the end of the stay joins again, unless that is refused', async
   await screen.findByText('主持人锁定了会议，现在不能加入')
   await screen.findByRole('button', { name: '重新加入' })
 })
+
+test('a closed chat marks what others wrote since', async () => {
+  const { chats } = await enterChat()
+  await chats[0]!.send({ type: 'history', messages: [HI] })
+  await press('聊天 1 条未读')
+  await screen.findByText('hi')
+  await screen.findByRole('button', { name: '聊天' })
+  await userEvent.type(screen.getByLabelText('消息'), 'draft')
+  await press('关闭聊天')
+  const own = { ...HI, id: 2, user_id: 'u1', text: 'mine' }
+  await chats[0]!.send({ type: 'message', message: own })
+  expect(screen.getByRole('button', { name: '聊天' })).toBeDefined()
+  await chats[0]!.send({ type: 'message', message: { ...HI, id: 3 } })
+  await screen.findByRole('button', { name: '聊天 1 条未读' })
+  await chats[0]!.send({ type: 'delete', id: 3 })
+  await screen.findByRole('button', { name: '聊天' })
+  // The list of people takes the place of the chat, which keeps the message
+  await press('聊天')
+  await press(/参会者 2/)
+  await chats[0]!.send({ type: 'message', message: { ...HI, id: 4 } })
+  await press('聊天 1 条未读')
+  expect(screen.queryByRole('list', { name: '参会者' })).toBeNull()
+  expect(screen.getByLabelText('消息')).toHaveProperty('value', 'draft')
+  expect(chats).toHaveLength(1)
+}, 20_000)
+
+test('writing in a meeting, without a pause', async () => {
+  await enterChat()
+  await press('聊天')
+  const field = screen.getByLabelText('消息')
+  await userEvent.type(field, 'hello{Enter}')
+  await waitFor(() => expect(bodies[`POST ${CHAT}`]).toEqual({ text: 'hello' }))
+  expect(screen.queryByText(/慢速模式/)).toBeNull()
+  answers[`POST ${CHAT}`] = [409, { error: 'muted' }]
+  await userEvent.type(field, 'more{Enter}')
+  await screen.findByText('你在这次会议中被禁言了')
+  expect(field).toHaveProperty('value', 'more')
+})
+
+test('the role of host counts in the open chat', async () => {
+  answers[`GET ${BASE}/mutes`] = [200, [{ id: 'u3', username: 'bob' }]]
+  const { chats, requests } = await enterChat()
+  await chats[0]!.send({ type: 'history', messages: [HI] })
+  await press(/^聊天/)
+  const items = async () => {
+    await press('管理 小红 的消息')
+    const menu = await screen.findAllByRole('menuitem')
+    return menu.map((item) => item.textContent)
+  }
+  expect(await items()).toEqual([
+    '删除消息',
+    '禁言 小红',
+    '举报消息',
+    '举报 小红',
+  ])
+  await userEvent.click(screen.getByRole('menuitem', { name: '禁言 小红' }))
+  await press('解除禁言 bob')
+  await waitFor(() => expect(requests).toContain(`PUT ${BASE}/mutes/u2`))
+  await waitFor(() => expect(requests).toContain(`DELETE ${BASE}/mutes/u3`))
+  session.host_id = 'u2'
+  act(() => lastRoom().emit(RoomEvent.ParticipantConnected))
+  await waitFor(() => expect(screen.queryByText('已禁言')).toBeNull())
+  expect(await items()).toEqual(['举报消息', '举报 小红'])
+  await userEvent.keyboard('{Escape}')
+  await waitFor(() => expect(screen.queryByRole('menuitem')).toBeNull())
+  session.host_id = 'u1'
+  act(() => lastRoom().emit(RoomEvent.ParticipantConnected))
+  await screen.findByText('已禁言')
+  await press('管理 小红 的消息')
+  await userEvent.click(
+    await screen.findByRole('menuitem', { name: '删除消息' }),
+  )
+  await waitFor(() => expect(requests).toContain(`DELETE ${CHAT}/1`))
+}, 20_000)
+
+test('the chat ends with the stay', async () => {
+  const { chats, requests } = await enterChat()
+  await press('聊天')
+  answers[`GET ${BASE}/session`] = [409, { error: 'meeting_ended' }]
+  lose(DisconnectReason.ROOM_DELETED)
+  await screen.findByText('会议已结束')
+  expect(chats[0]!.signal.aborted).toBe(true)
+  expect(screen.queryByRole('region', { name: '聊天' })).toBeNull()
+  expect(count(requests, STAY)).toBe(1)
+})
+
+test('the chat comes back with the next stay', async () => {
+  vi.spyOn(Math, 'random').mockReturnValue(0)
+  const { chats, refusal } = await enterChat()
+  await press('聊天')
+  await chats[0]!.send({ type: 'history', messages: [HI] })
+  await screen.findByText('hi')
+  answers[`GET ${BASE}/session`] = [409, { error: 'not_in_meeting' }]
+  answers[STAY] = [502]
+  refusal.status = 409
+  chats[0]!.close()
+  lose(DisconnectReason.STATE_MISMATCH)
+  const chat = within(screen.getByRole('region', { name: '聊天' }))
+  await chat.findByText('正在重新连接…')
+  // Whose role it is now is open
+  expect(screen.queryByText('已禁言')).toBeNull()
+  answers = {}
+  refusal.status = undefined
+  await waitFor(() => expect(chats).toHaveLength(2), { timeout: 4000 })
+  await chats[1]!.send({
+    type: 'history',
+    messages: [{ ...HI, id: 9, text: 'new' }],
+  })
+  await chat.findByText('new')
+  expect(chat.queryByText('hi')).toBeNull()
+  vi.mocked(Math.random).mockRestore()
+}, 20_000)
+
+test('the meeting, a message and people can be reported', async () => {
+  session.host_id = 'u2'
+  const { chats } = await enterChat()
+  const path = `POST ${BASE}/reports`
+  await press('举报会议')
+  await screen.findByRole('dialog', { name: '举报会议' })
+  await report('骚扰')
+  expect(bodies[path]).toEqual({ reason: '骚扰' })
+  await press(/参会者 2/)
+  expect(screen.queryByRole('button', { name: '举报 admin' })).toBeNull()
+  await press('举报 小红')
+  await screen.findByRole('dialog', { name: '举报用户' })
+  // The form outlives the person in the list
+  ;(session.people as unknown[]).pop()
+  act(() => lastRoom().emit(RoomEvent.ParticipantDisconnected))
+  await waitFor(() => expect(screen.queryByText('小红')).toBeNull())
+  await report('骂人')
+  expect(bodies[path]).toEqual({ user: 'u2', reason: '骂人' })
+  await chats[0]!.send({ type: 'history', messages: [HI] })
+  await press(/^聊天/)
+  await press('管理 小红 的消息')
+  await userEvent.click(
+    await screen.findByRole('menuitem', { name: '举报消息' }),
+  )
+  await screen.findByRole('dialog', { name: '举报消息' })
+  await report('广告')
+  expect(bodies[path]).toEqual({ message: 1, reason: '广告' })
+}, 20_000)
 
 test('streamers manage their meetings', async () => {
   ME.role = 'streamer'

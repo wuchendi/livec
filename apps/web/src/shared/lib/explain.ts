@@ -42,7 +42,7 @@ const MESSAGES: Record<string, string> = {
   meeting_full: '会议最多 10 人，现在已经满了',
   meeting_removed: '主持人把你移出了这次会议，它结束前你不能再加入',
   meeting_ended: '这次会议已经结束',
-  not_in_meeting: '对方已经离开会议',
+  not_in_meeting: '你或对方已经不在会议中',
   cannot_remove: '不能移出会议的创建者、管理员和主持人',
   screen_taken: '有人正在共享屏幕，对方停止后你才能共享',
   invalid_message: '消息需要 1 到 200 个字',

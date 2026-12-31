@@ -1,7 +1,11 @@
 import { useMutation } from '@tanstack/react-query'
-import { CrownIcon, LockIcon, LockOpenIcon } from 'lucide-react'
+import { CrownIcon, FlagIcon, LockIcon, LockOpenIcon } from 'lucide-react'
+import { useState } from 'react'
 import { useMe } from '@/features/auth/me'
+import type { Target } from '@/features/moderation/api'
+import { ReportDialog } from '@/features/moderation/report-dialog'
 import { ConfirmDialog } from '@/shared/components/confirm-dialog'
+import { IconButton } from '@/shared/components/shell/layout/icon-button'
 import { Button } from '@/shared/components/ui/button'
 import { http } from '@/shared/lib/http'
 import type { Session } from './api'
@@ -21,6 +25,9 @@ export function People({ meetingId, session, visit }: Props) {
       http(method, `/meetings/${meetingId}${path}`, body),
     onSettled: visit.read,
   })
+  // Kept here, because a person can leave while being reported
+  const [target, setTarget] = useState<Target>({})
+  const [isReporting, setIsReporting] = useState(false)
   const isHost = session.host_id === me.id
   return (
     <div className="space-y-3">
@@ -37,6 +44,17 @@ export function People({ meetingId, session, visit }: Props) {
                   <CrownIcon className="size-3.5" />
                   主持人
                 </span>
+              )}
+              {id !== me.id && (
+                <IconButton
+                  label={`举报 ${name}`}
+                  icon={FlagIcon}
+                  className="ml-auto"
+                  onClick={() => {
+                    setTarget({ user: id })
+                    setIsReporting(true)
+                  }}
+                />
               )}
             </p>
             {isHost && id !== me.id && (
@@ -117,6 +135,12 @@ export function People({ meetingId, session, visit }: Props) {
           />
         </div>
       )}
+      <ReportDialog
+        path={`/meetings/${meetingId}`}
+        target={target}
+        isOpen={isReporting}
+        onOpenChange={setIsReporting}
+      />
     </div>
   )
 }
