@@ -3,14 +3,9 @@ import type { Room } from 'livekit-client'
 import { useEffect, useReducer, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { openDevices } from '@/features/effects/devices'
+import type { OwnDevices } from '@/features/realtime/own-device'
+import { createOwnDevice } from '@/features/realtime/own-device'
 import type { Ticket } from './api'
-import type { OwnDevice } from './own-device'
-import { createOwnDevice } from './own-device'
-
-export interface OwnDevices {
-  camera: OwnDevice
-  microphone: OwnDevice
-}
 
 /** The connection to the stage, with the own devices. It closes when the component goes away. */
 export function useStage() {

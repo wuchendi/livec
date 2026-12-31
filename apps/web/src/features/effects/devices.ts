@@ -12,6 +12,13 @@ export interface Devices {
   sound: SoundSettings
 }
 
+/** Ids of devices, where the user chose one. */
+export interface Chosen {
+  camera?: string
+  microphone?: string
+  speaker?: string
+}
+
 const CAMERA = {
   width: { ideal: 1920 },
   height: { ideal: 1080 },
@@ -25,16 +32,22 @@ export const isPhone = () =>
   /Android|iPhone|iPad|iPod/.test(navigator.userAgent) ||
   (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
 
-const isMissing = (error: unknown) =>
+export const isMissing = (error: unknown) =>
   error instanceof DOMException && error.name === 'NotFoundError'
 
+/** A chosen camera, or one that faces this way. Another one opens where it is missing. */
+const cameraConstraints = (
+  facingMode: ConstrainDOMString,
+  deviceId?: string,
+) => ({ ...CAMERA, ...(deviceId ? { deviceId } : { facingMode }) })
+
 /** Opens the camera, and the microphone if there is one. */
-export async function openDevices(facing: Facing) {
+export async function openDevices(facing: Facing, chosen: Chosen = {}) {
   const { sound } = readSettings()
-  const video = { ...CAMERA, facingMode: facing }
+  const video = cameraConstraints(facing, chosen.camera)
   // One request for both devices, so the browser asks once
   const stream = await navigator.mediaDevices
-    .getUserMedia({ video, audio: microphoneConstraints(sound) })
+    .getUserMedia({ video, audio: soundConstraints(sound, chosen.microphone) })
     .catch((error) => {
       if (!isMissing(error)) throw error
       return navigator.mediaDevices.getUserMedia({ video })
@@ -46,17 +59,26 @@ export async function openDevices(facing: Facing) {
   } satisfies Devices
 }
 
-export async function openMicrophone(): Promise<Devices> {
+/** Of a chosen microphone, or the usual one. */
+export const soundConstraints = (sound: SoundSettings, deviceId?: string) => ({
+  ...microphoneConstraints(sound),
+  ...(deviceId && { deviceId }),
+})
+
+export async function openMicrophone(deviceId?: string): Promise<Devices> {
   const { sound } = readSettings()
   const stream = await navigator.mediaDevices
-    .getUserMedia({ audio: microphoneConstraints(sound) })
+    .getUserMedia({ audio: soundConstraints(sound, deviceId) })
     .catch(() => null)
   return { microphone: stream?.getAudioTracks()[0], sound }
 }
 
-export async function openCamera(facingMode: ConstrainDOMString) {
+export async function openCamera(
+  facingMode: ConstrainDOMString,
+  deviceId?: string,
+) {
   const stream = await navigator.mediaDevices.getUserMedia({
-    video: { ...CAMERA, facingMode },
+    video: cameraConstraints(facingMode, deviceId),
   })
   return stream.getVideoTracks()[0]!
 }
