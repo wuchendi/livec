@@ -119,7 +119,8 @@ Measured with SRS 7.0-r0, LiveKit 1.14.1 and Egress 1.16.0 in Chrome on one 8-co
 |---|---|---|
 | RTMP to HTTP-FLV / HLS | 1.5 s / 8.8 s | 2026-12-25 |
 | Browser to WHEP | 0.05 s | 2026-12-30 |
-| Browser to HTTP-FLV / HLS | 0.7 to 0.9 s / 10.1 to 10.6 s | 2026-12-30, two runs; FLV had 0.3 to 0.4 s with a single viewer |
+| Browser to HTTP-FLV | 0.3 to 0.8 s, for all below 1 s after at most 5.5 s | 2026-12-31, 24 fresh viewers, 4 at a time, 5 to 8 s after the first picture; before the player caught up, 0.3 to 1.5 s |
+| Browser to HLS | 10.1 to 10.6 s | 2026-12-30, two runs |
 | Browser to 480p over WHEP | 0.1 s | 2026-12-30 |
 | 720p or 480p over HTTP-FLV, compared with the original | 0.02 s more | 2026-12-30 |
 | Between browsers on a stage | 50 to 70 ms | 2026-12-25 |
@@ -131,6 +132,7 @@ Settings that these results depend on:
 
 - `api_as_candidates off`: otherwise SRS looks up the host name of each WHIP and WHEP request, and every stream stands still until the answer; that took up to 4 s where the name server was slow.
 - `min_latency on`, `tcp_nodelay on`, `mw_latency 0` and `mw_msgs 0`: without them FLV has 0.78 s of delay from camera to viewer instead of 0.42 s.
+- The speed of the FLV player: SRS sends a new viewer everything since the last key frame, so the buffer starts with up to 2 s, and the delay is the buffer and about 0.1 s. mpegts.js jumps to 0.5 s before the end when more than 1.5 s are buffered. Below that the player plays at 1.2 times the speed when the buffer held more than 0.6 s throughout the last 2.5 s, until it holds less than 0.5 s. The pitch stays, but Chrome joins the sound with a step of 10 to 20 ms at each change of the speed. `liveSync` of mpegts.js looks at the buffer of one moment only: with one picture per second, as from a shared screen that stands still, the picture then stopped for 11 to 13 of 30 s for all four viewers, and for none of the five beside them without it. Whole runs without a change of the speed can have these stops too, which depends on how the stream begins.
 - `guess_has_av off`: otherwise some FLV headers miss the audio flag and mpegts.js plays no sound.
 - `init_rate_from_sdp on`: otherwise the first HLS segments of a browser stream have no audio and hls.js stops.
 - `pli_for_rtmp 2.0`, an Egress keyframe interval of 2 s, and `hls_fragment` below it: otherwise segments and the HLS delay double.
