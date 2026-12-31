@@ -1,3 +1,4 @@
+import { catchUp } from './catch-up'
 import type { Connect, Kind } from './keep-playing'
 import { countPictures } from './pictures'
 
@@ -85,6 +86,7 @@ const flv: Connect = async (url, signal, fail, isBackground) => {
       player.on(mpegts.Events.LOADING_COMPLETE, fail)
       player.attachMediaElement(video)
       player.load()
+      catchUp(video, signal)
       signal.addEventListener('abort', () => player.destroy())
     },
   }
