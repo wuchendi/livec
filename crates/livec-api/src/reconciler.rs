@@ -13,9 +13,12 @@ use uuid::Uuid;
 
 use crate::{
     kit::credential::{random_secret, unix_now},
-    modules::broadcast::{ActiveBroadcast, Ended, Status},
+    modules::{
+        broadcast::{ActiveBroadcast, Ended, Status},
+        meeting,
+    },
     servers::{
-        livekit::{HOST, Stage, StageState},
+        livekit::{HOST, Person, Stage, StageError, StageState, is_meeting},
         srs::{Delivery, LiveStream, MediaError},
     },
     store::Store,
@@ -41,11 +44,12 @@ pub struct Reconciler<D, S> {
     /// The last look at a server failed or has not happened, so people may have had no chance to return.
     media_recovering: bool,
     stage_recovering: bool,
+    meetings_recovering: bool,
 }
 
 impl<D: Delivery, S: Stage> Reconciler<D, S> {
     pub fn new(store: Store, media: D, stage: S, composite_target: String) -> Self {
-        Self { store, media, stage, composite_target, media_recovering: true, stage_recovering: true }
+        Self { store, media, stage, composite_target, media_recovering: true, stage_recovering: true, meetings_recovering: true }
     }
 
     /// Runs until `stop`, but finishes its round. `wake` and changed access start a round at once.
@@ -69,17 +73,74 @@ impl<D: Delivery, S: Stage> Reconciler<D, S> {
 
     /// Returns whether a broadcast is about to go live.
     pub async fn round(&mut self) -> Result<bool, ReconcileError> {
-        // Repairs what a failed refresh missed
-        self.store.refresh().await?;
         // Read stored state first: a publisher stored here is missing below only if it has gone or just connected
-        let active = self.store.active().await?;
-        self.check_players(&active).await?;
-        let stages = self.check_stages(&active).await?;
-        let result = self.check_streams(&active, stages.as_ref()).await;
-        self.media_recovering = result.is_err();
+        let active = self.active().await;
+        let (stages, meetings) = self.look().await;
+        // An error in one part does not keep the other from its work
+        let broadcasts = match active {
+            Ok(active) => self.check_broadcasts(&active, stages).await,
+            Err(error) => Err(error),
+        };
+        let meetings = self.check_meetings(meetings).await;
+        let result = broadcasts.and_then(|is_connecting| meetings.map(|()| is_connecting));
         if result.is_ok() {
             self.store.background.reconciled.set(unix_now());
         }
+        result
+    }
+
+    async fn active(&self) -> Result<Vec<ActiveBroadcast>, ReconcileError> {
+        // Repairs what a failed refresh missed
+        self.store.refresh().await?;
+        let active = self.store.active().await?;
+        self.check_players(&active).await?;
+        Ok(active)
+    }
+
+    /// Asks the stage server once for the stages and the rooms of the meetings. Those are missing when it does not answer.
+    async fn look(&self) -> (Result<HashMap<String, StageState>, StageError>, Option<HashMap<String, Vec<Person>>>) {
+        let rooms = match self.stage.rooms().await {
+            Ok(rooms) => rooms,
+            Err(error) => return (Err(error), None),
+        };
+        let (meetings, stages): (HashMap<_, _>, HashMap<_, _>) = rooms.into_iter().partition(|(name, _)| is_meeting(name));
+        (self.with_composites(stages).await, Some(meetings))
+    }
+
+    async fn with_composites(&self, stages: HashMap<String, Vec<Person>>) -> Result<HashMap<String, StageState>, StageError> {
+        let composites = if stages.is_empty() { vec![] } else { self.stage.composites().await? };
+        let mut stages: HashMap<_, _> =
+            stages.into_iter().map(|(name, people)| (name, StageState { people, composites: vec![] })).collect();
+        for (name, id) in composites {
+            if let Some(stage) = stages.get_mut(&name) {
+                stage.composites.push(id);
+            }
+        }
+        Ok(stages)
+    }
+
+    /// `rooms` is missing when the stage server did not answer.
+    async fn check_meetings(&mut self, rooms: Option<HashMap<String, Vec<Person>>>) -> Result<(), ReconcileError> {
+        let Some(rooms) = rooms else {
+            if !self.meetings_recovering {
+                tracing::warn!("meetings not checked");
+            }
+            self.meetings_recovering = true;
+            return Ok(());
+        };
+        meeting::check(&self.store, &self.stage, &rooms, self.meetings_recovering).await?;
+        self.meetings_recovering = false;
+        Ok(())
+    }
+
+    async fn check_broadcasts(
+        &mut self,
+        active: &[ActiveBroadcast],
+        stages: Result<HashMap<String, StageState>, StageError>,
+    ) -> Result<bool, ReconcileError> {
+        let stages = self.check_stages(active, stages).await?;
+        let result = self.check_streams(active, stages.as_ref()).await;
+        self.media_recovering = result.is_err();
         result
     }
 
@@ -107,8 +168,12 @@ impl<D: Delivery, S: Stage> Reconciler<D, S> {
     }
 
     /// Returns `None` when the stage server cannot be reached.
-    async fn check_stages(&mut self, active: &[ActiveBroadcast]) -> Result<Option<HashMap<String, StageState>>, ReconcileError> {
-        let stages = match self.stage.stages().await {
+    async fn check_stages(
+        &mut self,
+        active: &[ActiveBroadcast],
+        stages: Result<HashMap<String, StageState>, StageError>,
+    ) -> Result<Option<HashMap<String, StageState>>, ReconcileError> {
+        let stages = match stages {
             Ok(stages) => stages,
             Err(error) => {
                 if active.iter().any(|b| b.is_cohost) {

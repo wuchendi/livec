@@ -79,11 +79,13 @@ pub struct App {
     pub(crate) report_limit: RateLimiter<Uuid>,
     /// Requests for a seat by user.
     pub(crate) seat_limit: RateLimiter<Uuid>,
+    /// Joins of meetings by user.
+    pub(crate) join_limit: RateLimiter<Uuid>,
     /// Wrong passwords by network. Not by username, because then anybody could lock out an admin.
     pub(crate) sign_in_limit: RateLimiter<Option<IpAddr>>,
     /// Audit entries about networks that reached the limit.
     pub(crate) sign_in_notice: RateLimiter<Option<IpAddr>>,
-    /// The same for the passwords of rooms.
+    /// The same for the passwords of rooms and meetings.
     pub(crate) entry_limit: RateLimiter<Option<IpAddr>>,
     pub(crate) entry_notice: RateLimiter<Option<IpAddr>>,
 }
@@ -115,6 +117,7 @@ impl App {
             message_pace: Pace::default(),
             report_limit: RateLimiter::new(5, Duration::from_secs(600)),
             seat_limit: RateLimiter::new(5, Duration::from_secs(60)),
+            join_limit: RateLimiter::new(10, Duration::from_secs(60)),
             sign_in_limit: RateLimiter::new(20, PASSWORD_WINDOW),
             sign_in_notice: RateLimiter::new(1, PASSWORD_WINDOW),
             entry_limit: RateLimiter::new(20, PASSWORD_WINDOW),

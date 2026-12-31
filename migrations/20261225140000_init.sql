@@ -109,6 +109,53 @@ CREATE INDEX stage_members_broadcast ON stage_members (broadcast_id);
 CREATE INDEX stage_members_user ON stage_members (user_id);
 CREATE UNIQUE INDEX stage_members_one_active ON stage_members (broadcast_id, user_id) WHERE status IN ('requested', 'accepted');
 
+-- A name and a link. A meeting outlives its sessions
+CREATE TABLE meetings (
+    id uuid PRIMARY KEY,
+    -- Meetings of a deleted user stay, and only admins can manage them
+    creator_id uuid REFERENCES users (id) ON DELETE SET NULL,
+    name text NOT NULL,
+    password_hash text,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    -- Deleted meetings keep their row because sessions refer to them
+    deleted_at timestamptz
+);
+CREATE INDEX meetings_creator ON meetings (creator_id);
+
+-- From the first person who joins until the end for all. Who changes one, or its stays, locks the row of the meeting
+CREATE TABLE meeting_sessions (
+    id uuid PRIMARY KEY,
+    meeting_id uuid NOT NULL REFERENCES meetings (id),
+    -- Missing while nobody is there
+    host_id uuid REFERENCES users (id) ON DELETE SET NULL,
+    is_locked boolean NOT NULL DEFAULT false,
+    -- Who may share the screen, and when that was claimed or the screen last seen
+    screen_id uuid REFERENCES users (id) ON DELETE SET NULL,
+    screen_at timestamptz,
+    -- Since when nobody is there
+    empty_at timestamptz,
+    started_at timestamptz NOT NULL DEFAULT now(),
+    ended_at timestamptz
+);
+CREATE INDEX meeting_sessions_meeting ON meeting_sessions (meeting_id);
+CREATE INDEX meeting_sessions_host ON meeting_sessions (host_id);
+CREATE INDEX meeting_sessions_screen ON meeting_sessions (screen_id);
+CREATE UNIQUE INDEX meeting_sessions_one_open ON meeting_sessions (meeting_id) WHERE ended_at IS NULL;
+
+-- A person in a session, from joining until leaving
+CREATE TABLE meeting_stays (
+    id uuid PRIMARY KEY,
+    session_id uuid NOT NULL REFERENCES meeting_sessions (id),
+    user_id uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    status text NOT NULL DEFAULT 'present' CHECK (status IN ('present', 'left', 'removed')),
+    joined_at timestamptz NOT NULL,
+    -- Last time that the person was connected; starts with joining
+    seen_at timestamptz NOT NULL
+);
+CREATE INDEX meeting_stays_session ON meeting_stays (session_id);
+CREATE INDEX meeting_stays_user ON meeting_stays (user_id);
+CREATE UNIQUE INDEX meeting_stays_one_present ON meeting_stays (session_id, user_id) WHERE status = 'present';
+
 -- The result of recording a broadcast; a row appears when its files were processed
 CREATE TABLE recordings (
     broadcast_id uuid PRIMARY KEY REFERENCES broadcasts (id),
@@ -197,6 +244,8 @@ CREATE TABLE audit_log (
     -- Kind and event, such as room.create
     action text NOT NULL,
     room_id uuid,
+    -- Missing for rooms; a meeting has its name and creator in the next columns
+    meeting_id uuid,
     room text,
     room_owner text,
     ip text,
@@ -245,6 +294,9 @@ ALTER TABLE broadcasts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE broadcast_minutes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE whip_credentials ENABLE ROW LEVEL SECURITY;
 ALTER TABLE stage_members ENABLE ROW LEVEL SECURITY;
+ALTER TABLE meetings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE meeting_sessions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE meeting_stays ENABLE ROW LEVEL SECURITY;
 ALTER TABLE recordings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE clips ENABLE ROW LEVEL SECURITY;
 ALTER TABLE messages ENABLE ROW LEVEL SECURITY;
