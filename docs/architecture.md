@@ -136,9 +136,23 @@ Measured with SRS 7.0-r0, LiveKit 1.14.1 and Egress 1.16.0 in Chrome on one 8-co
 | 720p or 480p over HTTP-FLV, compared with the original | 0.02 s more | 2026-12-30 |
 | Between browsers on a stage | 50 to 70 ms | 2026-12-25 |
 | Between two people in a meeting | 40 to 65 ms | 2026-12-31, seven runs of `checks/meeting.sh`: three people with a 720p30 clock as camera, in two browsers, beside a show on a stage |
+| Between people in a meeting of 10 | 65 ms, 95 % within 95 ms, at most 149 ms | 2026-12-31, 10 min of `checks/meeting-load.sh`, see below |
 | Composite to HTTP-FLV / HLS | 1.6 s / 9.1 s | 2026-12-25 |
 
 A person in a meeting who loses the network is told so after about 15 s, and is back within about 4 s after the network returns. A browser that vanishes without closing its connection, as after a crash, stays with the others as a still tile for about 23 s, until LiveKit gives it up; a closed or reloaded tab disconnects at once. After a restart of LiveKit everybody is back within 12 to 22 s, because its client first gives up the old connection. A ban ends the connection within 50 ms.
+
+A meeting of 10 people for 10 min, measured on 2026-12-31 with `checks/meeting-load.sh`, LiveKit 1.14.1, its client 2.26.3 and Chrome 159, meets NFR-13 inside one host:
+
+- **Conditions**: 10 separate browser profiles in 5 Chrome containers join through the web app, on the 8-core host that also runs the servers, all in one container network. Each sends a moving picture of 640x360 at 20 pictures per second with a clock, and a tone that never pauses. In a window of 1280x800 the tiles get the layer of 320x180. A break is more than 2 s without the picture of somebody or without the sound of all others.
+- **Breaks**: none. In all 60 readings, one every 10 s, everybody saw and heard everybody. There was no reconnection, no lost packet of 4.1 million and no frozen picture. The longest gap between two pictures was 0.13 s; the sound, looked at every 0.5 s, never missed a look.
+- **Delay**: middle 65 ms, 95 % 95 ms, highest 149 ms, from 25,760 readings of 10 pairs. It includes up to 50 ms until the next picture. Two people alone, just before for 30 s and with the layer of 640x360, had 73, 106 and 110 ms.
+- **Servers**: LiveKit took 0.24 cores and 158 to 174 MB, the service 0.01 cores and 80 MB.
+- **Bandwidth of LiveKit**: 3.3 Mbps in and 27.5 Mbps out, as the estimate of 27 Mbps for 90 streams of 300 kbps. Of what goes out, 14.3 Mbps are pictures (159 kbps each), 8.9 Mbps sound (99 kbps each), and the remaining 4.3 Mbps mostly the headers of the packets.
+- **Load of the browsers**: they took 6.1 cores and 2.4 GB, and the host was 82 to 90 % busy. Everything else, with the database, the front and the driver of the check, took 0.4 cores on average and at most 0.6. The delay was no higher than with two people at 15 %, so this load did not spoil the result, but there is no room for more browsers on this host.
+- **Pictures that are hard to compress**: a trial of 2 min with coarse noise as the picture was discarded, because no camera sends that. The encoder kept to its bit rate by leaving out pictures: 12 per second arrived, with a delay of 91 ms, 95 % 255 ms, highest 555 ms, and no break. The two people alone had the same at 12 % load of the host, so the picture was the cause and not the load.
+- **Real cameras** send up to 720p in three layers, of 160, 450 and 1,700 kbps at most, and LiveKit asks only for those that somebody watches. So more can go in than measured here, up to about 23 Mbps of pictures from 10 people. More also goes out to larger windows: 90 pictures in the middle layer would be about 40 Mbps. Both are calculated, not measured.
+
+Only real devices on different networks can show the delay and the breaks over the internet, with lost packets, changing bandwidth, Wi-Fi and mobile networks, the way over TCP 7881 where UDP is blocked, the load and heat of phones and laptops with real cameras and effects, echo with real microphones, and Safari and Firefox.
 
 One composite of four simple test pictures takes 1.6 to 2.1 cores and about 860 MB. Real cameras cost more.
 
