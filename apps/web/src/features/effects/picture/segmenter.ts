@@ -46,22 +46,37 @@ export async function loadSegmenter(): Promise<Segmenter> {
       },
     )
     let time = 0
+    let isBroken = false
 
     function find() {
       if (canvas.getContext('webgl2')?.isContextLost())
         throw new Error('The segmenter lost its WebGL context')
       let found: ReturnType<Segmenter['segment']> | undefined
       time = Math.max(time + 1, performance.now())
-      segmenter.segmentForVideo(input, time, ({ confidenceMasks }) => {
-        const mask = confidenceMasks!.at(-1)!
-        found = {
-          values: mask.getAsFloat32Array().slice(),
-          width: mask.width,
-          height: mask.height,
-        }
-      })
+      try {
+        segmenter.segmentForVideo(input, time, ({ confidenceMasks }) => {
+          const mask = confidenceMasks!.at(-1)!
+          found = {
+            values: mask.getAsFloat32Array().slice(),
+            width: mask.width,
+            height: mask.height,
+          }
+        })
+      } catch (error) {
+        isBroken = true
+        throw error
+      }
       if (!found) throw new Error('The segmenter gave no mask')
       return found
+    }
+
+    /** After an error in the library, its own closing waits in a loop for work that never ends, which blocks the page for good. */
+    function close() {
+      if (!isBroken) return segmenter.close()
+      canvas
+        .getContext('webgl2')
+        ?.getExtension('WEBGL_lose_context')
+        ?.loseContext()
     }
 
     try {
@@ -69,7 +84,7 @@ export async function loadSegmenter(): Promise<Segmenter> {
       input.width = input.height = WIDTH
       find()
     } catch (error) {
-      segmenter.close()
+      close()
       throw error
     }
     return {
@@ -79,7 +94,7 @@ export async function loadSegmenter(): Promise<Segmenter> {
         pen.drawImage(source, 0, 0, WIDTH, scaled)
         return find()
       },
-      close: () => segmenter.close(),
+      close,
     }
   }
 
